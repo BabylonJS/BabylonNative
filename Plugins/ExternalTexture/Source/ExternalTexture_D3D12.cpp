@@ -172,8 +172,8 @@ namespace Babylon::Plugins
     {
     public:
         // Implemented in ExternalTexture_Shared.h
-        Impl(Graphics::TextureT, std::optional<Graphics::TextureFormatT>);
-        void Update(Graphics::TextureT, std::optional<Graphics::TextureFormatT>, std::optional<uint16_t>);
+        Impl(Graphics::TextureT, std::optional<Graphics::TextureFormatT>, Usage);
+        void Update(Graphics::TextureT, std::optional<Graphics::TextureFormatT>, std::optional<uint16_t>, std::optional<Usage>);
 
         Graphics::TextureT Get() const
         {
@@ -183,6 +183,10 @@ namespace Babylon::Plugins
     private:
         static void GetInfo(Graphics::TextureT ptr, std::optional<Graphics::TextureFormatT> overrideFormat, Info& info)
         {
+            if (info.TextureUsage == Usage::RenderTargetOnly)
+            {
+                throw std::runtime_error{"Render-target-only external textures are supported only on Direct3D 11"};
+            }
             D3D12_RESOURCE_DESC desc = ptr->GetDesc();
 
             if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D)

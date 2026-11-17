@@ -34,6 +34,25 @@ TEST(ExternalTexture, Construction)
 #endif
 }
 
+TEST(ExternalTexture, RejectsRenderTargetOnlyOnUnsupportedBackends)
+{
+#if defined(BABYLON_NATIVE_GRAPHICS_API_D3D11) || defined(SKIP_EXTERNAL_TEXTURE_TESTS)
+    GTEST_SKIP();
+#else
+    Babylon::Graphics::Device device{g_deviceConfig};
+    device.StartRenderingCurrentFrame();
+    auto nativeTexture = Helpers::CreateTexture(device.GetPlatformInfo().Device, 16, 16);
+    using ExternalTexture = Babylon::Plugins::ExternalTexture;
+    ExternalTexture externalTexture{nativeTexture};
+    EXPECT_THROW((ExternalTexture{nativeTexture, {}, ExternalTexture::Usage::RenderTargetOnly}), std::runtime_error);
+    EXPECT_THROW(externalTexture.Update(nativeTexture, {}, {}, ExternalTexture::Usage::RenderTargetOnly), std::runtime_error);
+    EXPECT_EQ(externalTexture.Width(), 16u);
+    EXPECT_EQ(externalTexture.Height(), 16u);
+    Helpers::DestroyTexture(nativeTexture);
+    device.FinishRenderingCurrentFrame();
+#endif
+}
+
 TEST(ExternalTexture, CreateForJavaScript)
 {
 #ifdef SKIP_EXTERNAL_TEXTURE_TESTS

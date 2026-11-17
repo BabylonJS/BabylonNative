@@ -12,7 +12,15 @@ namespace Babylon::Plugins
     class ExternalTexture final
     {
     public:
+        enum class Usage
+        {
+            Sampled,
+            // Direct3D 11 only. The texture must be render-target capable and cannot be sampled.
+            RenderTargetOnly,
+        };
+
         ExternalTexture(Graphics::TextureT, std::optional<Graphics::TextureFormatT> = {});
+        ExternalTexture(Graphics::TextureT, std::optional<Graphics::TextureFormatT>, Usage);
         ~ExternalTexture();
 
         // Copy semantics
@@ -47,10 +55,12 @@ namespace Babylon::Plugins
         [[deprecated("Use CreateForJavaScript instead.")]]
         Napi::Promise AddToContextAsync(Napi::Env, std::optional<uint16_t> layerIndex = {}) const;
 
-        // Updates to a new texture. If layerIndex is set, views only that array layer (single-slice).
+        // Updates to a new texture, retaining the current usage unless explicitly overridden.
+        // If layerIndex is set, views only that array layer (single-slice).
         // Do not call this concurrently with JavaScript use or disposal of a texture returned by CreateForJavaScript;
         // Graphics::Texture is not thread-safe, so Update must be serialized with those JavaScript operations.
         void Update(Graphics::TextureT, std::optional<Graphics::TextureFormatT> = {}, std::optional<uint16_t> layerIndex = {});
+        void Update(Graphics::TextureT, std::optional<Graphics::TextureFormatT>, std::optional<uint16_t> layerIndex, Usage);
 
     private:
         class Impl;

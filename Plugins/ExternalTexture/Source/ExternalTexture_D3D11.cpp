@@ -19,8 +19,8 @@ namespace Babylon::Plugins
     {
     public:
         // Implemented in ExternalTexture_Shared.h
-        Impl(Graphics::TextureT, std::optional<Graphics::TextureFormatT>);
-        void Update(Graphics::TextureT, std::optional<Graphics::TextureFormatT>, std::optional<uint16_t>);
+        Impl(Graphics::TextureT, std::optional<Graphics::TextureFormatT>, Usage);
+        void Update(Graphics::TextureT, std::optional<Graphics::TextureFormatT>, std::optional<uint16_t>, std::optional<Usage>);
 
         Graphics::TextureT Get() const
         {
@@ -43,6 +43,19 @@ namespace Babylon::Plugins
             D3D11_TEXTURE2D_DESC desc;
             resource.as<ID3D11Texture2D>()->GetDesc(&desc);
 
+            if (info.TextureUsage == Usage::RenderTargetOnly)
+            {
+                if ((desc.BindFlags & D3D11_BIND_RENDER_TARGET) == 0)
+                {
+                    throw std::runtime_error{"Render-target-only external textures require D3D11_BIND_RENDER_TARGET"};
+                }
+                info.Flags |= BGFX_TEXTURE_RT_WRITE_ONLY;
+            }
+            else if ((desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) == 0)
+            {
+                throw std::runtime_error{"Sampled external textures require D3D11_BIND_SHADER_RESOURCE"};
+            }
+
             info.Width = static_cast<uint16_t>(desc.Width);
             info.Height = static_cast<uint16_t>(desc.Height);
             info.MipLevels = static_cast<uint16_t>(desc.MipLevels);
@@ -52,7 +65,7 @@ namespace Babylon::Plugins
             {
                 info.Flags |= RenderTargetSamplesToBgfxRtFlag(desc.SampleDesc.Count);
 
-                if (desc.SampleDesc.Count > 1)
+                if (desc.SampleDesc.Count > 1 && info.TextureUsage == Usage::Sampled)
                 {
                     info.Flags |= BGFX_TEXTURE_MSAA_SAMPLE;
                 }

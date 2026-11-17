@@ -141,6 +141,10 @@ namespace Babylon::Graphics
 
     void Texture::Dispose()
     {
+        if (m_externalBinding)
+        {
+            m_externalBinding->Value = nullptr;
+        }
         if (m_ownsHandle && bgfx::isValid(m_handle) && m_deviceID == m_deviceContext.GetDeviceId())
         {
             bgfx::destroy(m_handle);
@@ -170,6 +174,10 @@ namespace Babylon::Graphics
         if (!IsValid() || !m_hasMips || (m_flags & BGFX_TEXTURE_RT_MASK) == 0)
         {
             throw std::runtime_error{"Explicit mip generation requires a render-target texture with mip storage"};
+        }
+        if ((m_flags & BGFX_TEXTURE_RT_WRITE_ONLY) != 0)
+        {
+            throw std::runtime_error{"Cannot generate mipmaps for a render-target-only texture"};
         }
         const auto renderer = bgfx::getRendererType();
         if (m_is3D && (renderer == bgfx::RendererType::Direct3D12 || renderer == bgfx::RendererType::Vulkan))
@@ -224,6 +232,10 @@ namespace Babylon::Graphics
         m_numLayers = numLayers;
         m_format = format;
         m_flags = flags;
+        if (m_externalBinding)
+        {
+            m_externalBinding->Value = this;
+        }
     }
 
     void Texture::Create2D(uint16_t width, uint16_t height, bool hasMips, uint16_t numLayers, bgfx::TextureFormat::Enum format, uint64_t flags, uintptr_t nativeTextureHandle, std::shared_ptr<void> nativeTextureOwner)
@@ -241,6 +253,10 @@ namespace Babylon::Graphics
 
         m_ownsHandle = true;
         m_nativeTextureOwner = std::move(nativeTextureOwner);
+        if (nativeTextureHandle != 0 && !m_externalBinding)
+        {
+            m_externalBinding = std::make_shared<ExternalBinding>();
+        }
         SetMetadata(width, height, 0, hasMips, false, false, numLayers, format, flags);
 
         // Make sure render targets are filled with 0 : https://registry.khronos.org/webgl/specs/latest/1.0/#TEXIMAGE2D
@@ -388,6 +404,11 @@ namespace Babylon::Graphics
     uint64_t Texture::Flags() const
     {
         return m_flags;
+    }
+
+    const std::shared_ptr<Texture::ExternalBinding>& Texture::GetExternalBinding() const
+    {
+        return m_externalBinding;
     }
 
     uint32_t Texture::SamplerFlags() const

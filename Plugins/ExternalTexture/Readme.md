@@ -66,6 +66,10 @@ function YOUR_JS_FUNCTION(externalTexture, width, height) {
 
 `Babylon::Plugins::ExternalTexture` is a class that can be constructed with a native texture and then used to create a JavaScript texture object via `ExternalTexture::CreateForJavaScript`. The constructor stores the necessary information about the native texture (dimensions, format, flags) and holds a strong reference to the native texture when possible.
 
+Imports are sampleable by default. On Direct3D 11, pass `ExternalTexture::Usage::RenderTargetOnly` as the third constructor argument to import a texture that has `D3D11_BIND_RENDER_TARGET` but no shader-resource view, such as a swap-chain back buffer. A render-target-only texture cannot be sampled or used for automatic mip generation. `Update` retains the current usage unless its fourth argument explicitly changes it; replacements must meet the selected usage's requirements. Other graphics backends reject this mode.
+
+`Update` does not rebuild existing framebuffers. After replacement, pass a new `CreateForJavaScript` value to `engine.updateWrappedNativeTexture` when supported, or dispose and re-wrap the render target if its size changes.
+
 This class assumes that the native texture was created using the same graphics device used to create the Babylon::Device. See [Properly Initialize `Babylon::Graphics::Device`](#properly-initialize-babylongraphicsdevice).
 
 `ExternalTexture::CreateForJavaScript` synchronously returns a `Napi::Value` wrapping a Babylon Native texture that is backed directly by the native texture. The returned value can be passed to `engine.wrapNativeTexture` on the JS side.

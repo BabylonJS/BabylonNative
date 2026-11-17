@@ -96,6 +96,7 @@ namespace Babylon::Plugins
             uint16_t NumLayers{};
             bgfx::TextureFormat::Enum Format{bgfx::TextureFormat::Unknown};
             uint64_t Flags{};
+            Usage TextureUsage{Usage::Sampled};
         };
 
         Info m_info{};
