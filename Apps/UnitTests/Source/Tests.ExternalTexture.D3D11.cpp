@@ -233,20 +233,12 @@ namespace
 
     Babylon::Graphics::DeviceContext& InitializeRuntime(Babylon::Graphics::Device& device, Babylon::AppRuntime& runtime)
     {
-        std::promise<Babylon::Graphics::DeviceContext*> completed;
-        auto future = completed.get_future();
-        runtime.Dispatch([&](Napi::Env env) {
-            try
-            {
-                device.AddToJavaScript(env);
-                completed.set_value(&Babylon::Graphics::DeviceContext::GetFromJavaScript(env));
-            }
-            catch (...)
-            {
-                completed.set_exception(std::current_exception());
-            }
+        Babylon::Graphics::DeviceContext* context{};
+        DispatchAndWait(runtime, [&](Napi::Env env) {
+            device.AddToJavaScript(env);
+            context = &Babylon::Graphics::DeviceContext::GetFromJavaScript(env);
         });
-        return *future.get();
+        return *context;
     }
 
     void ClearWrappedTexture(Babylon::AppRuntime& runtime, ExternalTexture& externalTexture,
