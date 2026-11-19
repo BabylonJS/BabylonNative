@@ -66,6 +66,8 @@ function YOUR_JS_FUNCTION(externalTexture, width, height) {
 
 `Babylon::Plugins::ExternalTexture` is a class that can be constructed with a native texture and then used to create a JavaScript texture object via `ExternalTexture::CreateForJavaScript`. The constructor stores the necessary information about the native texture (dimensions, format, flags) and holds a strong reference to the native texture when possible.
 
+On Metal and Direct3D 11/12, construction and `Update` throw `std::runtime_error` if the effective native format (including an optional format override) has no Babylon Native mapping. The error identifies the graphics backend and numeric native format. An `Update` rejected for this reason leaves the existing texture unchanged.
+
 This class assumes that the native texture was created using the same graphics device used to create the Babylon::Device. See [Properly Initialize `Babylon::Graphics::Device`](#properly-initialize-babylongraphicsdevice).
 
 `ExternalTexture::CreateForJavaScript` synchronously returns a `Napi::Value` wrapping a Babylon Native texture that is backed directly by the native texture. The returned value can be passed to `engine.wrapNativeTexture` on the JS side.

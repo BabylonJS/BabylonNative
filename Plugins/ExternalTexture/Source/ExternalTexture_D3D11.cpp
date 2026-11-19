@@ -6,6 +6,8 @@
 #include <bx/bx.h>
 #include <winrt/base.h>
 
+#include <string>
+
 #include "ExternalTexture_Base.h"
 
 namespace Babylon::Plugins
@@ -91,6 +93,11 @@ namespace Babylon::Plugins
                 {
                     info.Flags |= BGFX_TEXTURE_SRGB;
                 }
+            }
+
+            if (info.Format == bgfx::TextureFormat::Unknown)
+            {
+                throw std::runtime_error{"ExternalTexture: unsupported Direct3D 11 texture format " + std::to_string(targetFormat)};
             }
         }
 
