@@ -11,6 +11,8 @@
 
 #include <future>
 #include <iostream>
+#include <limits>
+#include <stdexcept>
 
 extern Babylon::Graphics::Configuration g_deviceConfig;
 
@@ -30,6 +32,47 @@ TEST(ExternalTexture, Construction)
     EXPECT_EQ(externalTexture.Width(), 256u);
     EXPECT_EQ(externalTexture.Height(), 256u);
 
+    device.FinishRenderingCurrentFrame();
+#endif
+}
+
+TEST(ExternalTexture, RejectsUnmappedFormatOverride)
+{
+#ifdef SKIP_EXTERNAL_TEXTURE_TESTS
+    GTEST_SKIP();
+#else
+    Babylon::Graphics::Device device{g_deviceConfig};
+    device.StartRenderingCurrentFrame();
+
+    auto nativeTexture = Helpers::CreateTexture(device.GetPlatformInfo().Device, 256, 256);
+    constexpr auto invalidFormat = static_cast<Babylon::Graphics::TextureFormatT>(std::numeric_limits<uint32_t>::max());
+    EXPECT_THROW((Babylon::Plugins::ExternalTexture{nativeTexture, invalidFormat}), std::runtime_error);
+    Helpers::DestroyTexture(nativeTexture);
+
+    device.FinishRenderingCurrentFrame();
+#endif
+}
+
+TEST(ExternalTexture, RejectedFormatUpdatePreservesTexture)
+{
+#ifdef SKIP_EXTERNAL_TEXTURE_TESTS
+    GTEST_SKIP();
+#else
+    Babylon::Graphics::Device device{g_deviceConfig};
+    device.StartRenderingCurrentFrame();
+
+    auto nativeTexture = Helpers::CreateTexture(device.GetPlatformInfo().Device, 256, 256);
+    Babylon::Plugins::ExternalTexture externalTexture{nativeTexture};
+    auto replacement = Helpers::CreateTexture(device.GetPlatformInfo().Device, 128, 128);
+
+    constexpr auto invalidFormat = static_cast<Babylon::Graphics::TextureFormatT>(std::numeric_limits<uint32_t>::max());
+    EXPECT_THROW(externalTexture.Update(replacement, invalidFormat), std::runtime_error);
+    EXPECT_EQ(externalTexture.Get(), nativeTexture);
+    EXPECT_EQ(externalTexture.Width(), 256u);
+    EXPECT_EQ(externalTexture.Height(), 256u);
+
+    Helpers::DestroyTexture(replacement);
+    Helpers::DestroyTexture(nativeTexture);
     device.FinishRenderingCurrentFrame();
 #endif
 }

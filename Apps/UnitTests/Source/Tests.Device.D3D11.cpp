@@ -1,18 +1,13 @@
 #include <gtest/gtest.h>
 
-#include <Babylon/AppRuntime.h>
 #include <Babylon/Graphics/Device.h>
-#include <Babylon/Graphics/Texture.h>
 #include <Babylon/Plugins/ExternalTexture.h>
-#include <napi/pointer.h>
 
 #include "Helpers.h"
 
 #include <winrt/base.h>
 
-#include <future>
 #include <iterator>
-#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -152,72 +147,21 @@ TEST(Device, UpdateDeviceThrowsWhenRenderingEnabled)
     EXPECT_NO_THROW(device.UpdateDevice(d3dDevice.get()));
 }
 
-TEST(ExternalTextureFormatFallThrough, UnmappedFormatIsAcceptedSilently)
+TEST(ExternalTexture, RejectsUnmappedNativeFormat)
 {
     auto d3dDevice = CreateDevice();
-    auto config = g_deviceConfig;
-    config.Device = d3dDevice.get();
-    Babylon::Graphics::Device device{config};
-    device.StartRenderingCurrentFrame();
-
     auto unmapped = CreateTextureWithFormat(d3dDevice.get(), DXGI_FORMAT_B8G8R8X8_UNORM);
     auto mapped = CreateTextureWithFormat(d3dDevice.get(), DXGI_FORMAT_R8G8B8A8_UNORM);
 
-    std::unique_ptr<Babylon::Plugins::ExternalTexture> externalTexture;
-    EXPECT_NO_THROW(externalTexture = std::make_unique<Babylon::Plugins::ExternalTexture>(unmapped.get()));
-    if (externalTexture)
+    try
     {
-        EXPECT_EQ(externalTexture->Width(), 256u);
-        EXPECT_EQ(externalTexture->Height(), 256u);
+        Babylon::Plugins::ExternalTexture externalTexture{unmapped.get()};
+        FAIL() << "Unmapped native format was accepted";
+    }
+    catch (const std::runtime_error& error)
+    {
+        EXPECT_EQ(error.what(), "ExternalTexture: unsupported Direct3D 11 texture format " +
+            std::to_string(DXGI_FORMAT_B8G8R8X8_UNORM));
     }
     EXPECT_NO_THROW(Babylon::Plugins::ExternalTexture{mapped.get()});
-
-    device.FinishRenderingCurrentFrame();
-}
-
-TEST(ExternalTextureFormatFallThrough, FailureSurfacesAsGenericMessage)
-{
-    auto d3dDevice = CreateDevice();
-    auto config = g_deviceConfig;
-    config.Device = d3dDevice.get();
-    Babylon::Graphics::Device device{config};
-    device.StartRenderingCurrentFrame();
-
-    auto unmapped = CreateTextureWithFormat(d3dDevice.get(), DXGI_FORMAT_B8G8R8X8_UNORM);
-    auto mapped = CreateTextureWithFormat(d3dDevice.get(), DXGI_FORMAT_R8G8B8A8_UNORM);
-    Babylon::Plugins::ExternalTexture unmappedTexture{unmapped.get()};
-    Babylon::Plugins::ExternalTexture mappedTexture{mapped.get()};
-
-    std::promise<std::string> result;
-    auto future = result.get_future();
-    Babylon::AppRuntime runtime{};
-    runtime.Dispatch([&device, &result, unmappedTexture, mappedTexture](Napi::Env env) {
-        try
-        {
-            device.AddToJavaScript(env);
-            auto mappedValue = mappedTexture.CreateForJavaScript(env);
-            auto* mappedNative = mappedValue.As<Napi::Pointer<Babylon::Graphics::Texture>>().Get();
-            EXPECT_TRUE(mappedNative->IsValid());
-
-            std::string message{"<no throw>"};
-            try
-            {
-                unmappedTexture.CreateForJavaScript(env);
-            }
-            catch (const std::runtime_error& error)
-            {
-                message = error.what();
-            }
-
-            mappedNative->Dispose();
-            result.set_value(std::move(message));
-        }
-        catch (...)
-        {
-            result.set_exception(std::current_exception());
-        }
-    });
-
-    EXPECT_EQ(future.get(), "Failed to create texture");
-    device.FinishRenderingCurrentFrame();
 }
