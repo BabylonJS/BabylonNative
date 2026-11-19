@@ -65,7 +65,15 @@ namespace Babylon::Plugins::ShaderCache
     //    to render cube faces in GL row order, and dFdy now scales by it.
     // 10: persist ComputeBytes, append a separately keyed section of transform feedback
     //     compute shaders, and key instanced variants by their routed attributes.
-    static const uint32_t CACHE_VERSION = 10;
+    // 11: Metal renames uniforms named after MSL keywords before compilation.
+    // 12: Vulkan vertex inputs use dense locations matching bgfx's attribute-table binding.
+    // 13: D3D/Vulkan instanced variants keep the base program's per-vertex generic locations.
+    // 14: vertex-only varyings (written by the VS, never read by the FS) are demoted to private
+    //     globals on D3D/Metal; version-13 D3D12 entries fail PSO creation from the signature mismatch.
+    // 15: Vulkan and OpenGL ES output drops RelaxedPrecision, and OpenGL ES defaults to highp, so
+    //     version-14 entries would keep the old fp16 precision.
+    // 16: Metal vertex shaders mark the position output invariant.
+    static const uint32_t CACHE_VERSION = 16;
 
     void ShaderCacheImpl::Clear()
     {

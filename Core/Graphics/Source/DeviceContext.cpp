@@ -162,9 +162,9 @@ namespace Babylon::Graphics
         return m_graphicsImpl.AcquireClearPaletteIndex(color);
     }
 
-    void DeviceContext::FlushViewsIfNeeded()
+    void DeviceContext::CheckViewBudget()
     {
-        m_graphicsImpl.FlushViewsIfNeeded();
+        m_graphicsImpl.CheckViewBudget();
     }
 
     bool DeviceContext::ForceMidFrameFlush()
@@ -199,5 +199,10 @@ namespace Babylon::Graphics
     bgfx::FrameBufferHandle DeviceContext::GetBackBufferHandle() const
     {
         return m_graphicsImpl.GetBackBufferHandle();
+    }
+
+    bool DeviceContext::IsBackBufferMultisampled() const
+    {
+        return m_graphicsImpl.IsBackBufferMultisampled();
     }
 }

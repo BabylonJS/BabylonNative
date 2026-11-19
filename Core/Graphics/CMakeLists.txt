@@ -6,10 +6,12 @@ set(SOURCES
     "InternalInclude/Babylon/Graphics/continuation_scheduler.h"
     "InternalInclude/Babylon/Graphics/DeviceContext.h"
     "InternalInclude/Babylon/Graphics/DeviceQueries.h"
+    "InternalInclude/Babylon/Graphics/DynamicBufferPool.h"
     "InternalInclude/Babylon/Graphics/FrameBuffer.h"
     "InternalInclude/Babylon/Graphics/ImageFormat.h"
     "InternalInclude/Babylon/Graphics/Texture.h"
     "Source/BgfxCallback.cpp"
+    "Source/DynamicBufferPool.cpp"
     "Source/FrameBuffer.cpp"
     "Source/Device.cpp"
     "Source/DeviceContext.cpp"
@@ -35,7 +37,8 @@ target_include_directories(Graphics
     PRIVATE "InternalInclude")
 
 target_compile_definitions(Graphics
-    PRIVATE NOMINMAX)
+    PRIVATE NOMINMAX
+    PRIVATE BABYLON_NATIVE_BGFX_TRACE=$<BOOL:${BABYLON_NATIVE_BGFX_TRACE}>)
 
 # TODO: remove this once the #define in GraphicsImpl is removed
 target_compile_definitions(Graphics

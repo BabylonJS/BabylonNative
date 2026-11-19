@@ -60,7 +60,7 @@ TEST(ShaderCache, SaveAndLoad)
     });
 
     Babylon::ScriptLoader loader{runtime};
-    loader.LoadScript("app:///Assets/babylon.max.js");
+    loader.LoadScript("app:///Assets/babylon.es5.js");
     loader.LoadScript("app:///Assets/tests.shaderCache.basicScene.js");
     loader.Dispatch([&scriptIsDone](Napi::Env) {
         scriptIsDone.set_value();
@@ -87,6 +87,10 @@ TEST(ShaderCache, SaveAndLoad)
     {
         std::ifstream stream(shaderCachePath, std::ios::binary);
         ASSERT_TRUE(stream.is_open()) << "Failed to open for read: " << shaderCachePath;
+        uint32_t cacheVersion{};
+        stream.read(reinterpret_cast<char*>(&cacheVersion), sizeof(cacheVersion));
+        EXPECT_EQ(cacheVersion, 16);
+        stream.seekg(0);
         auto deserializedCount = Babylon::Plugins::ShaderCache::Load(stream);
         EXPECT_EQ(deserializedCount, shaderCount);
     }

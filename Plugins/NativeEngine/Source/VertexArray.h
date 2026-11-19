@@ -25,13 +25,22 @@ namespace Babylon
         void SetIndexBuffer(bgfx::Encoder* encoder, uint32_t firstIndex, uint32_t numIndices);
         bool SetExpandedIndexBuffer(bgfx::Encoder* encoder, PrimitiveModeExpansion::Mode mode, uint32_t firstIndex, uint32_t numIndices);
         bool SetExpandedUnindexedBuffer(bgfx::Encoder* encoder, PrimitiveModeExpansion::Mode mode, uint32_t numVertices);
-        void SetVertexBuffers(bgfx::Encoder* encoder, uint32_t startVertex, uint32_t numVertices, uint32_t instanceCount, const VertexBuffer::InstanceDataLayout& instanceDataLayout);
+        void SetVertexBuffers(bgfx::Encoder* encoder, Graphics::DynamicBufferPool& instanceDataBufferPool, uint32_t startVertex, uint32_t numVertices, uint32_t instanceCount, const VertexBuffer::InstanceDataLayout& instanceDataLayout);
 
         const std::map<uint32_t, VertexBuffer::InstanceInfo>& GetInstances() const { return m_vertexBufferInstances; }
 
         // True when any recorded instance source is a GPU storage buffer, in which case the CPU
-        // BuildInstanceDataBuffer path is skipped and NativeEngine binds a GPU-repacked buffer.
+        // SetInstanceDataBuffer path is skipped and NativeEngine binds a GPU-repacked buffer.
         bool HasStorageInstances() const;
+
+        template<typename Callback>
+        void ForEachVertexBuffer(Callback&& callback) const
+        {
+            for (const auto& pair : m_vertexBufferRecords)
+            {
+                callback(*pair.second.Buffer);
+            }
+        }
 
         // Vertex inputs of a transform feedback program (locations at or above
         // TRANSFORM_FEEDBACK_ATTRIBUTE_LOCATION_BASE), keyed by input index. The emulating compute

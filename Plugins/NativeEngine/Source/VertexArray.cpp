@@ -1,5 +1,7 @@
 #include "VertexArray.h"
+#include <algorithm>
 #include <cassert>
+#include <cstring>
 #include <string>
 #include <tuple>
 #include "Babylon/Graphics/BgfxShaderInfo.h"
@@ -7,6 +9,11 @@
 
 namespace Babylon
 {
+    namespace
+    {
+        constexpr uint32_t MAXIMUM_VERTEX_ATTRIBUTE_COMPONENTS = 4;
+    }
+
     VertexArray::VertexArray(Graphics::DeviceContext& deviceContext)
         : m_deviceContext{deviceContext}
         , m_deviceId{m_deviceContext.GetDeviceId()}
@@ -83,23 +90,23 @@ namespace Babylon
             {
                 case bgfx::AttribType::Float:
                     inputType = Graphics::TransformFeedbackInputType::Float;
-                    componentSize = 4;
+                    componentSize = sizeof(float);
                     break;
                 case bgfx::AttribType::Int8:
                     inputType = Graphics::TransformFeedbackInputType::Int8;
-                    componentSize = 1;
+                    componentSize = sizeof(int8_t);
                     break;
                 case bgfx::AttribType::Uint8:
                     inputType = Graphics::TransformFeedbackInputType::Uint8;
-                    componentSize = 1;
+                    componentSize = sizeof(uint8_t);
                     break;
                 case bgfx::AttribType::Int16:
                     inputType = Graphics::TransformFeedbackInputType::Int16;
-                    componentSize = 2;
+                    componentSize = sizeof(int16_t);
                     break;
                 case bgfx::AttribType::Uint16:
                     inputType = Graphics::TransformFeedbackInputType::Uint16;
-                    componentSize = 2;
+                    componentSize = sizeof(uint16_t);
                     break;
                 default:
                     throw std::runtime_error{"Unsupported transform feedback vertex input type"};
@@ -108,7 +115,7 @@ namespace Babylon
             {
                 throw std::runtime_error{"Transform feedback vertex inputs cannot be instanced"};
             }
-            if (byteOffset % componentSize != 0 || byteStride % componentSize != 0 || numElements == 0 || numElements > 4)
+            if (byteOffset % componentSize != 0 || byteStride % componentSize != 0 || numElements == 0 || numElements > MAXIMUM_VERTEX_ATTRIBUTE_COMPONENTS)
             {
                 throw std::runtime_error{"Transform feedback vertex inputs must be aligned to their component size"};
             }
@@ -126,13 +133,8 @@ namespace Babylon
 
             const bgfx::Caps* caps = bgfx::getCaps();
 
-            // Use the runtime cap, not MAX_INSTANCE_DATA_SLOT_COUNT: backends clamp maxInstanceData
-            // to the device's maxVertexAttributes during init, so the compile-time value is a
-            // ceiling a device need not honour. The constant stays for the shader compiler's
-            // static_asserts, which need a compile-time bound.
-            //
-            // Only a new attribute can overflow -- re-recording an existing one overwrites its
-            // entry -- and the check runs before the insert, so `size() >= max` is the overflow.
+            // Backends may clamp maxInstanceData below the shader compiler's compile-time ceiling.
+            // Only new attributes can overflow because existing entries are overwritten.
             const uint32_t maxInstanceData = caps->limits.maxInstanceData;
             if (m_vertexBufferInstances.find(location) == m_vertexBufferInstances.end() &&
                 m_vertexBufferInstances.size() >= maxInstanceData)
@@ -250,22 +252,20 @@ namespace Babylon
         return std::tie(Mode, VertexCount) < std::tie(other.Mode, other.VertexCount);
     }
 
-    void VertexArray::SetVertexBuffers(bgfx::Encoder* encoder, uint32_t startVertex, uint32_t numVertices, uint32_t instanceCount, const VertexBuffer::InstanceDataLayout& instanceDataLayout)
+    void VertexArray::SetVertexBuffers(bgfx::Encoder* encoder, Graphics::DynamicBufferPool& instanceDataBufferPool, uint32_t startVertex, uint32_t numVertices, uint32_t instanceCount, const VertexBuffer::InstanceDataLayout& instanceDataLayout)
     {
         if (!m_vertexBufferInstances.empty() && !HasStorageInstances())
         {
-            bgfx::InstanceDataBuffer instanceDataBuffer{};
-            VertexBuffer::BuildInstanceDataBuffer(instanceDataBuffer, m_vertexBufferInstances, instanceCount, instanceDataLayout);
-            encoder->setInstanceDataBuffer(&instanceDataBuffer);
+            VertexBuffer::SetInstanceDataBuffer(encoder, instanceDataBufferPool, m_vertexBufferInstances, instanceCount, instanceDataLayout);
+        }
+        else if (m_vertexBufferInstances.empty() && instanceDataLayout.SlotCount > 0)
+        {
+            // D3D input layouts must cover declared built-in instance inputs even when unused.
+            VertexBuffer::SetZeroInstanceDataBuffer(encoder, instanceDataBufferPool, std::max(instanceCount, 1u), instanceDataLayout.SlotCount);
         }
         else if (instanceCount > 0 && !HasStorageInstances())
         {
-            // Attribute-less instancing: the draw requests multiple instances but has no per-instance
-            // vertex data (e.g. the clustered-light tile-mask proxies, which derive the light index,
-            // vertical batch offset and bit mask purely from gl_InstanceID). Without an instance data
-            // buffer bgfx would fall back to drawing a single instance, leaving the tile mask empty and
-            // breaking clustered lighting. Tell bgfx the instance count explicitly so gl_InstanceID
-            // iterates 0..instanceCount-1.
+            // Without per-instance data, bgfx needs an explicit count for gl_InstanceID-based draws.
             encoder->setInstanceCount(instanceCount);
         }
 
