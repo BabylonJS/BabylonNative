@@ -3,13 +3,14 @@
 #include "JsRuntime.h"
 #include <memory>
 #include <type_traits>
+#include <utility>
 
 namespace Babylon
 {
     /**
      * Scheduler that invokes continuations via JsRuntime::Dispatch.
      * Intended to be consumed by arcana.cpp tasks. Continuations scheduled
-     * after the JsRuntime is destroyed are dropped without running.
+     * after the JsRuntime is closed or destroyed are dropped without running.
      */
     class JsRuntimeScheduler
     {
@@ -22,8 +23,20 @@ namespace Babylon
         template<typename CallableT>
         void operator()(CallableT&& callable) const
         {
-            m_dispatchFunction([callable{std::forward<CallableT>(callable)}](Napi::Env) {
-                callable();
+            m_dispatchFunction([callable{std::forward<CallableT>(callable)}](Napi::Env env) mutable {
+                // Preserve the original const, zero-argument invocation when available.
+                if constexpr (std::is_invocable_v<const decltype(callable)&>)
+                {
+                    std::as_const(callable)();
+                }
+                else if constexpr (std::is_invocable_v<decltype(callable)&>)
+                {
+                    callable();
+                }
+                else
+                {
+                    callable(env);
+                }
             });
         }
 
