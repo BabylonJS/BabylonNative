@@ -3,9 +3,6 @@
 #include <gtest/gtest.h>
 #include <chrono>
 #include <future>
-#include "../../../Dependencies/xr/Include/XR.h"
-#include "../../../Plugins/NativeXr/Source/Constants.h"
-#include "../../../Plugins/NativeXr/Source/XRRigidTransform.h"
 #include "../../../Plugins/NativeXr/Source/XRReferenceSpace.h"
 
 TEST(NativeXr, RequestReferenceSpaceResolvesOrRejectsWithoutTerminatingTheRuntime)
@@ -40,7 +37,8 @@ TEST(NativeXr, RequestReferenceSpaceResolvesOrRejectsWithoutTerminatingTheRuntim
                     await reject([], "TypeError");
                     check(await requestSpace("viewer") instanceof XRReferenceSpace, "Fallback after rejection");
                 })().then(() => finishTest(""), e => finishTest(String(e)));
-            )JS", "reference-space-request.js");
+            )JS",
+                "reference-space-request.js");
         }
         catch (const std::exception& error)
         {
