@@ -29,11 +29,7 @@ add_library(UnitTestsJNI SHARED
     ${UNIT_TESTS_DIR}/Source/Tests.Scheduling.cpp
     ${UNIT_TESTS_DIR}/Source/Tests.Shutdown.cpp
     ${UNIT_TESTS_DIR}/Source/Tests.StandardStreamLogger.cpp
-    ${UNIT_TESTS_DIR}/Source/Tests.Compression.cpp
-    ${UNIT_TESTS_DIR}/Source/Tests.Fetch.cpp
-    ${UNIT_TESTS_DIR}/Source/Tests.IndexedDB.cpp
     ${UNIT_TESTS_DIR}/Source/Tests.Performance.cpp
-    ${UNIT_TESTS_DIR}/Source/Tests.Streams.cpp
     ${UNIT_TESTS_DIR}/Source/Tests.TimeoutDispatcher.cpp
     ${UNIT_TESTS_DIR}/Source/TestWebSocketServer.cpp
     ${UNIT_TESTS_DIR}/Source/TestWebSocketServer.h)
@@ -92,7 +88,4 @@ target_link_libraries(UnitTestsJNI
     PRIVATE File
     PRIVATE TextDecoder
     PRIVATE TextEncoder
-    PRIVATE Performance
-    PRIVATE Streams
-    PRIVATE Compression
-    PRIVATE IndexedDB)
+    PRIVATE Performance)
