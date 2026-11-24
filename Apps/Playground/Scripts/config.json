@@ -5029,7 +5029,6 @@
             "playgroundId": "#UAPORV#0",
             "renderCount": 30,
             "referenceImage": "arc-legacy-inertia-comparison.png",
-            "excludeFromAutomaticTesting": true,
             "reason": "Fails on native: renders at 1200x800 but the reference is 600x400 | WebGPU: shared failure, not Dawn-specific: bgfx/D3D11 fails too. The rendered frame is 4x the reference (render 3840000 bytes vs reference 960000), so validation throws 'Reference data length must match render data length' before any pixel comparison happens",
             "excludedGraphicsApis": ["WebGPU"]
         },
