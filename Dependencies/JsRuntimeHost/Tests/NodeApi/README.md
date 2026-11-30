@@ -2,7 +2,7 @@
 
 `NodeApiTests` runs JavaScript tests against dynamically loaded native addons through `node_lite`, a minimal test host rather than a Node.js implementation. Each desktop test runs in a separate process. Addons resolve the host's Node-API implementation; they must not link a second static copy of the runtime.
 
-The suite is built with `JSRUNTIMEHOST_TESTS=ON` for desktop C Node-API engines. JSI is excluded because its C++ shim does not implement the C addon interface. Build the `NodeApiTests` target and run the executable from its output directory. The build stages JavaScript assets, addons, and engine runtime libraries there.
+The suite is built with `JSRUNTIMEHOST_TESTS=ON` and `JSRUNTIMEHOST_NODE_API_TESTS=ON` for desktop C Node-API engines; the second option is off by default, so app builds do not compile the addons or change the `napi` library type. JSI is excluded because its C++ shim does not implement the C addon interface. Build the `NodeApiTests` target and run the executable from its output directory. The build stages JavaScript assets, addons, and engine runtime libraries there.
 
 The enabled native directories are listed in `JSR_NODE_API_NATIVE_TEST_DIRS` in `CMakeLists.txt`: every vendored directory whose tests need only Node-API version 5, the version JsRuntimeHost implements. The remaining directories need a newer version or `NAPI_EXPERIMENTAL`, and are enabled only once the shared headers support it:
 
