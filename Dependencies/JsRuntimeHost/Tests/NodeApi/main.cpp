@@ -97,8 +97,12 @@ int main(int argc, char** argv) {
   config.run_script =
       [node_lite_path](const fs::path& script_path)
           -> node_api_tests::ProcessResult {
+    // Scripts finish in well under a second; this only stops a hung one from holding CI until
+    // the job's own timeout.
+    constexpr std::chrono::seconds kScriptTimeout{60};
     return node_api_tests::SpawnSync(node_lite_path.string(),
-                                     {script_path.string()});
+                                     {script_path.string()},
+                                     kScriptTimeout);
   };
   config.enabled_native_suites = ParseEnabledNativeSuites();
 

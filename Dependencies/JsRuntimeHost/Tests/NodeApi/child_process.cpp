@@ -59,7 +59,8 @@ struct AutoHandle {
 // Create a child process that uses the previously created pipes for STDIN and
 // STDOUT.
 ProcessResult SpawnSync(std::string_view command,
-                        std::vector<std::string> args) {
+                        std::vector<std::string> args,
+                        std::optional<std::chrono::milliseconds> timeout) {
   ProcessResult result{};
 
   // Set the bInheritHandle flag so pipe handles are inherited.
@@ -100,6 +101,16 @@ ProcessResult SpawnSync(std::string_view command,
   for (std::string& arg : args) {
     commandLine += " " + arg;
   }
+
+  // Descendants inherit the pipe write ends, so a timeout has to end the whole process tree or the
+  // readers below never see EOF. Starting the child suspended inside a job lets one call reach
+  // every process it creates.
+  AutoHandle job;
+  if (timeout) {
+    job.handle = ::CreateJobObjectA(nullptr, nullptr);
+    VerifyElseExit(job.handle != NULL);
+  }
+
   PROCESS_INFORMATION process_info{};
   VerifyElseExit(
       CreateProcessA(nullptr,
@@ -107,11 +118,16 @@ ProcessResult SpawnSync(std::string_view command,
                      nullptr,  // process security attributes
                      nullptr,  // primary thread security attributes
                      TRUE,     // handles are inherited
-                     0,                          // inherit non-interactive error mode
+                     timeout ? CREATE_SUSPENDED : 0,  // inherit non-interactive error mode
                      nullptr,                    // use parent's environment
                      nullptr,          // use parent's current directory
                      &startup_info,    // STARTUPINFO pointer
                      &process_info));  // receives PROCESS_INFORMATION
+
+  if (timeout) {
+    VerifyElseExit(::AssignProcessToJobObject(job.handle, process_info.hProcess));
+    VerifyElseExit(::ResumeThread(process_info.hThread) != static_cast<DWORD>(-1));
+  }
 
   // Release the parent's copies of the write ends first -- while they are open, ReadFile can
   // never observe EOF -- then drain both pipes on their own threads while the child runs.
@@ -124,11 +140,19 @@ ProcessResult SpawnSync(std::string_view command,
   std::string std_error;
   std::thread out_reader([&] { std_output = ReadFromPipe(out_read_handle.handle); });
   std::thread err_reader([&] { std_error = ReadFromPipe(err_read_handle.handle); });
+
+  DWORD wait_result = ::WaitForSingleObject(
+      process_info.hProcess,
+      timeout ? static_cast<DWORD>(timeout->count()) : INFINITE);
+  const bool timed_out = wait_result == WAIT_TIMEOUT;
+  if (timed_out) {
+    VerifyElseExit(::TerminateJobObject(job.handle, 1));
+    wait_result = ::WaitForSingleObject(process_info.hProcess, INFINITE);
+  }
+  VerifyElseExit(wait_result == WAIT_OBJECT_0);
+
   out_reader.join();
   err_reader.join();
-
-  VerifyElseExit(WAIT_OBJECT_0 ==
-                 ::WaitForSingleObject(process_info.hProcess, INFINITE));
 
   DWORD exit_code;
   VerifyElseExit(::GetExitCodeProcess(process_info.hProcess, &exit_code));
@@ -140,6 +164,13 @@ ProcessResult SpawnSync(std::string_view command,
   result.status = exit_code;
   result.std_output = ReplaceAll(std_output, "\r\n", "\n");
   result.std_error = ReplaceAll(std_error, "\r\n", "\n");
+  if (timed_out) {
+    if (!result.std_error.empty() && result.std_error.back() != '\n') {
+      result.std_error += '\n';
+    }
+    result.std_error += "Timed out after " + std::to_string(timeout->count()) +
+                        " ms; the process tree was killed.\n";
+  }
 
   return result;
 }

@@ -4,7 +4,9 @@
 #ifndef NODE_API_TEST_CHILD_PROCESS_H
 #define NODE_API_TEST_CHILD_PROCESS_H
 
+#include <chrono>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -19,9 +21,12 @@ struct ProcessResult {
 };
 
 // Creates a child process to run the given command with the specified
-// arguments.
-ProcessResult SpawnSync(std::string_view command,
-                        std::vector<std::string> args);
+// arguments. If `timeout` elapses first, the child and every process it started
+// are killed, the result has a non-zero status, and `std_error` says so.
+ProcessResult SpawnSync(
+    std::string_view command,
+    std::vector<std::string> args,
+    std::optional<std::chrono::milliseconds> timeout = std::nullopt);
 
 }  // namespace node_api_tests
 

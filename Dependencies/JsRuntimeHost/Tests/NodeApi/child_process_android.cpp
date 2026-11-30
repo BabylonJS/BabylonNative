@@ -2,7 +2,9 @@
 
 namespace node_api_tests {
 
-ProcessResult SpawnSync(std::string_view /*command*/, std::vector<std::string> /*args*/)
+ProcessResult SpawnSync(std::string_view /*command*/,
+                        std::vector<std::string> /*args*/,
+                        std::optional<std::chrono::milliseconds> /*timeout*/)
 {
     ProcessResult result{};
     // Non-zero failure (status is uint32_t); spawnSync is unsupported in the in-process Android runner.
