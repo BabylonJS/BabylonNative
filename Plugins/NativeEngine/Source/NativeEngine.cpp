@@ -1719,7 +1719,7 @@ void main() {
                 // DeleteProgram can win while this worker is queued; avoid compiling an unusable program.
                 if (cancellationSource->cancelled() || program->IsDisposed())
                 {
-                    return false;
+                    return;
                 }
                 if (!varyings.empty())
                 {
@@ -1729,17 +1729,15 @@ void main() {
                 {
                     program->Initialize(m_shaderProvider.Get(vertexSource, fragmentSource));
                 }
-                return !program->IsDisposed();
             })
-            .then(m_runtimeScheduler, *m_cancellationSource, [program, jsProgramRef{Napi::Persistent(jsProgram)}, onSuccessRef{Napi::Persistent(onSuccess)}, onErrorRef{Napi::Persistent(onError)}, cancellationSource{m_cancellationSource}](const arcana::expected<bool, std::exception_ptr>& result) {
-                // Deletion may also run after initialization, before this JS callback is delivered.
-                if (program->IsDisposed() || (!result.has_error() && !result.value()))
+            .then(m_runtimeScheduler, *m_cancellationSource, [program, jsProgramRef{Napi::Persistent(jsProgram)}, onSuccessRef{Napi::Persistent(onSuccess)}, onErrorRef{Napi::Persistent(onError)}, cancellationSource{m_cancellationSource}](const arcana::expected<void, std::exception_ptr>& result) {
+                // Deletion means the owner released the pipeline. Reporting an error would make
+                // Babylon.js treat disposal as a compile failure, logging and retrying fallbacks.
+                if (program->IsDisposed())
                 {
-                    auto error = Napi::Error::New(onErrorRef.Env(), "Program initialization was cancelled.");
-                    error.Set("name", Napi::String::New(onErrorRef.Env(), "AbortError"));
-                    onErrorRef.Call({error.Value()});
+                    return;
                 }
-                else if (result.has_error())
+                if (result.has_error())
                 {
                     onErrorRef.Call({Napi::Error::New(onErrorRef.Env(), result.error()).Value()});
                 }
