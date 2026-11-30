@@ -8,6 +8,7 @@
 #include <bgfx/bgfx.h>
 #include <gsl/gsl>
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -65,6 +66,7 @@ namespace Babylon
         uint32_t TransformFeedbackInputCount() const { return m_transformFeedbackInputCount; }
 
         void Dispose();
+        bool IsDisposed() const { return m_disposed.load(); }
 
         // Sources are retained to lazily compile divisor-driven instanced variants.
         void SetSources(std::string vertexSource, std::string fragmentSource);
@@ -91,7 +93,8 @@ namespace Babylon
 
     private:
         std::recursive_mutex m_initializationMutex;
-        bool m_disposed{false};
+        // The queued shader worker checks cancellation before doing compiler work.
+        std::atomic<bool> m_disposed{false};
         Graphics::DeviceContext& m_deviceContext;
         uintptr_t m_deviceID;
         bgfx::ProgramHandle m_handle;

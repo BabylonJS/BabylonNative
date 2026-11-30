@@ -1716,10 +1716,10 @@ void main() {
 
         arcana::make_task(arcana::threadpool_scheduler, *m_cancellationSource,
             [this, vertexSource = std::move(vertexSource), fragmentSource = std::move(fragmentSource), varyings = std::move(varyings), program, cancellationSource{m_cancellationSource}, asyncTaskScope{TrackAsyncTask()}]() {
-                // Skip touching graphics resources if teardown has already begun.
-                if (cancellationSource->cancelled())
+                // DeleteProgram can win while this worker is queued; avoid compiling an unusable program.
+                if (cancellationSource->cancelled() || program->IsDisposed())
                 {
-                    return;
+                    return false;
                 }
                 if (!varyings.empty())
                 {
@@ -1729,9 +1729,17 @@ void main() {
                 {
                     program->Initialize(m_shaderProvider.Get(vertexSource, fragmentSource));
                 }
+                return !program->IsDisposed();
             })
-            .then(m_runtimeScheduler, *m_cancellationSource, [jsProgramRef{Napi::Persistent(jsProgram)}, onSuccessRef{Napi::Persistent(onSuccess)}, onErrorRef{Napi::Persistent(onError)}, cancellationSource{m_cancellationSource}](const arcana::expected<void, std::exception_ptr>& result) {
-                if (result.has_error())
+            .then(m_runtimeScheduler, *m_cancellationSource, [program, jsProgramRef{Napi::Persistent(jsProgram)}, onSuccessRef{Napi::Persistent(onSuccess)}, onErrorRef{Napi::Persistent(onError)}, cancellationSource{m_cancellationSource}](const arcana::expected<bool, std::exception_ptr>& result) {
+                // Deletion may also run after initialization, before this JS callback is delivered.
+                if (program->IsDisposed() || (!result.has_error() && !result.value()))
+                {
+                    auto error = Napi::Error::New(onErrorRef.Env(), "Program initialization was cancelled.");
+                    error.Set("name", Napi::String::New(onErrorRef.Env(), "AbortError"));
+                    onErrorRef.Call({error.Value()});
+                }
+                else if (result.has_error())
                 {
                     onErrorRef.Call({Napi::Error::New(onErrorRef.Env(), result.error()).Value()});
                 }
