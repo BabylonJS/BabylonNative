@@ -4257,8 +4257,8 @@ void main() {
         const uint32_t attachmentMaskArg{hasAttachmentMask ? data.ReadUint32() : UINT8_MAX};
         const uint8_t colorAttachmentMask{static_cast<uint8_t>(attachmentMaskArg & UINT8_MAX)};
         const auto operation = (attachmentMaskArg & CLEAR_ATTACHMENTS_OPERATION) != 0
-            ? Graphics::ClearOperation::ClearAttachments
-            : Graphics::ClearOperation::Clear;
+                                   ? Graphics::ClearOperation::ClearAttachments
+                                   : Graphics::ClearOperation::Clear;
 
         bgfx::Encoder* encoder = GetEncoder();
 

@@ -259,10 +259,10 @@ namespace Babylon::Graphics
             for (uint8_t attachment = 0; attachment < MaxColorAttachments; ++attachment)
             {
                 const uint8_t bit = static_cast<uint8_t>(1 << attachment);
-                indices[attachment] = (clearedAttachments & bit) == 0 ? UINT8_MAX
-                    : (signedAttachments & bit) != 0 ? signedPaletteIndex
-                    : (unsignedAttachments & bit) != 0 ? unsignedPaletteIndex
-                    : paletteIndex;
+                indices[attachment] = (clearedAttachments & bit) == 0    ? UINT8_MAX
+                                      : (signedAttachments & bit) != 0   ? signedPaletteIndex
+                                      : (unsignedAttachments & bit) != 0 ? unsignedPaletteIndex
+                                                                         : paletteIndex;
             }
             bgfx::setViewClear(m_viewId.value(), flags, depth, stencil,
                 indices[0], indices[1], indices[2], indices[3], indices[4], indices[5], indices[6], indices[7]);
