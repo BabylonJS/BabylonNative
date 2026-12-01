@@ -22,7 +22,7 @@
 #include "XRPlane.h"
 #include "XRMesh.h"
 #include "XRHand.h"
-#include "XRFeatureGrants.h"
+#include "XREnabledFeatures.h"
 #include "NativeXrImpl.h"
 #include "XRSession.h"
 #include "XRFrame.h"
@@ -267,19 +267,6 @@ namespace Babylon
             object.Get("freeze").As<Napi::Function>().Call(object, { array });
             return array;
         }
-
-        Napi::Value CreateNotSupportedError(Napi::Env env, const std::vector<std::string>& unsupportedFeatures)
-        {
-            std::string message{ "The following required features are not supported:" };
-            for (const auto& feature : unsupportedFeatures)
-            {
-                message += " " + feature;
-            }
-
-            auto error{ Napi::Error::New(env, message) };
-            error.Set("name", Napi::String::New(env, "NotSupportedError"));
-            return error.Value();
-        }
     }
 
     // Using Plugins namespace warning C5046: 'Babylon::`anonymous-namespace'::XRFrame::xxx': Symbol involving type with internal linkage not defined
@@ -313,27 +300,20 @@ namespace Babylon
 
         Napi::Promise XRSession::CreateAsync(const Napi::CallbackInfo& info, std::shared_ptr<Plugins::NativeXr::Impl> nativeXr)
         {
-            // Resolve the requested features before anything starts, so that a session that cannot deliver a required
-            // feature is rejected without being created (https://immersive-web.github.io/webxr/#dom-xrsystem-requestsession).
-            // Feature point clouds and mesh detection can be turned on during the session with trySetFeaturePointCloudEnabled
-            // and trySetMeshDetectorEnabled, so they are granted whenever the backend supports them, even when not requested.
-            const auto grants{ ResolveXRFeatureGrants(
-                GetRequestedFeatures(info[1], "requiredFeatures"),
-                GetRequestedFeatures(info[1], "optionalFeatures"),
-                xr::System::GetSupportedFeatures(ToSessionType(info[0].As<Napi::String>().Utf8Value())),
-                { xr::FeatureDescriptor::FEATURE_POINTS, xr::FeatureDescriptor::MESH_DETECTION }) };
-
-            if (!grants.UnsupportedRequiredFeatures.empty())
-            {
-                auto deferred{ Napi::Promise::Deferred::New(info.Env()) };
-                deferred.Reject(CreateNotSupportedError(info.Env(), grants.UnsupportedRequiredFeatures));
-                return deferred.Promise();
-            }
-
             auto jsSession{ Napi::Persistent(info.Env().Global().Get(JS_CLASS_NAME).As<Napi::Function>().New({info[0]})) };
             auto& session{ *XRSession::Unwrap(jsSession.Value()) };
             session.m_xr = std::move(nativeXr);
-            session.m_enabledFeatures = Napi::Persistent(CreateFrozenStringArray(info.Env(), grants.EnabledFeatures));
+
+            // Report the requested features the backend supports. Feature point clouds, mesh detection and plane detection
+            // can be turned on during the session (trySetFeaturePointCloudEnabled, trySetMeshDetectorEnabled and
+            // updateWorldTrackingState), so they are listed whenever the backend supports them, even when not requested.
+            // Unsupported features, required or not, are left out rather than failing the request.
+            const auto enabledFeatures{ ResolveXREnabledFeatures(
+                GetRequestedFeatures(info[1], "requiredFeatures"),
+                GetRequestedFeatures(info[1], "optionalFeatures"),
+                xr::System::GetSupportedFeatures(ToSessionType(info[0].As<Napi::String>().Utf8Value())),
+                { xr::FeatureDescriptor::FEATURE_POINTS, xr::FeatureDescriptor::MESH_DETECTION, xr::FeatureDescriptor::PLANE_DETECTION }) };
+            session.m_enabledFeatures = Napi::Persistent(CreateFrozenStringArray(info.Env(), enabledFeatures));
 
             auto featureObject = info[1].As<Napi::Object>();
             if (featureObject.Has("trackedImages"))
