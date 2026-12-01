@@ -1287,9 +1287,14 @@
 
     function downsampleSupersampled(data) {
         const factor = getSupersampleFactor();
-        const srcWidth = testWidth * factor;
-        if (factor === 1 || data.length !== srcWidth * testHeight * factor * 4) {
+        if (factor === 1) {
             return data;
+        }
+        const srcWidth = testWidth * factor;
+        const expectedLength = srcWidth * testHeight * factor * 4;
+        if (data.length !== expectedLength) {
+            // getScreenshotSize() already reports the downsampled size, so a mismatch can't be compared or saved.
+            throw new Error(`Supersampled readback has ${data.length} bytes, expected ${expectedLength} (${srcWidth}x${testHeight * factor} RGBA)`);
         }
         const result = new Uint8Array(testWidth * testHeight * 4);
         const samples = factor * factor;
@@ -1315,7 +1320,13 @@
         let testRes = true;
 
         // Readback is premultiplied, so averaging before compositing matches the browser.
-        screenshot = downsampleSupersampled(screenshot);
+        try {
+            screenshot = downsampleSupersampled(screenshot);
+        } catch (e) {
+            console.error("Test '" + (test.title || "(unnamed)") + "': " + e.message);
+            failTest(done);
+            return;
+        }
 
         // opaque-clear-alpha: the browser always composites; skip it when the scene clears opaque
         // (FrameGraph may copy transparent attachments regardless of scene.clearColor).
