@@ -34,7 +34,9 @@ assert.notStrictEqual(test_general.testGetPrototype(baseObject),
                       test_general.testGetPrototype(extendedObject));
 
 // Test version management functions
-assert.strictEqual(test_general.testGetVersion(), 10);
+// [BN patch] Node.js v24.13.0 and Hermes report Node-API 10; JsRuntimeHost's Chakra, JavaScriptCore and QuickJS
+// implementations report 5.
+assert.strictEqual(test_general.testGetVersion(), typeof HermesInternal === 'object' ? 10 : 5);
 
 [
   123,

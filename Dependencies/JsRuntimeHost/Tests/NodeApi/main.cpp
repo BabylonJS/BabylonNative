@@ -3,9 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
-#include <sstream>
 #include <string>
-#include <unordered_set>
 
 #include "child_process.h"
 
@@ -57,20 +55,6 @@ fs::path ResolveTestsRoot(const fs::path& exe_path) {
   return js_root;
 }
 
-std::unordered_set<std::string> ParseEnabledNativeSuites() {
-  std::unordered_set<std::string> suites;
-#ifdef NODE_API_AVAILABLE_NATIVE_TESTS
-  std::stringstream stream(NODE_API_AVAILABLE_NATIVE_TESTS);
-  std::string entry;
-  while (std::getline(stream, entry, ',')) {
-    if (!entry.empty()) {
-      suites.insert(entry);
-    }
-  }
-#endif
-  return suites;
-}
-
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -104,7 +88,10 @@ int main(int argc, char** argv) {
                                      {script_path.string()},
                                      kScriptTimeout);
   };
-  config.enabled_native_suites = ParseEnabledNativeSuites();
+  config.enabled_native_suites =
+      node_api_tests::ParseNativeSuites(NODE_API_AVAILABLE_NATIVE_TESTS);
+  config.all_native_suites =
+      node_api_tests::ParseNativeSuites(NODE_API_ALL_NATIVE_TESTS);
 
   node_api_tests::InitializeNodeApiTests(config);
 

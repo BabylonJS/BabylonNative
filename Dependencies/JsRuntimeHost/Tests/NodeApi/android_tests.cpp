@@ -119,11 +119,9 @@ bool InitializeAndroidNodeApiTests(JNIEnv* env, jobject context) {
       NodeLitePlatform::UnloadLibraries();
       return result;
     };
-    std::istringstream suites{NODE_API_AVAILABLE_NATIVE_TESTS};
-    std::string suite;
-    while (std::getline(suites, suite, ',')) {
-      config.enabled_native_suites.insert(suite);
-    }
+    config.enabled_native_suites =
+        ParseNativeSuites(NODE_API_AVAILABLE_NATIVE_TESTS);
+    config.all_native_suites = ParseNativeSuites(NODE_API_ALL_NATIVE_TESTS);
     InitializeNodeApiTests(config);
     initialized = true;
   } catch (const std::exception& error) {
