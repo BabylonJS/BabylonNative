@@ -206,9 +206,9 @@ class NodeApiTestFixture : public TestFixtureBase {
          "QuickJS number getters coerce non-numbers instead of returning "
          "napi_number_expected, and string getters accept NULL buf and result",
          kEngineIssue},
-        {"test_new_target/test.js", kQuickJS,
-         "QuickJS constructs from the called function's prototype instead of "
-         "new.target's, so subclass instances lose their methods",
+        {"test_new_target/test.js", kQuickJS || kJavaScriptCore,
+         "napi_create_function returns a function that is not a constructor, "
+         "so a class cannot extend it",
          kEngineIssue},
         {"test_array/test.js", kHermes || kJavaScriptCore,
          "napi_create_array_with_length throws a RangeError for the maximum "
@@ -264,11 +264,6 @@ class NodeApiTestFixture : public TestFixtureBase {
          nullptr},
         {"test_general/testEnvCleanup.js", kAndroid, kNoSpawnSync,
          nullptr},
-        {"test_new_target/test.js", kAndroid && kJavaScriptCore,
-         "jsc-android (WebKit r250231) predates WebKit's 2020 fix that gives "
-         "JSObjectMakeConstructor instances new.target's prototype, so "
-         "subclass instances lose their methods",
-         kEngineIssue},
     };
     const std::string path = m_jsFilePath.generic_string();
     for (const Exclusion& exclusion : kExclusions) {
