@@ -276,13 +276,19 @@ namespace Babylon::Plugins
     private:
         static void GetInfo(Graphics::TextureT ptr, std::optional<Graphics::TextureFormatT> overrideFormat, Info& info)
         {
-            if (info.TextureUsage == Usage::RenderTargetOnly)
-            {
-                throw std::runtime_error{"Render-target-only external textures are supported only on Direct3D 11"};
-            }
             if (ptr->textureType() != MTL::TextureType2D && ptr->textureType() != MTL::TextureType2DMultisample)
             {
                 throw std::runtime_error{"Unsupported texture type"};
+            }
+
+            const bool renderTarget = (ptr->usage() & MTL::TextureUsageRenderTarget) != 0;
+            if (info.TextureUsage == Usage::RenderTargetOnly)
+            {
+                if (!renderTarget)
+                {
+                    throw std::runtime_error{"Render-target-only external textures require MTL::TextureUsageRenderTarget"};
+                }
+                info.Flags |= BGFX_TEXTURE_RT_WRITE_ONLY;
             }
 
             // Pinned bgfx uses imported Metal textures as resolve targets, not MSAA attachments.
@@ -296,7 +302,7 @@ namespace Babylon::Plugins
             info.MipLevels = static_cast<uint16_t>(ptr->mipmapLevelCount());
             info.NumLayers = static_cast<uint16_t>(ptr->arrayLength());
 
-            if ((ptr->usage() & MTL::TextureUsageRenderTarget) != 0)
+            if (renderTarget)
             {
                 info.Flags |= BGFX_TEXTURE_RT;
             }

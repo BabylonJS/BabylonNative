@@ -92,6 +92,11 @@ namespace Helpers
         return CreateGLTexture(width, height, arraySize, renderTarget, nullptr);
     }
 
+    Babylon::Graphics::TextureT CreateOutputOnlyTexture(Babylon::Graphics::DeviceT, uint32_t width, uint32_t height)
+    {
+        return CreateGLTexture(width, height, 1, true, nullptr);
+    }
+
     void DestroyTexture(Babylon::Graphics::TextureT texture)
     {
         if (texture != nullptr)

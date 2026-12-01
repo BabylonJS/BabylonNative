@@ -15,7 +15,7 @@ namespace Babylon::Plugins
         enum class Usage
         {
             Sampled,
-            // Direct3D 11 only. The texture must be render-target capable and cannot be sampled.
+            // The texture must be render-target capable and cannot be sampled.
             RenderTargetOnly,
         };
 

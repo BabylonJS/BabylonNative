@@ -385,10 +385,6 @@ namespace Babylon::Plugins
     private:
         static void GetInfo(Graphics::TextureT ptr, std::optional<Graphics::TextureFormatT> overrideFormat, Info& info)
         {
-            if (info.TextureUsage == Usage::RenderTargetOnly)
-            {
-                throw std::runtime_error{"Render-target-only external textures are supported only on Direct3D 11"};
-            }
             // NOTE: the GL state queries below require the bgfx OpenGL context to be current on
             // this thread. ExternalTexture is constructed/updated on the same scheduler that
             // AddToContextAsync uses for bgfx work, so context current-ness is the caller's
@@ -438,6 +434,15 @@ namespace Babylon::Plugins
             if (ptr->IsRenderTarget())
             {
                 info.Flags |= BGFX_TEXTURE_RT;
+            }
+            else if (info.TextureUsage == Usage::RenderTargetOnly)
+            {
+                throw std::runtime_error{"Render-target-only external textures require an OpenGL render-target texture"};
+            }
+
+            if (info.TextureUsage == Usage::RenderTargetOnly)
+            {
+                info.Flags |= BGFX_TEXTURE_RT_WRITE_ONLY;
             }
 
             // The GL internal format travels with the texture too. An explicit override still

@@ -2,13 +2,18 @@
 
 #include <Babylon/AppRuntime.h>
 #include <Babylon/Graphics/Device.h>
+#include <Babylon/Graphics/Texture.h>
 #include <Babylon/Polyfills/Console.h>
 #include <Babylon/Polyfills/Window.h>
 #include <Babylon/Plugins/NativeEngine.h>
 #include <Babylon/Plugins/ExternalTexture.h>
+#include <napi/pointer.h>
 
 #include "Helpers.h"
 
+#include <chrono>
+#include <cstdlib>
+#include <exception>
 #include <future>
 #include <iostream>
 
@@ -34,21 +39,71 @@ TEST(ExternalTexture, Construction)
 #endif
 }
 
-TEST(ExternalTexture, RejectsRenderTargetOnlyOnUnsupportedBackends)
+TEST(ExternalTexture, RenderTargetOnlyImport)
 {
-#if defined(BABYLON_NATIVE_GRAPHICS_API_D3D11) || defined(SKIP_EXTERNAL_TEXTURE_TESTS)
+#ifdef SKIP_EXTERNAL_TEXTURE_TESTS
     GTEST_SKIP();
 #else
     Babylon::Graphics::Device device{g_deviceConfig};
     device.StartRenderingCurrentFrame();
-    auto nativeTexture = Helpers::CreateTexture(device.GetPlatformInfo().Device, 16, 16);
+    auto nativeTexture = Helpers::CreateOutputOnlyTexture(device.GetPlatformInfo().Device, 16, 16);
     using ExternalTexture = Babylon::Plugins::ExternalTexture;
-    ExternalTexture externalTexture{nativeTexture};
-    EXPECT_THROW((ExternalTexture{nativeTexture, {}, ExternalTexture::Usage::RenderTargetOnly}), std::runtime_error);
-    EXPECT_THROW(externalTexture.Update(nativeTexture, {}, {}, ExternalTexture::Usage::RenderTargetOnly), std::runtime_error);
+    ExternalTexture externalTexture{nativeTexture, {}, ExternalTexture::Usage::RenderTargetOnly};
+    Helpers::DestroyTexture(nativeTexture);
+
     EXPECT_EQ(externalTexture.Width(), 16u);
     EXPECT_EQ(externalTexture.Height(), 16u);
-    Helpers::DestroyTexture(nativeTexture);
+
+    auto sampledTexture = Helpers::CreateTexture(device.GetPlatformInfo().Device, 8, 8);
+    EXPECT_THROW(externalTexture.Update(sampledTexture), std::runtime_error);
+    Helpers::DestroyTexture(sampledTexture);
+
+    Babylon::AppRuntime runtime{};
+    auto dispatchAndWait = [&runtime](auto callback) {
+        std::promise<void> completed{};
+        auto future = completed.get_future();
+        runtime.Dispatch([&](Napi::Env env) {
+            try
+            {
+                callback(env);
+                completed.set_value();
+            }
+            catch (...)
+            {
+                completed.set_exception(std::current_exception());
+            }
+        });
+        if (future.wait_for(std::chrono::seconds{30}) != std::future_status::ready)
+        {
+            ADD_FAILURE() << "Timed out waiting for the JavaScript runtime";
+            std::quick_exit(EXIT_FAILURE);
+        }
+        future.get();
+    };
+    ASSERT_NO_THROW(dispatchAndWait([&](Napi::Env env) {
+        device.AddToJavaScript(env);
+        auto value = externalTexture.CreateForJavaScript(env);
+        auto* texture = value.As<Napi::Pointer<Babylon::Graphics::Texture>>().Get();
+        EXPECT_NE(texture->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY, 0u);
+        EXPECT_EQ(texture->Width(), 16u);
+        env.Global().Set("_outputOnlyTestTexture", value);
+    }));
+
+    auto replacement = Helpers::CreateOutputOnlyTexture(device.GetPlatformInfo().Device, 32, 32);
+    externalTexture.Update(replacement);
+    Helpers::DestroyTexture(replacement);
+    EXPECT_EQ(externalTexture.Width(), 32u);
+    EXPECT_EQ(externalTexture.Height(), 32u);
+
+    ASSERT_NO_THROW(dispatchAndWait([&](Napi::Env env) {
+        auto* texture = env.Global().Get("_outputOnlyTestTexture").As<Napi::Pointer<Babylon::Graphics::Texture>>().Get();
+        EXPECT_NE(texture->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY, 0u);
+        EXPECT_EQ(texture->Width(), 32u);
+        EXPECT_THROW(texture->GenerateMipMaps(), std::runtime_error);
+        texture->Dispose();
+        env.Global().Set("_outputOnlyTestTexture", env.Undefined());
+    }));
+
     device.FinishRenderingCurrentFrame();
 #endif
 }
