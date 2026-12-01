@@ -22,6 +22,7 @@
 #include "XRPlane.h"
 #include "XRMesh.h"
 #include "XRHand.h"
+#include "XRFeatureGrants.h"
 #include "NativeXrImpl.h"
 #include "XRSession.h"
 #include "XRFrame.h"
@@ -209,6 +210,76 @@ namespace Babylon
 
             return Napi::Persistent(jsInputSource);
         }
+
+        xr::SessionType ToSessionType(const std::string& sessionType)
+        {
+            if (sessionType == XRSessionType::IMMERSIVE_VR)
+            {
+                return xr::SessionType::IMMERSIVE_VR;
+            }
+            else if (sessionType == XRSessionType::IMMERSIVE_AR)
+            {
+                return xr::SessionType::IMMERSIVE_AR;
+            }
+            else if (sessionType == XRSessionType::INLINE)
+            {
+                return xr::SessionType::INLINE;
+            }
+
+            return xr::SessionType::INVALID;
+        }
+
+        // Reads XRSessionInit.requiredFeatures or XRSessionInit.optionalFeatures. Feature descriptors are
+        // stringified, as the WebXR spec does.
+        std::vector<std::string> GetRequestedFeatures(const Napi::Value& sessionInit, const char* listName)
+        {
+            std::vector<std::string> features{};
+            if (!sessionInit.IsObject())
+            {
+                return features;
+            }
+
+            const auto list{ sessionInit.As<Napi::Object>().Get(listName) };
+            if (!list.IsArray())
+            {
+                return features;
+            }
+
+            const auto array{ list.As<Napi::Array>() };
+            features.reserve(array.Length());
+            for (uint32_t idx = 0; idx < array.Length(); idx++)
+            {
+                features.push_back(array.Get(idx).ToString().Utf8Value());
+            }
+
+            return features;
+        }
+
+        Napi::Array CreateFrozenStringArray(Napi::Env env, const std::vector<std::string>& strings)
+        {
+            auto array{ Napi::Array::New(env, strings.size()) };
+            for (uint32_t idx = 0; idx < strings.size(); idx++)
+            {
+                array.Set(idx, Napi::String::New(env, strings[idx]));
+            }
+
+            const auto object{ env.Global().Get("Object").As<Napi::Object>() };
+            object.Get("freeze").As<Napi::Function>().Call(object, { array });
+            return array;
+        }
+
+        Napi::Value CreateNotSupportedError(Napi::Env env, const std::vector<std::string>& unsupportedFeatures)
+        {
+            std::string message{ "The following required features are not supported:" };
+            for (const auto& feature : unsupportedFeatures)
+            {
+                message += " " + feature;
+            }
+
+            auto error{ Napi::Error::New(env, message) };
+            error.Set("name", Napi::String::New(env, "NotSupportedError"));
+            return error.Value();
+        }
     }
 
     // Using Plugins namespace warning C5046: 'Babylon::`anonymous-namespace'::XRFrame::xxx': Symbol involving type with internal linkage not defined
@@ -221,6 +292,7 @@ namespace Babylon
                 JS_CLASS_NAME,
                 {
                     InstanceAccessor("inputSources", &XRSession::GetInputSources, nullptr),
+                    InstanceAccessor("enabledFeatures", &XRSession::GetEnabledFeatures, nullptr),
                     InstanceMethod("addEventListener", &XRSession::AddEventListener),
                     InstanceMethod("removeEventListener", &XRSession::RemoveEventListener),
                     InstanceMethod("requestReferenceSpace", &XRSession::RequestReferenceSpace),
@@ -241,9 +313,27 @@ namespace Babylon
 
         Napi::Promise XRSession::CreateAsync(const Napi::CallbackInfo& info, std::shared_ptr<Plugins::NativeXr::Impl> nativeXr)
         {
+            // Resolve the requested features before anything starts, so that a session that cannot deliver a required
+            // feature is rejected without being created (https://immersive-web.github.io/webxr/#dom-xrsystem-requestsession).
+            // Feature point clouds and mesh detection can be turned on during the session with trySetFeaturePointCloudEnabled
+            // and trySetMeshDetectorEnabled, so they are granted whenever the backend supports them, even when not requested.
+            const auto grants{ ResolveXRFeatureGrants(
+                GetRequestedFeatures(info[1], "requiredFeatures"),
+                GetRequestedFeatures(info[1], "optionalFeatures"),
+                xr::System::GetSupportedFeatures(ToSessionType(info[0].As<Napi::String>().Utf8Value())),
+                { xr::FeatureDescriptor::FEATURE_POINTS, xr::FeatureDescriptor::MESH_DETECTION }) };
+
+            if (!grants.UnsupportedRequiredFeatures.empty())
+            {
+                auto deferred{ Napi::Promise::Deferred::New(info.Env()) };
+                deferred.Reject(CreateNotSupportedError(info.Env(), grants.UnsupportedRequiredFeatures));
+                return deferred.Promise();
+            }
+
             auto jsSession{ Napi::Persistent(info.Env().Global().Get(JS_CLASS_NAME).As<Napi::Function>().New({info[0]})) };
             auto& session{ *XRSession::Unwrap(jsSession.Value()) };
             session.m_xr = std::move(nativeXr);
+            session.m_enabledFeatures = Napi::Persistent(CreateFrozenStringArray(info.Env(), grants.EnabledFeatures));
 
             auto featureObject = info[1].As<Napi::Object>();
             if (featureObject.Has("trackedImages"))

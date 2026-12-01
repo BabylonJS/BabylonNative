@@ -1543,6 +1543,32 @@ namespace xr
         return arcana::task_from_result<std::exception_ptr>(false);
     }
 
+    std::vector<std::string> System::GetSupportedFeatures(SessionType sessionType)
+    {
+        // Only AR sessions are implemented on Android (see IsSessionSupportedAsync).
+        if (sessionType != SessionType::IMMERSIVE_AR)
+        {
+            return {};
+        }
+
+        return {
+            // NativeXr's XRReferenceSpace serves "viewer" and "unbounded"; ARCore poses are world tracked.
+            FeatureDescriptor::VIEWER,
+            FeatureDescriptor::UNBOUNDED,
+            // GetHitTestResults: ArFrame_hitTestRay against planes and feature points.
+            FeatureDescriptor::HIT_TEST,
+            // CreateAnchor: ArSession_acquireNewAnchor / ArTrackable_acquireNewAnchor.
+            FeatureDescriptor::ANCHORS,
+            // UpdatePlanes: ArFrame_getUpdatedTrackables(AR_TRACKABLE_PLANE).
+            FeatureDescriptor::PLANE_DETECTION,
+            // CreateAugmentedImageDatabase / UpdateImageTrackingResults: ArAugmentedImageDatabase.
+            FeatureDescriptor::IMAGE_TRACKING,
+            // UpdateFeaturePointCloud: ArFrame_acquirePointCloud, toggled by TrySetFeaturePointCloudEnabled.
+            FeatureDescriptor::FEATURE_POINTS,
+            // Not reported: mesh detection (TrySetMeshDetectorEnabled returns false, GetMeshByID throws).
+        };
+    }
+
     uintptr_t System::GetNativeXrContext()
     {
         return reinterpret_cast<uintptr_t>(m_impl->XrContext.get());
