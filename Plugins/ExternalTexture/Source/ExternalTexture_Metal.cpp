@@ -284,7 +284,7 @@ namespace Babylon::Plugins
             const auto usage = ptr->usage();
             const bool unrestricted = usage == MTL::TextureUsageUnknown;
             const bool renderTarget = unrestricted || (usage & MTL::TextureUsageRenderTarget) != 0;
-            const bool sampled = !ptr->framebufferOnly() && (unrestricted || (usage & MTL::TextureUsageShaderRead) != 0);
+            const bool sampled = !ptr->isFramebufferOnly() && (unrestricted || (usage & MTL::TextureUsageShaderRead) != 0);
             if (!sampled)
             {
                 if (!renderTarget)
