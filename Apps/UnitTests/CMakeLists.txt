@@ -97,7 +97,13 @@ if(GRAPHICS_API STREQUAL "D3D11")
     set(SOURCES ${SOURCES}
         "Source/Tests.Device.${GRAPHICS_API}.cpp"
         "Source/Tests.Device.D3D11.ExternalBackBuffer.cpp"
-        "Source/Tests.ExternalTexture.D3D11.cpp")
+        "Source/Tests.ExternalTexture.D3D11.cpp"
+        "Source/Tests.ExternalTexture.BlitFormat.D3D11.cpp")
+endif()
+
+if(GRAPHICS_API STREQUAL "D3D12")
+    set(SOURCES ${SOURCES}
+        "Source/Tests.ExternalTexture.BlitFormat.D3D12.cpp")
 endif()
 
 if(APPLE)

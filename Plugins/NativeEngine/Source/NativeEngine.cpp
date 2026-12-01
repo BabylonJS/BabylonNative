@@ -21,6 +21,7 @@
 #include <bgfx/bgfx.h>
 #include <bimg/bimg.h>
 #include <bx/error.h>
+#include <bx/platform.h>
 
 namespace bgfx
 {
@@ -186,6 +187,7 @@ namespace Babylon
             constexpr uint64_t PREMULTIPLIED_PORTERDUFF = BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA, BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA);
             constexpr uint64_t INTERPOLATE = BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_FACTOR, BGFX_STATE_BLEND_INV_FACTOR, BGFX_STATE_BLEND_FACTOR, BGFX_STATE_BLEND_INV_FACTOR);
             constexpr uint64_t SCREENMODE = BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_COLOR, BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA);
+            constexpr uint64_t REPLACE_COLOR = BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_ZERO, BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA);
         }
 
         // Matches BABYLON.Constants.ALPHA_EQUATION_* (not bgfx's internal equation indices).
@@ -1082,6 +1084,7 @@ namespace Babylon
                 StaticValue("ALPHA_PREMULTIPLIED_PORTERDUFF", Napi::Number::From(env, AlphaMode::PREMULTIPLIED_PORTERDUFF)),
                 StaticValue("ALPHA_INTERPOLATE", Napi::Number::From(env, AlphaMode::INTERPOLATE)),
                 StaticValue("ALPHA_SCREENMODE", Napi::Number::From(env, AlphaMode::SCREENMODE)),
+                StaticValue("ALPHA_REPLACE_COLOR", Napi::Number::From(env, AlphaMode::REPLACE_COLOR)),
 
                 StaticValue("ALPHA_EQUATION_ADD", Napi::Number::From(env, AlphaEquation::ADD)),
                 StaticValue("ALPHA_EQUATION_SUBTRACT", Napi::Number::From(env, AlphaEquation::SUBTRACT)),
@@ -1160,6 +1163,7 @@ namespace Babylon
                 StaticValue("COMMAND_SETCOLORWRITE", Napi::FunctionPointer::Create(env, &NativeEngine::SetColorWrite)),
                 StaticValue("COMMAND_SETBLENDMODE", Napi::FunctionPointer::Create(env, &NativeEngine::SetBlendMode)),
                 StaticValue("COMMAND_SETBLENDEQUATION", Napi::FunctionPointer::Create(env, &NativeEngine::SetBlendEquation)),
+                StaticValue("COMMAND_SETALPHATOCOVERAGE", Napi::FunctionPointer::Create(env, &NativeEngine::SetAlphaToCoverage)),
                 StaticValue("COMMAND_SETFLOAT", Napi::FunctionPointer::Create(env, &NativeEngine::SetFloat)),
                 StaticValue("COMMAND_SETFLOAT2", Napi::FunctionPointer::Create(env, &NativeEngine::SetFloat2)),
                 StaticValue("COMMAND_SETFLOAT3", Napi::FunctionPointer::Create(env, &NativeEngine::SetFloat3)),
@@ -1189,6 +1193,8 @@ namespace Babylon
                 InstanceValue("supportsMultisampledMipmaps", Napi::Boolean::From(env, true)),
                 InstanceValue("supportsDynamicTextureMipMaps", Napi::Boolean::From(env,
                     0 != (bgfx::getCaps()->formats[bgfx::TextureFormat::RGBA8] & BGFX_CAPS_FORMAT_TEXTURE_MIP_AUTOGEN))),
+                // There is no navigator.userAgent to sniff, so report mobile hosts explicitly.
+                InstanceValue("isMobile", Napi::Boolean::From(env, BX_PLATFORM_ANDROID || BX_PLATFORM_IOS)),
                 InstanceMethod("dispose", &NativeEngine::Dispose),
 #ifdef BABYLON_NATIVE_NATIVEENGINE_TEST_HOOKS
                 InstanceMethod("_disposeDrainTestSchedule", &NativeEngine::DisposeDrainTestSchedule),
@@ -1710,8 +1716,8 @@ void main() {
 
         arcana::make_task(arcana::threadpool_scheduler, *m_cancellationSource,
             [this, vertexSource = std::move(vertexSource), fragmentSource = std::move(fragmentSource), varyings = std::move(varyings), program, cancellationSource{m_cancellationSource}, asyncTaskScope{TrackAsyncTask()}]() {
-                // Skip touching graphics resources if teardown has already begun.
-                if (cancellationSource->cancelled())
+                // DeleteProgram can win while this worker is queued; avoid compiling an unusable program.
+                if (cancellationSource->cancelled() || program->IsDisposed())
                 {
                     return;
                 }
@@ -1724,7 +1730,18 @@ void main() {
                     program->Initialize(m_shaderProvider.Get(vertexSource, fragmentSource));
                 }
             })
-            .then(m_runtimeScheduler, *m_cancellationSource, [jsProgramRef{Napi::Persistent(jsProgram)}, onSuccessRef{Napi::Persistent(onSuccess)}, onErrorRef{Napi::Persistent(onError)}, cancellationSource{m_cancellationSource}](const arcana::expected<void, std::exception_ptr>& result) {
+            .then(m_runtimeScheduler, *m_cancellationSource, [program, jsProgramRef{Napi::Persistent(jsProgram)}, onSuccessRef{Napi::Persistent(onSuccess)}, onErrorRef{Napi::Persistent(onError)}, cancellationSource{m_cancellationSource}](const arcana::expected<void, std::exception_ptr>& result) {
+                // Covers deletions that have already been submitted: Babylon.js sends COMMAND_DELETEPROGRAM
+                // through the command buffer, so a deletion still pending submission is not visible here and
+                // onSuccess fires as before (harmless, the effect is disposed). Once deletion is visible, the
+                // callbacks are intentionally never called, so nothing waiting on the pipeline (onCompiled,
+                // whenCompiledAsync) resolves. This matches WebGL, where _isRenderingStateCompiled
+                // (thinEngine.functions.ts) returns early on _isDisposed. Reporting an error instead would make
+                // Babylon.js treat disposal as a compile failure, logging and recompiling fallbacks.
+                if (program->IsDisposed())
+                {
+                    return;
+                }
                 if (result.has_error())
                 {
                     onErrorRef.Call({Napi::Error::New(onErrorRef.Env(), result.error()).Value()});
@@ -1888,6 +1905,14 @@ void main() {
             default:
                 break;
         }
+    }
+
+    void NativeEngine::SetAlphaToCoverage(NativeDataStream::Reader& data)
+    {
+        const auto enable = static_cast<bool>(data.ReadUint32());
+
+        m_engineState &= ~BGFX_STATE_BLEND_ALPHA_TO_COVERAGE;
+        m_engineState |= enable ? BGFX_STATE_BLEND_ALPHA_TO_COVERAGE : 0;
     }
 
     void NativeEngine::SetInt(NativeDataStream::Reader& data)
@@ -3129,6 +3154,7 @@ void main() {
         const uint16_t height{static_cast<uint16_t>(requestedHeight)};
 
         const auto sourceTextureFormat{texture->Format()};
+        const auto sourceBlitFormat{texture->BlitFormat()};
         // The face/layer index is JS-controlled and is forwarded to encoder->blit as srcZ, so validate it
         // before it can drive an out-of-bounds read inside bgfx. Babylon.js passes this argument for both
         // cube maps (face 0-5, six consecutive faces per array layer) and 2D arrays (slice index, which can
@@ -3226,7 +3252,10 @@ void main() {
             // reads use srcZ = face index on the source region of that blit.
             if (isCubeFace || x != 0 || blitY != 0 || width != mipWidth || height != mipHeight || (texture->Flags() & BGFX_TEXTURE_READ_BACK) == 0)
             {
-                const bgfx::TextureHandle blitTextureHandle{bgfx::createTexture2D(width, height, /*hasMips*/ false, /*numLayers*/ 1, sourceTextureFormat, BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK)};
+                // Metal requires identical source and destination pixel formats. External textures can
+                // override their sampling format, so use the imported native texture's format here.
+                const uint64_t blitTextureFlags{BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK | (texture->BlitFlags() & BGFX_TEXTURE_SRGB)};
+                const bgfx::TextureHandle blitTextureHandle{bgfx::createTexture2D(width, height, /*hasMips*/ false, /*numLayers*/ 1, sourceBlitFormat, blitTextureFlags)};
 
                 bgfx::Encoder* encoder = GetEncoder();
                 bgfx::TextureRegion dstRegion{};
@@ -4458,7 +4487,8 @@ void main() {
 
         auto& boundFrameBuffer = GetBoundFrameBuffer();
         // D3D11 also uses this flag to select its line coverage algorithm on single-sample targets.
-        const uint64_t multisampleMask = boundFrameBuffer.IsMultisampled() ? UINT64_MAX : ~BGFX_STATE_MSAA;
+        // Like WebGL, alpha-to-coverage has no effect without a multisample buffer.
+        const uint64_t multisampleMask = boundFrameBuffer.IsMultisampled() ? UINT64_MAX : ~(BGFX_STATE_MSAA | BGFX_STATE_BLEND_ALPHA_TO_COVERAGE);
         // The vertex Y flip for GL-row-order targets mirrors the winding; bgfx culls relative to the
         // front face, so swapping it keeps both culling and gl_FrontFacing as WebGL defines them.
         const uint64_t engineState = glRowOrder ? (m_engineState ^ BGFX_STATE_FRONT_CCW) : m_engineState;
