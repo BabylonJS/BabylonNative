@@ -1,6 +1,7 @@
-import * as Mocha from "mocha";
+import Mocha from "mocha";
 import { expect } from "chai";
 import { registerTriangleStripDepthTests } from "./tests.nativeEngine.triangleStripDepth";
+import { registerDefaultCullingTests } from "./tests.nativeEngine.defaultCulling";
 import { registerIblCdfTests } from "./tests.nativeEngine.iblCdf";
 import { registerPngTests } from "./tests.nativeEngine.png";
 import { registerCanvasImageTests } from "./tests.nativeEngine.canvasImage";
@@ -24,7 +25,8 @@ import {
   ShaderMaterial,
   Scene,
   Vector2,
-  BlurPostProcess
+  BlurPostProcess,
+  ProceduralTexture
 } from "@babylonjs/core";
 import { GradientMaterial } from "@babylonjs/materials";
 import { registerAttributeLessInstancingTests } from "./tests.nativeEngine.attributeLessInstancing";
@@ -46,6 +48,7 @@ declare const skipCanvasGpuTests: boolean;
 declare const _native: any;
 
 registerTriangleStripDepthTests(describe, it, skipCanvasGpuTests);
+registerDefaultCullingTests(describe, it, hasGpuRendering);
 registerIblCdfTests(describe, it, skipCanvasGpuTests);
 registerPngTests(describe, it, hasGpuRendering && hasNativeImageLoading);
 registerAttributeLessInstancingTests(describe, it, hasAttributeLessInstancing);
@@ -2169,6 +2172,63 @@ describe("NativeTextureFormats", function () {
   });
 });
 
+describe("Shader uniforms in loop and switch conditions", function () {
+  (hasGpuRendering ? it : it.skip)("renders with the uniform values used as a while test and a switch condition", async function () {
+    this.timeout(10000);
+    const engine = new NativeEngine();
+    const scene = new Scene(engine);
+    try {
+      const fragmentSource = `
+        precision highp float;
+        uniform bool keepGoing;
+        uniform int mode;
+        void main(void) {
+          vec4 color = vec4(0.0, 0.0, 0.0, 1.0);
+          int iterations = 0;
+          while (keepGoing) {
+            color.r += 0.25;
+            ++iterations;
+            if (iterations >= 4) break;
+          }
+          switch (mode) {
+            case 1: color.g = 1.0; break;
+            default: color.b = 1.0; break;
+          }
+          gl_FragColor = color;
+        }
+      `;
+      const texture = new ProceduralTexture("uniformControlFlow", 4, { fragmentSource }, scene, null, false, false);
+      texture.refreshRate = 0;
+
+      const renderPixel = async (keepGoing: boolean, mode: number): Promise<number[]> => {
+        texture.setInt("keepGoing", keepGoing ? 1 : 0);
+        texture.setInt("mode", mode);
+        for (let attempt = 0; !texture.isReady(); ++attempt) {
+          const error = texture.getEffect()?.getCompilationError();
+          if (error) {
+            throw new Error(error);
+          }
+          if (attempt > 500) {
+            throw new Error("Procedural texture never became ready");
+          }
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        texture.render();
+        const pixels = await texture.readPixels();
+        if (!(pixels instanceof Uint8Array)) {
+          throw new Error("Expected RGBA8 procedural texture readback");
+        }
+        return Array.from(pixels.subarray(0, 4));
+      };
+
+      expect(await renderPixel(true, 1), "loop runs, case 1").to.deep.equal([255, 255, 0, 255]);
+      expect(await renderPixel(false, 0), "loop skipped, default case").to.deep.equal([0, 0, 255, 255]);
+    } finally {
+      scene.dispose();
+      engine.dispose();
+    }
+  });
+});
 describe("Materials", function () {
   this.timeout(0);
   it("Empty ShaderMaterial should compile", function (done) {
