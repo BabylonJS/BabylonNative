@@ -1,7 +1,7 @@
-"use strict";
-const common = require("../../common");
+'use strict';
+const common = require('../../common');
 
-if (process.argv[2] === "child") {
+if (process.argv[2] === 'child') {
   const test_finalizer = require(`./build/${common.buildType}/test_finalizer`);
 
   (() => {
@@ -19,17 +19,13 @@ if (process.argv[2] === "child") {
       setImmediate(() => gcLoop());
     }
   })();
-} else {
-  const assert = require("assert");
-  const { spawnSync } = require("child_process");
-  const child = spawnSync(process.execPath, [
-    "--expose-gc",
-    __filename,
-    "child",
-  ]);
-  assert(common.nodeProcessAborted(child.status, child.signal));
-  assert.match(
-    child.stderr.toString(),
-    /Finalizer is calling a function that may affect GC state/
-  );
+  return;
 }
+
+const assert = require('assert');
+const { spawnSync } = require('child_process');
+const child = spawnSync(process.execPath, [
+  '--expose-gc', __filename, 'child',
+]);
+assert(common.nodeProcessAborted(child.status, child.signal));
+assert.match(child.stderr.toString(), /Finalizer is calling a function that may affect GC state/);

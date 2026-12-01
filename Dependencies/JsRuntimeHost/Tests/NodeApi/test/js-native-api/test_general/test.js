@@ -4,6 +4,7 @@
 const common = require('../../common');
 const test_general = require(`./build/${common.buildType}/test_general`);
 const assert = require('assert');
+const { gcUntil } = require('../../common/gc');
 
 const val1 = '1';
 const val2 = 1;
@@ -33,7 +34,7 @@ assert.notStrictEqual(test_general.testGetPrototype(baseObject),
                       test_general.testGetPrototype(extendedObject));
 
 // Test version management functions
-assert.strictEqual(test_general.testGetVersion(), 8);
+assert.strictEqual(test_general.testGetVersion(), 10);
 
 [
   123,
@@ -69,20 +70,19 @@ test_general.wrap(y);
 test_general.removeWrap(y);
 
 // Test napi_adjust_external_memory
-// TODO: (vmoroz) Hermes does not implement that API.
-// const adjustedValue = test_general.testAdjustExternalMemory();
-// assert.strictEqual(typeof adjustedValue, 'number');
-// assert(adjustedValue > 0);
+const adjustedValue = test_general.testAdjustExternalMemory();
+assert.strictEqual(typeof adjustedValue, 'number');
+assert(adjustedValue > 0);
 
 async function runGCTests() {
   // Ensure that garbage collecting an object with a wrapped native item results
   // in the finalize callback being called.
-  // TODO: (vmoroz) Restore after Hermes GC is fixed.
-  // assert.strictEqual(test_general.derefItemWasCalled(), false);
-  // (() => test_general.wrap({}))();
-  // await common.gcUntil('deref_item() was called upon garbage collecting a ' +
-  //                      'wrapped object.',
-  //                      () => test_general.derefItemWasCalled());
+  assert.strictEqual(test_general.derefItemWasCalled(), false);
+
+  (() => test_general.wrap({}))();
+  await gcUntil('deref_item() was called upon garbage collecting a ' +
+                       'wrapped object.',
+                () => test_general.derefItemWasCalled());
 
   // Ensure that removing a wrap and garbage collecting does not fire the
   // finalize callback.
@@ -90,7 +90,7 @@ async function runGCTests() {
   test_general.testFinalizeWrap(z);
   test_general.removeWrap(z);
   z = null;
-  await common.gcUntil(
+  await gcUntil(
     'finalize callback was not called upon garbage collection.',
     () => (!test_general.finalizeWasCalled()));
 }
