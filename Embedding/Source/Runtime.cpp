@@ -126,6 +126,7 @@ namespace Babylon::Embedding
             }
         };
 #endif
+
         m_appRuntime.emplace(std::move(appRuntimeOptions));
 
         // ScriptLoader's dispatcher captures &m_appRuntime, so ~ScriptLoader

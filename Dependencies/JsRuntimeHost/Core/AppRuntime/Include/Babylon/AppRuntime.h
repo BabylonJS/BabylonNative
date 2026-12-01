@@ -32,7 +32,10 @@ namespace Babylon
             // Waits for the debugger to be attached before the execution of any script. Only implemented for V8.
             bool WaitForDebugger{false};
 
-            // Runs once on the JS thread after dispatch stops and before the environment is torn down.
+            // Runs once on the JS thread after the dispatch loop exits (also when the runtime is destroyed
+            // while suspended) and before the environment is torn down. Pending dispatched work has been
+            // dropped by then, so this is where Node-API references that must not outlive the environment
+            // are released. Must not throw.
             std::function<void()> BeforeEnvironmentShutdown{};
         };
 
