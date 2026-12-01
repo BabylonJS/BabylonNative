@@ -127,14 +127,9 @@ namespace Babylon
                 const double scale = std::max({std::abs(orientation[0]), std::abs(orientation[1]), std::abs(orientation[2]), std::abs(orientation[3])});
                 if (scale == 0.0)
                 {
-                    const auto message = "XRRigidTransform orientation cannot have zero length.";
-                    const auto ctor = env.Global().Get("DOMException");
-                    if (ctor.IsFunction())
-                    {
-                        throw Napi::Error{env, ctor.As<Napi::Function>().New({Napi::String::New(env, message), Napi::String::New(env, "InvalidStateError")})};
-                    }
-                    auto error = Napi::Error::New(env, message);
-                    error.Value().Set("name", "InvalidStateError");
+                    // There is no DOMException polyfill, so report an Error named like the DOMException the spec requires.
+                    auto error = Napi::Error::New(env, "XRRigidTransform orientation cannot have zero length.");
+                    error.Set("name", Napi::String::New(env, "InvalidStateError"));
                     throw error;
                 }
                 double squaredLength{};
