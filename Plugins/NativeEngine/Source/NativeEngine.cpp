@@ -1716,8 +1716,8 @@ void main() {
 
         arcana::make_task(arcana::threadpool_scheduler, *m_cancellationSource,
             [this, vertexSource = std::move(vertexSource), fragmentSource = std::move(fragmentSource), varyings = std::move(varyings), program, cancellationSource{m_cancellationSource}, asyncTaskScope{TrackAsyncTask()}]() {
-                // Skip touching graphics resources if teardown has already begun.
-                if (cancellationSource->cancelled())
+                // DeleteProgram can win while this worker is queued; avoid compiling an unusable program.
+                if (cancellationSource->cancelled() || program->IsDisposed())
                 {
                     return;
                 }
@@ -1730,7 +1730,18 @@ void main() {
                     program->Initialize(m_shaderProvider.Get(vertexSource, fragmentSource));
                 }
             })
-            .then(m_runtimeScheduler, *m_cancellationSource, [jsProgramRef{Napi::Persistent(jsProgram)}, onSuccessRef{Napi::Persistent(onSuccess)}, onErrorRef{Napi::Persistent(onError)}, cancellationSource{m_cancellationSource}](const arcana::expected<void, std::exception_ptr>& result) {
+            .then(m_runtimeScheduler, *m_cancellationSource, [program, jsProgramRef{Napi::Persistent(jsProgram)}, onSuccessRef{Napi::Persistent(onSuccess)}, onErrorRef{Napi::Persistent(onError)}, cancellationSource{m_cancellationSource}](const arcana::expected<void, std::exception_ptr>& result) {
+                // Covers deletions that have already been submitted: Babylon.js sends COMMAND_DELETEPROGRAM
+                // through the command buffer, so a deletion still pending submission is not visible here and
+                // onSuccess fires as before (harmless, the effect is disposed). Once deletion is visible, the
+                // callbacks are intentionally never called, so nothing waiting on the pipeline (onCompiled,
+                // whenCompiledAsync) resolves. This matches WebGL, where _isRenderingStateCompiled
+                // (thinEngine.functions.ts) returns early on _isDisposed. Reporting an error instead would make
+                // Babylon.js treat disposal as a compile failure, logging and recompiling fallbacks.
+                if (program->IsDisposed())
+                {
+                    return;
+                }
                 if (result.has_error())
                 {
                     onErrorRef.Call({Napi::Error::New(onErrorRef.Env(), result.error()).Value()});
