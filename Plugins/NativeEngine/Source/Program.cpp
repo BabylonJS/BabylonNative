@@ -76,7 +76,7 @@ namespace Babylon
     void Program::Initialize(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo)
     {
         std::lock_guard<std::mutex> lock{m_initializationMutex};
-        if (m_disposed)
+        if (m_disposed.load())
         {
             return;
         }
@@ -135,7 +135,7 @@ namespace Babylon
     void Program::InitializeCompute(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo)
     {
         std::lock_guard<std::mutex> lock{m_initializationMutex};
-        if (m_disposed)
+        if (m_disposed.load())
         {
             return;
         }
@@ -155,7 +155,7 @@ namespace Babylon
     void Program::InitializeTransformFeedback(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo)
     {
         std::lock_guard<std::mutex> lock{m_initializationMutex};
-        if (m_disposed)
+        if (m_disposed.load())
         {
             return;
         }
@@ -203,7 +203,7 @@ namespace Babylon
     {
         // Async shader initialization and command-stream deletion run on different threads.
         std::lock_guard<std::mutex> lock{m_initializationMutex};
-        m_disposed = true;
+        m_disposed.store(true);
         const bool sameDevice = m_deviceID == m_deviceContext.GetDeviceId();
 
         if (bgfx::isValid(m_handle))
