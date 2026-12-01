@@ -49,17 +49,27 @@ TEST(NativeXrRigidTransform, NormalizesOrientationBeforeBuildingMatrix)
     )"));
 }
 
-TEST(NativeXrRigidTransform, ReadsMembersOnceAndPreservesConversionExceptions)
+TEST(NativeXrRigidTransform, ReadsMembersOnceAndConvertsToNumber)
 {
     EXPECT_TRUE(EvaluateTransform(R"(
         let reads = 0;
         const t = new XRRigidTransform({get x() { ++reads; return "3"; }});
+        reads === 1 && t.position.x === 3
+    )"));
+}
+
+#if !defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+// V8JSI 0.64 aborts the process when a getter read from native code throws, so this cannot run there.
+TEST(NativeXrRigidTransform, PreservesGetterExceptions)
+{
+    EXPECT_TRUE(EvaluateTransform(R"(
         const sentinel = new Error("application getter");
         let caught;
         try { new XRRigidTransform({get x() { throw sentinel; }}); } catch (e) { caught = e; }
-        reads === 1 && t.position.x === 3 && caught === sentinel
+        caught === sentinel
     )"));
 }
+#endif
 
 TEST(NativeXrRigidTransform, RejectsInvalidPointsAndZeroQuaternion)
 {
