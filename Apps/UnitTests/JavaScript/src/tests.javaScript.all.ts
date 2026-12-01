@@ -173,8 +173,9 @@ describe("Native texture readback", function () {
     const engine = new NativeEngine();
     const scene = new Scene(engine);
     try {
-      // Allocate-only arrays pass null data to the native loader.
+      // Allocate-only arrays and volumes pass null data to the native loaders.
       engine.createRawTexture2DArray(null, 4, 4, 2, Constants.TEXTUREFORMAT_RGBA, true, false, Constants.TEXTURE_NEAREST_SAMPLINGMODE).dispose();
+      engine.createRawTexture3D(null, 4, 4, 2, Constants.TEXTUREFORMAT_RGBA, false, false, Constants.TEXTURE_NEAREST_SAMPLINGMODE).dispose();
 
       const data = new Uint8Array(4 * 4 * 4);
       for (let y = 0; y < 4; ++y) {

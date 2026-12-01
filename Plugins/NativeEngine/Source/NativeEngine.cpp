@@ -3972,6 +3972,10 @@ void main() {
         imageBitmap.Set("format", Napi::Value::From(env, static_cast<uint32_t>(image->m_format)));
         // Match ImageBitmap.close(): release the pixel data and report a zero size.
         imageBitmap.Set("close", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
+            if (!info.This().IsObject())
+            {
+                throw Napi::TypeError::New(info.Env(), "ImageBitmap.close: illegal invocation");
+            }
             auto self{info.This().As<Napi::Object>()};
             self.Set("data", info.Env().Undefined());
             self.Set("width", Napi::Value::From(info.Env(), 0));
