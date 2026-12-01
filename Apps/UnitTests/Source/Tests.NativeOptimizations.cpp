@@ -194,6 +194,27 @@ TEST(NativeOptimizations, SplatSortingAcceptsTypedAndNumberArrayMatrices)
                         expectBufferError(invalid, new Float32Array(1));
                         expectBufferError(new Float32Array(4), invalid);
                     }
+                    // Reading modelView._m can run JS. A buffer that JS detaches there must not be written through
+                    // a pointer taken before the read. Engines without ArrayBuffer.prototype.transfer skip this.
+                    if (typeof ArrayBuffer.prototype.transfer === "function") {
+                        const target = new Float32Array(5).fill(-1);
+                        let moved;
+                        const matrix = new Array(16).fill(0);
+                        Object.defineProperty(matrix, 2, {
+                            get() {
+                                moved = target.buffer.transfer();
+                                return 2;
+                            }
+                        });
+                        try {
+                            _native.sortSplats({ _m: matrix }, positions, target, false);
+                        } catch (error) {
+                            // Some engines reject the detached buffer instead of treating it as empty.
+                        }
+                        if (Array.from(new Float32Array(moved)).join(",") !== "-1,-1,-1,-1,-1") {
+                            throw new Error("sortSplats wrote to a detached buffer: " + Array.from(new Float32Array(moved)).join(","));
+                        }
+                    }
                 })();
             )", "native-splat-matrix-storage.js");
             completed.set_value();
@@ -294,6 +315,99 @@ TEST(NativeOptimizations, SplatIndexSortingHonorsIntervalsAndParts)
                         expectSort("right-handed reverse-depth orthographic",
                             sort(view, [world], 4, null, null, true, rightHandedPositions), true, "0,1,2,3");
                     }
+                    // Splats at equal depth keep their order in intervals (a stable sort), and -0 and +0
+                    // count as the same depth.
+                    {
+                        const view = matrix(true, identity);
+                        const world = matrix(true, identity);
+                        const flat = new Float32Array([
+                            1, 0, 2, 1,
+                            2, 0, 2, 1,
+                            3, 0, 2, 1,
+                            4, 0, 2, 1
+                        ]);
+                        expectSort("equal depths", sort(view, [world], 4, null, null, false, flat), true, "0,1,2,3");
+                        expectSort("equal depths, reordered intervals",
+                            sort(view, [world], 5, new Uint32Array([2, 2, 0, 2]), null, false, flat), true, "2,3,0,1,4");
+                        // Right-handed negates the coefficients, so z = +0 gives distance -0 and z = -0 gives +0.
+                        const signedZeros = new Float32Array([
+                            1, 1,  0, 1,
+                            1, 1, -0, 1,
+                            1, 1,  0, 1,
+                            1, 1, -0, 1
+                        ]);
+                        expectSort("signed zero depths", sort(view, [world], 4, null, null, true, signedZeros), true, "0,1,2,3");
+                    }
+                    // Many splats with heavily repeated depths, against a stable sort in JS. Integer positions and
+                    // matrices keep every product and sum exact in float32, so the reference order is exact.
+                    {
+                        let seed = 0x2545f491;
+                        function random(range) {
+                            seed ^= seed << 13;
+                            seed ^= seed >>> 17;
+                            seed ^= seed << 5;
+                            return (seed >>> 0) % range;
+                        }
+                        const count = 1024;
+                        const randomPositions = new Float32Array(count * 4);
+                        const randomParts = new Uint8Array(count);
+                        for (let index = 0; index < count; ++index) {
+                            randomPositions[4 * index + 0] = random(9) - 4;
+                            randomPositions[4 * index + 1] = random(9) - 4;
+                            randomPositions[4 * index + 2] = random(17) - 8;
+                            randomPositions[4 * index + 3] = 1;
+                            randomParts[index] = random(2);
+                        }
+                        const view = [1, 0, 1, 0, 0, 1, -2, 0, 0, 0, 3, 0, 0, 0, 5, 1];
+                        const worlds = [
+                            [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+                            [2, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 3, -1, 7, 1]
+                        ];
+                        const coefficients = worlds.map((world) =>
+                            [0, 1, 2, 3].map((row) => [0, 1, 2, 3].reduce((sum, k) => sum + world[row * 4 + k] * view[k * 4 + 2], 0)));
+                        const intervalCases = [null, new Uint32Array([300, 200, 0, 100, 700, 324])];
+                        for (const typed of [true, false]) {
+                            const asMatrix = (m) => ({ _m: typed ? new Float32Array(m) : m.slice() });
+                            for (const intervals of intervalCases) {
+                                for (const parts of [null, randomParts]) {
+                                    for (const rightHanded of [false, true]) {
+                                        const active = [];
+                                        const pairs = intervals ? Array.from(intervals) : [0, count];
+                                        for (let word = 0; word < pairs.length; word += 2) {
+                                            for (let index = pairs[word]; index < pairs[word] + pairs[word + 1]; ++index) {
+                                                active.push(index);
+                                            }
+                                        }
+                                        const sign = rightHanded ? -1 : 1;
+                                        const key = (index) => {
+                                            const c = coefficients[parts ? parts[index] : 0];
+                                            const p = randomPositions.subarray(4 * index, 4 * index + 3);
+                                            return -sign * (c[0] * p[0] + c[1] * p[1] + c[2] * p[2] + c[3]);
+                                        };
+                                        const keys = new Float64Array(count);
+                                        for (const index of active) {
+                                            keys[index] = key(index);
+                                        }
+                                        const expected = active.slice().sort((a, b) => keys[a] - keys[b]);
+                                        const indexCount = active.length + 7;
+                                        while (expected.length < indexCount) {
+                                            expected.push(count);
+                                        }
+                                        const indices = new Float32Array(indexCount);
+                                        const result = _native.sortSplatIndices(asMatrix(view),
+                                            parts ? worlds.map(asMatrix) : [asMatrix(worlds[0])],
+                                            randomPositions, indices, count, intervals, parts, rightHanded);
+                                        if (result !== true || Array.from(indices).join(",") !== expected.join(",")) {
+                                            const first = expected.findIndex((value, index) => indices[index] !== value);
+                                            throw new Error("Random sort differs from a stable sort for typed=" + typed +
+                                                ", intervals=" + !!intervals + ", parts=" + !!parts + ", rightHanded=" + rightHanded +
+                                                " at " + first + ": " + indices[first] + " instead of " + expected[first]);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     function expectError(args, message) {
                         let error;
                         try {
@@ -321,6 +435,26 @@ TEST(NativeOptimizations, SplatIndexSortingHonorsIntervalsAndParts)
                         "sortSplatIndices requires indices to hold every active splat.");
                     expectError([view, [world], positions, new Float32Array(4), vertexCount, [0, 4], null, false],
                         "sortSplatIndices requires intervals to be a Uint32Array or null and partIndices to be a Uint8Array or null.");
+                    // Reading a matrix can run JS. A buffer that JS detaches there must not be written through a
+                    // pointer taken before the read. Engines without ArrayBuffer.prototype.transfer skip this.
+                    if (typeof ArrayBuffer.prototype.transfer === "function") {
+                        const target = new Float32Array(4).fill(-1);
+                        let moved;
+                        const world = {
+                            get _m() {
+                                moved = target.buffer.transfer();
+                                return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+                            }
+                        };
+                        try {
+                            _native.sortSplatIndices(matrix(true, identity), [world], positions, target, vertexCount, null, null, false);
+                        } catch (error) {
+                            // The detached buffer has no room for the splats, or the engine rejects it.
+                        }
+                        if (Array.from(new Float32Array(moved)).join(",") !== "-1,-1,-1,-1") {
+                            throw new Error("sortSplatIndices wrote to a detached buffer: " + Array.from(new Float32Array(moved)).join(","));
+                        }
+                    }
                 })();
             )", "native-splat-index-sorting.js");
             completed.set_value();
