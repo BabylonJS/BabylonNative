@@ -483,8 +483,40 @@ namespace Babylon
             height = newHeight;
         }
 
-        bimg::ImageContainer* ParseImage(bx::AllocatorI& allocator, gsl::span<uint8_t> data)
+        uint32_t ReadLittleEndianUint32(gsl::span<const uint8_t> data, size_t offset)
         {
+            if (offset + sizeof(uint32_t) > data.size())
+            {
+                return 0;
+            }
+
+            return static_cast<uint32_t>(data[offset]) |
+                   static_cast<uint32_t>(data[offset + 1]) << 8 |
+                   static_cast<uint32_t>(data[offset + 2]) << 16 |
+                   static_cast<uint32_t>(data[offset + 3]) << 24;
+        }
+
+        uint8_t GetDdsAuthoredMipCount(gsl::span<const uint8_t> data)
+        {
+            constexpr uint32_t DdsMagic{0x20534444};
+            constexpr uint32_t DdsCapsMipmap{0x400000};
+            constexpr size_t DdsMipCountOffset{28};
+            constexpr size_t DdsCapsOffset{108};
+
+            if (ReadLittleEndianUint32(data, 0) != DdsMagic)
+            {
+                return 0;
+            }
+
+            const uint32_t mipCount{(ReadLittleEndianUint32(data, DdsCapsOffset) & DdsCapsMipmap) != 0
+                                        ? std::max(1u, ReadLittleEndianUint32(data, DdsMipCountOffset))
+                                        : 1u};
+            return static_cast<uint8_t>(std::min<uint32_t>(mipCount, UINT8_MAX));
+        }
+
+        bimg::ImageContainer* ParseImage(bx::AllocatorI& allocator, gsl::span<uint8_t> data, uint8_t* authoredMipCount = nullptr)
+        {
+            const uint8_t ddsAuthoredMipCount{GetDdsAuthoredMipCount(data)};
             // ErrorIgnore makes imageParse return nullptr for invalid images instead of asserting.
             bx::ErrorIgnore parseError;
             bimg::ImageContainer* image{bimg::imageParse(&allocator, data.data(), static_cast<uint32_t>(data.size()), bimg::TextureFormat::Count, &parseError)};
@@ -505,6 +537,13 @@ namespace Babylon
             assert(!bimg::isVolume(*image));
             assert(image->m_numLayers == 1);
             assert(!image->m_cubeMap);
+
+            if (authoredMipCount != nullptr)
+            {
+                *authoredMipCount = ddsAuthoredMipCount == 0
+                                        ? image->m_numMips
+                                        : std::min(ddsAuthoredMipCount, image->m_numMips);
+            }
 
             if (image->m_format == bimg::TextureFormat::R8 ||
                 image->m_format == bimg::TextureFormat::RG8)
@@ -544,20 +583,242 @@ namespace Babylon
             return image;
         }
 
+        std::array<float, 16> DecodeBcSnormBlock(const uint8_t* data)
+        {
+            const auto endpoint = [](uint8_t value) {
+                return std::max(-127, static_cast<int32_t>(static_cast<int8_t>(value)));
+            };
+            const int32_t endpoint0{endpoint(data[0])};
+            const int32_t endpoint1{endpoint(data[1])};
+            std::array<int32_t, 8> palette{endpoint0, endpoint1};
+            if (endpoint0 > endpoint1)
+            {
+                for (int32_t index = 1; index <= 6; ++index)
+                {
+                    palette[index + 1] = ((7 - index) * endpoint0 + index * endpoint1) / 7;
+                }
+            }
+            else
+            {
+                for (int32_t index = 1; index <= 4; ++index)
+                {
+                    palette[index + 1] = ((5 - index) * endpoint0 + index * endpoint1) / 5;
+                }
+                palette[6] = -127;
+                palette[7] = 127;
+            }
+
+            uint64_t indices{};
+            for (uint32_t byte = 0; byte < 6; ++byte)
+            {
+                indices |= static_cast<uint64_t>(data[byte + 2]) << (byte * BITS_PER_BYTE);
+            }
+
+            std::array<float, 16> decoded{};
+            for (uint32_t texel = 0; texel < decoded.size(); ++texel)
+            {
+                decoded[texel] = static_cast<float>(palette[(indices >> (texel * 3)) & 7]) / 127.0f;
+            }
+            return decoded;
+        }
+
+        void DecodeCompressedSnormMip(
+            bx::AllocatorI& allocator,
+            bimg::TextureFormat::Enum format,
+            const bimg::ImageMip& source,
+            const bimg::ImageMip& destination)
+        {
+            const uint32_t width{destination.m_width};
+            const uint32_t height{destination.m_height};
+            float* output{const_cast<float*>(reinterpret_cast<const float*>(destination.m_data))};
+
+            if (format == bimg::TextureFormat::BC4S || format == bimg::TextureFormat::BC5S)
+            {
+                const uint32_t blocksWide{(width + 3) / 4};
+                const uint32_t blocksHigh{(height + 3) / 4};
+                const uint32_t blockSize{format == bimg::TextureFormat::BC4S ? 8u : 16u};
+                const auto* input{static_cast<const uint8_t*>(source.m_data)};
+                for (uint32_t blockY = 0; blockY < blocksHigh; ++blockY)
+                {
+                    for (uint32_t blockX = 0; blockX < blocksWide; ++blockX)
+                    {
+                        const uint8_t* block{input + (blockY * blocksWide + blockX) * blockSize};
+                        const auto red{DecodeBcSnormBlock(block)};
+                        const auto green{format == bimg::TextureFormat::BC5S
+                                             ? DecodeBcSnormBlock(block + 8)
+                                             : std::array<float, 16>{}};
+                        for (uint32_t localY = 0; localY < 4; ++localY)
+                        {
+                            const uint32_t y{blockY * 4 + localY};
+                            if (y >= height)
+                            {
+                                continue;
+                            }
+                            for (uint32_t localX = 0; localX < 4; ++localX)
+                            {
+                                const uint32_t x{blockX * 4 + localX};
+                                if (x >= width)
+                                {
+                                    continue;
+                                }
+                                const uint32_t blockTexel{localY * 4 + localX};
+                                float* pixel{output + (y * width + x) * RGBA_COMPONENT_COUNT};
+                                pixel[0] = red[blockTexel];
+                                pixel[1] = green[blockTexel];
+                                pixel[2] = 0.0f;
+                                pixel[3] = 1.0f;
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+
+            std::vector<uint8_t> rgba8(static_cast<size_t>(width) * height * RGBA_COMPONENT_COUNT);
+            bimg::imageDecodeToRgba8(&allocator, rgba8.data(), source.m_data, width, height, width * RGBA_COMPONENT_COUNT, format);
+            const bimg::ImageBlockInfo& blockInfo{bimg::getBlockInfo(format)};
+            const std::array<uint8_t, RGBA_COMPONENT_COUNT> channelBits{
+                blockInfo.rBits, blockInfo.gBits, blockInfo.bBits, blockInfo.aBits};
+            for (size_t texel = 0; texel < static_cast<size_t>(width) * height; ++texel)
+            {
+                for (size_t channel = 0; channel < RGB_COMPONENT_COUNT; ++channel)
+                {
+                    output[texel * RGBA_COMPONENT_COUNT + channel] = channelBits[channel] == 0
+                                                                         ? 0.0f
+                                                                         : static_cast<float>(rgba8[texel * RGBA_COMPONENT_COUNT + channel]) * (2.0f / 255.0f) - 1.0f;
+                }
+                output[texel * RGBA_COMPONENT_COUNT + 3] = 1.0f;
+            }
+        }
+
+        bimg::ImageContainer* ConvertCompressedSnormImage(
+            bx::AllocatorI& allocator,
+            const bimg::ImageContainer& image,
+            bool convertMips)
+        {
+            const uint8_t mipCount{convertMips ? image.m_numMips : uint8_t{1}};
+            bimg::ImageContainer* converted{bimg::imageAlloc(&allocator, bimg::TextureFormat::RGBA32F,
+                static_cast<uint16_t>(image.m_width), static_cast<uint16_t>(image.m_height), 0, 1, false, mipCount > 1)};
+            if (converted == nullptr)
+            {
+                return nullptr;
+            }
+
+            converted->m_numMips = mipCount;
+            converted->m_orientation = image.m_orientation;
+            converted->m_parser = image.m_parser;
+            converted->m_hasAlpha = image.m_hasAlpha;
+            converted->m_srgb = image.m_srgb;
+            for (uint8_t mip = 0; mip < mipCount; ++mip)
+            {
+                bimg::ImageMip sourceMip{};
+                bimg::ImageMip destinationMip{};
+                if (!bimg::imageGetRawData(image, 0, mip, image.m_data, image.m_size, sourceMip) ||
+                    !bimg::imageGetRawData(*converted, 0, mip, converted->m_data, converted->m_size, destinationMip))
+                {
+                    bimg::imageFree(converted);
+                    return nullptr;
+                }
+                DecodeCompressedSnormMip(allocator, image.m_format, sourceMip, destinationMip);
+            }
+            return converted;
+        }
+
         // Consumes image and returns it converted to dstFormat, or throws.
         bimg::ImageContainer* ConvertImage(bx::AllocatorI& allocator, bimg::ImageContainer* image, bimg::TextureFormat::Enum dstFormat, bool convertMips, const char* purpose)
         {
             const bimg::TextureFormat::Enum srcFormat{image->m_format};
-            bimg::ImageContainer* converted{bimg::imageConvert(&allocator, dstFormat, *image, convertMips)};
+            const bimg::ImageBlockInfo& blockInfo{bimg::getBlockInfo(srcFormat)};
+            const bool compressedSnorm{bimg::isCompressed(srcFormat) &&
+                                       bx::EncodingType::Enum(blockInfo.encoding) == bx::EncodingType::Snorm};
+            bimg::ImageContainer* converted{dstFormat == bimg::TextureFormat::RGBA32F && compressedSnorm
+                                                ? ConvertCompressedSnormImage(allocator, *image, convertMips)
+                                                : bimg::imageConvert(&allocator, dstFormat, *image, convertMips)};
             bimg::imageFree(image);
 
             if (converted == nullptr)
             {
                 throw std::runtime_error{std::string{"Failed to convert "} + bimg::getName(srcFormat) + " image to " +
-                    bimg::getName(dstFormat) + " for " + purpose + "."};
+                                         bimg::getName(dstFormat) + " for " + purpose + "."};
             }
 
             return converted;
+        }
+
+        bimg::ImageContainer* CompletePartialMipChain(
+            bx::AllocatorI& allocator,
+            bimg::ImageContainer* image,
+            uint8_t authoredMipCount,
+            bool srgb)
+        {
+            const uint8_t fullMipCount{image->m_numMips};
+            if (authoredMipCount == 0 || authoredMipCount >= fullMipCount)
+            {
+                return image;
+            }
+
+            if (image->m_format != bimg::TextureFormat::RGBA8 &&
+                image->m_format != bimg::TextureFormat::RGBA32F)
+            {
+                const bimg::ImageBlockInfo& blockInfo{bimg::getBlockInfo(image->m_format)};
+                const bool highPrecision{bimg::isFloat(image->m_format) ||
+                                         bx::EncodingType::Enum(blockInfo.encoding) == bx::EncodingType::Snorm ||
+                                         blockInfo.rBits > 8 || blockInfo.gBits > 8 || blockInfo.bBits > 8 || blockInfo.aBits > 8};
+
+                image->m_numMips = authoredMipCount;
+                image = ConvertImage(allocator, image,
+                    highPrecision ? bimg::TextureFormat::RGBA32F : bimg::TextureFormat::RGBA8,
+                    true, "completing a partial mip chain");
+                image->m_numMips = fullMipCount;
+            }
+
+            bimg::ImageMip lastAuthoredMip{};
+            if (!bimg::imageGetRawData(*image, 0, authoredMipCount - 1, image->m_data, image->m_size, lastAuthoredMip))
+            {
+                throw std::runtime_error{"Failed to get the last authored mip for partial mip-chain generation."};
+            }
+
+            bimg::ImageContainer* source{bimg::imageAlloc(&allocator, image->m_format,
+                static_cast<uint16_t>(lastAuthoredMip.m_width), static_cast<uint16_t>(lastAuthoredMip.m_height),
+                0, 1, false, false, lastAuthoredMip.m_data)};
+            if (source == nullptr)
+            {
+                throw std::runtime_error{"Failed to allocate the source for partial mip-chain generation."};
+            }
+            bimg::ImageContainer* generated{bimg::imageGenerateMips(&allocator, *source, srgb)};
+            bimg::imageFree(source);
+            if (generated == nullptr)
+            {
+                throw std::runtime_error{"Failed to generate missing image mips."};
+            }
+
+            uint8_t destinationMip{authoredMipCount};
+            for (uint8_t generatedMip = 1;
+                generatedMip < generated->m_numMips && destinationMip < fullMipCount;
+                ++generatedMip, ++destinationMip)
+            {
+                bimg::ImageMip sourceMip{};
+                bimg::ImageMip destination{};
+                if (!bimg::imageGetRawData(*generated, 0, generatedMip, generated->m_data, generated->m_size, sourceMip) ||
+                    !bimg::imageGetRawData(*image, 0, destinationMip, image->m_data, image->m_size, destination))
+                {
+                    bimg::imageFree(generated);
+                    throw std::runtime_error{"Failed to access generated image mips."};
+                }
+                if (sourceMip.m_size != destination.m_size)
+                {
+                    bimg::imageFree(generated);
+                    throw std::runtime_error{"Generated image mip has an unexpected size."};
+                }
+                std::memcpy(const_cast<uint8_t*>(destination.m_data), sourceMip.m_data, destination.m_size);
+            }
+            if (destinationMip != fullMipCount)
+            {
+                bimg::imageFree(generated);
+                throw std::runtime_error{"Failed to generate a complete image mip chain."};
+            }
+            bimg::imageFree(generated);
+            return image;
         }
 
         // Returns a non-null image, or throws if any conversion step fails. Throwing rather than
@@ -565,7 +826,13 @@ namespace Babylon
         // tasks, which capture the exception and route it to their JavaScript onError callback,
         // and the one synchronous caller translates it into a Napi::Error. Returning null instead
         // would be silently dereferenced by LoadTextureFromImage / LoadCubeTextureFromImages.
-        bimg::ImageContainer* PrepareImage(bx::AllocatorI& allocator, bimg::ImageContainer* image, bool invertY, bool srgb, bool generateMips)
+        bimg::ImageContainer* PrepareImage(
+            bx::AllocatorI& allocator,
+            bimg::ImageContainer* image,
+            bool invertY,
+            bool srgb,
+            bool generateMips,
+            uint8_t authoredMipCount = 0)
         {
             // Any bgfx format can reach this point: raw texture uploads pass whatever format the
             // JavaScript side requested (e.g. R32F, RG8, RG16, R16S, B5G6R5), and DDS/KTX files
@@ -574,6 +841,8 @@ namespace Babylon
             assert(image->m_numLayers == 1);
             assert(image->m_cubeMap == false);
 
+            image = CompletePartialMipChain(allocator, image, authoredMipCount, srgb);
+
             // Image data is upright, (0, 0) is the top-left texel. Flip it when the requested
             // orientation doesn't match the renderer's texture origin.
             if (bgfx::getCaps()->originBottomLeft ? invertY : !invertY)
@@ -581,7 +850,12 @@ namespace Babylon
                 if (bimg::isCompressed(image->m_format))
                 {
                     // Block-compressed rows can't be flipped in place, decode first.
-                    image = ConvertImage(allocator, image, bimg::isFloat(image->m_format) ? bimg::TextureFormat::RGBA32F : bimg::TextureFormat::RGBA8, true, "flipping");
+                    const bimg::ImageBlockInfo& blockInfo{bimg::getBlockInfo(image->m_format)};
+                    const bool preserveSignedOrFloat{bimg::isFloat(image->m_format) ||
+                                                     bx::EncodingType::Enum(blockInfo.encoding) == bx::EncodingType::Snorm};
+                    image = ConvertImage(allocator, image,
+                        preserveSignedOrFloat ? bimg::TextureFormat::RGBA32F : bimg::TextureFormat::RGBA8,
+                        true, "flipping");
                 }
 
                 for (uint8_t mip = 0; mip < image->m_numMips; ++mip)
@@ -590,7 +864,7 @@ namespace Babylon
                     if (!bimg::imageGetRawData(*image, 0, mip, image->m_data, image->m_size, imageMip))
                     {
                         throw std::runtime_error{std::string{"Failed to get mip "} + std::to_string(mip) + " of " +
-                            bimg::getName(image->m_format) + " image for flipping."};
+                                                 bimg::getName(image->m_format) + " image for flipping."};
                     }
 
                     FlipImage({const_cast<uint8_t*>(imageMip.m_data), imageMip.m_size}, imageMip.m_height);
@@ -617,7 +891,8 @@ namespace Babylon
                 {
                     const bimg::ImageBlockInfo& blockInfo{bimg::getBlockInfo(image->m_format)};
                     const bool highPrecision{bimg::isFloat(image->m_format) ||
-                        blockInfo.rBits > 8 || blockInfo.gBits > 8 || blockInfo.bBits > 8 || blockInfo.aBits > 8};
+                                             bx::EncodingType::Enum(blockInfo.encoding) == bx::EncodingType::Snorm ||
+                                             blockInfo.rBits > 8 || blockInfo.gBits > 8 || blockInfo.bBits > 8 || blockInfo.aBits > 8};
 
                     image = ConvertImage(allocator, image, highPrecision ? bimg::TextureFormat::RGBA32F : bimg::TextureFormat::RGBA8, false, "mip generation");
                 }
@@ -2324,8 +2599,9 @@ void main() {
                     return;
                 }
                 arcana::trace_region loadRegion{"NativeEngine::LoadTexture"};
-                bimg::ImageContainer* image{ParseImage(Graphics::DeviceContext::GetDefaultAllocator(), dataSpan)};
-                image = PrepareImage(Graphics::DeviceContext::GetDefaultAllocator(), image, invertY, srgb, generateMips);
+                uint8_t authoredMipCount{};
+                bimg::ImageContainer* image{ParseImage(Graphics::DeviceContext::GetDefaultAllocator(), dataSpan, &authoredMipCount)};
+                image = PrepareImage(Graphics::DeviceContext::GetDefaultAllocator(), image, invertY, srgb, generateMips, authoredMipCount);
                 if (image == nullptr)
                 {
                     throw std::runtime_error{"Failed to prepare image for texture (unsupported format or image conversion failure)."};
@@ -2864,8 +3140,9 @@ void main() {
             const auto dataSpan{gsl::make_span(static_cast<uint8_t*>(typedArray.ArrayBuffer().Data()) + typedArray.ByteOffset(), typedArray.ByteLength())};
             dataRefs[face] = Napi::Persistent(typedArray);
             tasks[face] = arcana::make_task(arcana::threadpool_scheduler, *m_cancellationSource, [dataSpan, invertY, generateMips, srgb]() {
-                bimg::ImageContainer* image{ParseImage(Graphics::DeviceContext::GetDefaultAllocator(), dataSpan)};
-                image = PrepareImage(Graphics::DeviceContext::GetDefaultAllocator(), image, invertY, srgb, generateMips);
+                uint8_t authoredMipCount{};
+                bimg::ImageContainer* image{ParseImage(Graphics::DeviceContext::GetDefaultAllocator(), dataSpan, &authoredMipCount)};
+                image = PrepareImage(Graphics::DeviceContext::GetDefaultAllocator(), image, invertY, srgb, generateMips, authoredMipCount);
                 return image;
             });
         }
@@ -2911,8 +3188,9 @@ void main() {
                 const auto dataSpan = gsl::make_span(static_cast<uint8_t*>(typedArray.ArrayBuffer().Data()) + typedArray.ByteOffset(), typedArray.ByteLength());
                 dataRefs[(face * numMips) + mip] = Napi::Persistent(typedArray);
                 tasks[(face * numMips) + mip] = arcana::make_task(arcana::threadpool_scheduler, *m_cancellationSource, [dataSpan, invertY, srgb]() {
-                    bimg::ImageContainer* image{ParseImage(Graphics::DeviceContext::GetDefaultAllocator(), dataSpan)};
-                    image = PrepareImage(Graphics::DeviceContext::GetDefaultAllocator(), image, invertY, srgb, false);
+                    uint8_t authoredMipCount{};
+                    bimg::ImageContainer* image{ParseImage(Graphics::DeviceContext::GetDefaultAllocator(), dataSpan, &authoredMipCount)};
+                    image = PrepareImage(Graphics::DeviceContext::GetDefaultAllocator(), image, invertY, srgb, false, authoredMipCount);
                     return image;
                 });
             }
