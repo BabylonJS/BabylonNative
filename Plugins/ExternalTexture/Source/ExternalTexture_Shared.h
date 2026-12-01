@@ -2,17 +2,11 @@
 
 namespace Babylon::Plugins
 {
-    ExternalTexture::Impl::Impl(Graphics::TextureT ptr, std::optional<Graphics::TextureFormatT> overrideFormat, Usage usage)
+    ExternalTexture::Impl::Impl(Graphics::TextureT ptr, std::optional<Graphics::TextureFormatT> overrideFormat)
     {
-        if (usage != Usage::Sampled && usage != Usage::RenderTargetOnly)
-        {
-            throw std::invalid_argument{"Invalid external texture usage"};
-        }
-        m_info.TextureUsage = usage;
         GetInfo(ptr, overrideFormat, m_info);
         Info nativeInfo{};
         nativeInfo.ImportedFormat = m_info.Format;
-        nativeInfo.TextureUsage = m_info.TextureUsage;
         GetInfo(ptr, std::nullopt, nativeInfo);
         m_info.BlitFormat = nativeInfo.Format;
         m_info.BlitFlags = nativeInfo.Flags;
@@ -25,18 +19,12 @@ namespace Babylon::Plugins
         Set(ptr);
     }
 
-    void ExternalTexture::Impl::Update(Graphics::TextureT ptr, std::optional<Graphics::TextureFormatT> overrideFormat, std::optional<uint16_t> layerIndex, std::optional<Usage> usage)
+    void ExternalTexture::Impl::Update(Graphics::TextureT ptr, std::optional<Graphics::TextureFormatT> overrideFormat, std::optional<uint16_t> layerIndex)
     {
         Info info{};
-        info.TextureUsage = usage.value_or(m_info.TextureUsage);
-        if (info.TextureUsage != Usage::Sampled && info.TextureUsage != Usage::RenderTargetOnly)
-        {
-            throw std::invalid_argument{"Invalid external texture usage"};
-        }
         GetInfo(ptr, overrideFormat, info);
         Info nativeInfo{};
         nativeInfo.ImportedFormat = info.Format;
-        nativeInfo.TextureUsage = info.TextureUsage;
         GetInfo(ptr, std::nullopt, nativeInfo);
         info.BlitFormat = nativeInfo.Format;
         info.BlitFlags = nativeInfo.Flags;
@@ -97,12 +85,7 @@ namespace Babylon::Plugins
     }
 
     ExternalTexture::ExternalTexture(Graphics::TextureT ptr, std::optional<Graphics::TextureFormatT> overrideFormat)
-        : ExternalTexture{ptr, overrideFormat, Usage::Sampled}
-    {
-    }
-
-    ExternalTexture::ExternalTexture(Graphics::TextureT ptr, std::optional<Graphics::TextureFormatT> overrideFormat, Usage usage)
-        : m_impl{std::make_shared<Impl>(ptr, overrideFormat, usage)}
+        : m_impl{std::make_shared<Impl>(ptr, overrideFormat)}
     {
     }
 
@@ -156,12 +139,7 @@ namespace Babylon::Plugins
 
     void ExternalTexture::Update(Graphics::TextureT ptr, std::optional<Graphics::TextureFormatT> overrideFormat, std::optional<uint16_t> layerIndex)
     {
-        m_impl->Update(ptr, overrideFormat, layerIndex, {});
-    }
-
-    void ExternalTexture::Update(Graphics::TextureT ptr, std::optional<Graphics::TextureFormatT> overrideFormat, std::optional<uint16_t> layerIndex, Usage usage)
-    {
-        m_impl->Update(ptr, overrideFormat, layerIndex, usage);
+        m_impl->Update(ptr, overrideFormat, layerIndex);
     }
 
     Napi::Promise ExternalTexture::AddToContextAsync(Napi::Env env, std::optional<uint16_t> layerIndex) const

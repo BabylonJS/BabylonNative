@@ -66,7 +66,9 @@ function YOUR_JS_FUNCTION(externalTexture, width, height) {
 
 `Babylon::Plugins::ExternalTexture` is a class that can be constructed with a native texture and then used to create a JavaScript texture object via `ExternalTexture::CreateForJavaScript`. The constructor stores the necessary information about the native texture (dimensions, format, flags) and holds a strong reference to the native texture when possible.
 
-Imports are sampleable by default. Pass `ExternalTexture::Usage::RenderTargetOnly` as the third constructor argument to import a render-target texture without requiring shader-resource access. Direct3D 11, Direct3D 12, Metal, and OpenGL support this mode; the native texture must be render-target-capable. Vulkan does not yet support `ExternalTexture` imports. A render-target-only texture cannot be sampled or used for automatic mip generation. `Update` retains the current usage unless its fourth argument explicitly changes it; replacements must meet the selected usage's requirements.
+Sampling and render-target access are inferred from the native texture, with no additional constructor or `Update` arguments. Direct3D 11 render targets without `D3D11_BIND_SHADER_RESOURCE` are imported without a shader-resource view. Metal uses the texture's declared usage and framebuffer-only restriction; `MTLTextureUsageUnknown` does not restrict access. Direct3D 12 color render targets and OpenGL textures remain sampleable. Vulkan does not yet support `ExternalTexture` imports. A texture without shader-read access cannot be sampled or used for automatic mip generation.
+
+`Update` re-evaluates the replacement texture's capabilities and updates existing JavaScript wrappers. Replacing a sampled texture with a render-target-only texture makes subsequent sampling fail, including draws that still have the texture bound.
 
 `Update` does not rebuild existing framebuffers. After replacement, pass a new `CreateForJavaScript` value to `engine.updateWrappedNativeTexture` when supported, or dispose and re-wrap the render target if its size changes.
 

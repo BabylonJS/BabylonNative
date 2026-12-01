@@ -172,8 +172,8 @@ namespace Babylon::Plugins
     {
     public:
         // Implemented in ExternalTexture_Shared.h
-        Impl(Graphics::TextureT, std::optional<Graphics::TextureFormatT>, Usage);
-        void Update(Graphics::TextureT, std::optional<Graphics::TextureFormatT>, std::optional<uint16_t>, std::optional<Usage>);
+        Impl(Graphics::TextureT, std::optional<Graphics::TextureFormatT>);
+        void Update(Graphics::TextureT, std::optional<Graphics::TextureFormatT>, std::optional<uint16_t>);
 
         Graphics::TextureT Get() const
         {
@@ -200,7 +200,8 @@ namespace Babylon::Plugins
                 throw std::runtime_error{"Unsupported texture type"};
             }
 
-            if (info.TextureUsage == Usage::RenderTargetOnly)
+            const bool sampled = (desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) == 0;
+            if (!sampled)
             {
                 if ((desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) == 0)
                 {
@@ -218,7 +219,7 @@ namespace Babylon::Plugins
             {
                 info.Flags |= RenderTargetSamplesToBgfxRtFlag(desc.SampleDesc.Count);
 
-                if (desc.SampleDesc.Count > 1 && info.TextureUsage == Usage::Sampled)
+                if (desc.SampleDesc.Count > 1 && sampled)
                 {
                     info.Flags |= BGFX_TEXTURE_MSAA_SAMPLE;
                 }

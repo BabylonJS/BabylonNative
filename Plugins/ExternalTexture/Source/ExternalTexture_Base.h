@@ -101,7 +101,6 @@ namespace Babylon::Plugins
             uint16_t NumLayers{};
             bgfx::TextureFormat::Enum Format{bgfx::TextureFormat::Unknown};
             uint64_t Flags{};
-            Usage TextureUsage{Usage::Sampled};
             bgfx::TextureFormat::Enum BlitFormat{bgfx::TextureFormat::Unknown};
             uint64_t BlitFlags{};
             // The format bgfx uses to track an imported handle. Native probes may need

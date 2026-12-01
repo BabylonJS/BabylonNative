@@ -374,8 +374,8 @@ namespace Babylon::Plugins
     {
     public:
         // Implemented in ExternalTexture_Shared.h
-        Impl(Graphics::TextureT, std::optional<Graphics::TextureFormatT>, Usage);
-        void Update(Graphics::TextureT, std::optional<Graphics::TextureFormatT>, std::optional<uint16_t>, std::optional<Usage>);
+        Impl(Graphics::TextureT, std::optional<Graphics::TextureFormatT>);
+        void Update(Graphics::TextureT, std::optional<Graphics::TextureFormatT>, std::optional<uint16_t>);
 
         Graphics::TextureT Get() const
         {
@@ -434,15 +434,6 @@ namespace Babylon::Plugins
             if (ptr->IsRenderTarget())
             {
                 info.Flags |= BGFX_TEXTURE_RT;
-            }
-            else if (info.TextureUsage == Usage::RenderTargetOnly)
-            {
-                throw std::runtime_error{"Render-target-only external textures require an OpenGL render-target texture"};
-            }
-
-            if (info.TextureUsage == Usage::RenderTargetOnly)
-            {
-                info.Flags |= BGFX_TEXTURE_RT_WRITE_ONLY;
             }
 
             // The GL internal format travels with the texture too. An explicit override still

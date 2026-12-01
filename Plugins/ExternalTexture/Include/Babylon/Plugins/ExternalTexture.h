@@ -12,15 +12,9 @@ namespace Babylon::Plugins
     class ExternalTexture final
     {
     public:
-        enum class Usage
-        {
-            Sampled,
-            // The texture must be render-target capable and cannot be sampled.
-            RenderTargetOnly,
-        };
-
+        // Sampling and render-target access are inferred from the native texture's capabilities.
+        // Textures without shader-read access cannot be sampled or used for mipmap generation.
         ExternalTexture(Graphics::TextureT, std::optional<Graphics::TextureFormatT> = {});
-        ExternalTexture(Graphics::TextureT, std::optional<Graphics::TextureFormatT>, Usage);
         ~ExternalTexture();
 
         // Copy semantics
@@ -55,12 +49,11 @@ namespace Babylon::Plugins
         [[deprecated("Use CreateForJavaScript instead.")]]
         Napi::Promise AddToContextAsync(Napi::Env, std::optional<uint16_t> layerIndex = {}) const;
 
-        // Updates to a new texture, retaining the current usage unless explicitly overridden.
+        // Updates to a new texture, re-evaluating its sampling and render-target capabilities.
         // If layerIndex is set, views only that array layer (single-slice).
         // Do not call this concurrently with JavaScript use or disposal of a texture returned by CreateForJavaScript;
         // Graphics::Texture is not thread-safe, so Update must be serialized with those JavaScript operations.
         void Update(Graphics::TextureT, std::optional<Graphics::TextureFormatT> = {}, std::optional<uint16_t> layerIndex = {});
-        void Update(Graphics::TextureT, std::optional<Graphics::TextureFormatT>, std::optional<uint16_t> layerIndex, Usage);
 
     private:
         class Impl;

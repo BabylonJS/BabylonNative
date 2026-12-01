@@ -26,7 +26,7 @@
 
 extern Babylon::Graphics::Configuration g_deviceConfig;
 
-TEST(ExternalTexture, RenderTargetOnlyImport)
+TEST(ExternalTexture, RenderTargetImportDetectsCapabilities)
 {
 #ifdef SKIP_EXTERNAL_TEXTURE_TESTS
     GTEST_SKIP();
@@ -35,15 +35,14 @@ TEST(ExternalTexture, RenderTargetOnlyImport)
     device.StartRenderingCurrentFrame();
     auto nativeTexture = Helpers::CreateOutputOnlyTexture(device.GetPlatformInfo().Device, 16, 16);
     using ExternalTexture = Babylon::Plugins::ExternalTexture;
-    ExternalTexture externalTexture{nativeTexture, {}, ExternalTexture::Usage::RenderTargetOnly};
+    ExternalTexture externalTexture{nativeTexture};
     Helpers::DestroyTexture(nativeTexture);
 
     EXPECT_EQ(externalTexture.Width(), 16u);
     EXPECT_EQ(externalTexture.Height(), 16u);
 
-    auto sampledTexture = Helpers::CreateTexture(device.GetPlatformInfo().Device, 8, 8);
-    EXPECT_THROW(externalTexture.Update(sampledTexture), std::runtime_error);
-    Helpers::DestroyTexture(sampledTexture);
+    const bool outputOnly = bgfx::getRendererType() == bgfx::RendererType::Direct3D11 ||
+        bgfx::getRendererType() == bgfx::RendererType::Metal;
 
     Babylon::AppRuntime runtime{};
     auto dispatchAndWait = [&runtime](auto callback) {
@@ -71,13 +70,26 @@ TEST(ExternalTexture, RenderTargetOnlyImport)
         device.AddToJavaScript(env);
         auto value = externalTexture.CreateForJavaScript(env);
         auto* texture = value.As<Napi::Pointer<Babylon::Graphics::Texture>>().Get();
-        EXPECT_NE(texture->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY, 0u);
+        EXPECT_EQ((texture->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY) != 0, outputOnly);
+        EXPECT_NE(texture->Flags() & BGFX_TEXTURE_RT, 0u);
         EXPECT_EQ(texture->Width(), 16u);
         env.Global().Set("_outputOnlyTestTexture", value);
     }));
 
     device.FinishRenderingCurrentFrame();
     device.StartRenderingCurrentFrame();
+    auto sampledTexture = Helpers::CreateTexture(device.GetPlatformInfo().Device, 8, 8);
+    externalTexture.Update(sampledTexture);
+    Helpers::DestroyTexture(sampledTexture);
+    ASSERT_NO_THROW(dispatchAndWait([&](Napi::Env env) {
+        auto* texture = env.Global().Get("_outputOnlyTestTexture").As<Napi::Pointer<Babylon::Graphics::Texture>>().Get();
+        EXPECT_EQ(texture->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY, 0u);
+        EXPECT_EQ(texture->Flags() & BGFX_TEXTURE_RT, 0u);
+        EXPECT_EQ(texture->Width(), 8u);
+    }));
+    device.FinishRenderingCurrentFrame();
+    device.StartRenderingCurrentFrame();
+
     auto replacement = Helpers::CreateOutputOnlyTexture(device.GetPlatformInfo().Device, 32, 32);
     externalTexture.Update(replacement);
     Helpers::DestroyTexture(replacement);
@@ -86,9 +98,13 @@ TEST(ExternalTexture, RenderTargetOnlyImport)
 
     ASSERT_NO_THROW(dispatchAndWait([&](Napi::Env env) {
         auto* texture = env.Global().Get("_outputOnlyTestTexture").As<Napi::Pointer<Babylon::Graphics::Texture>>().Get();
-        EXPECT_NE(texture->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY, 0u);
+        EXPECT_EQ((texture->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY) != 0, outputOnly);
+        EXPECT_NE(texture->Flags() & BGFX_TEXTURE_RT, 0u);
         EXPECT_EQ(texture->Width(), 32u);
-        EXPECT_THROW(texture->GenerateMipMaps(), std::runtime_error);
+        if (outputOnly)
+        {
+            EXPECT_THROW(texture->GenerateMipMaps(), std::runtime_error);
+        }
         texture->Dispose();
         env.Global().Set("_outputOnlyTestTexture", env.Undefined());
     }));
@@ -97,7 +113,7 @@ TEST(ExternalTexture, RenderTargetOnlyImport)
 #endif
 }
 
-TEST(ExternalTexture, RenderTargetOnlyClearAndReplace)
+TEST(ExternalTexture, RenderTargetClearAndReplace)
 {
 #if defined(SKIP_EXTERNAL_TEXTURE_TESTS)
     GTEST_SKIP();
@@ -108,7 +124,7 @@ TEST(ExternalTexture, RenderTargetOnlyClearAndReplace)
     device.StartRenderingCurrentFrame();
     auto nativeTexture = Helpers::CreateOutputOnlyTexture(device.GetPlatformInfo().Device, size, size);
     using ExternalTexture = Babylon::Plugins::ExternalTexture;
-    ExternalTexture externalTexture{nativeTexture, {}, ExternalTexture::Usage::RenderTargetOnly};
+    ExternalTexture externalTexture{nativeTexture};
 
     for (int iteration = 0; iteration < 2; ++iteration)
     {

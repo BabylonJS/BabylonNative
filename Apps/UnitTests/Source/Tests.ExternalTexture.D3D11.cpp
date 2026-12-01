@@ -102,7 +102,7 @@ namespace
         return swapChain;
     }
 
-    TEST(ExternalTextureD3D11, UsageValidationAndWrappedUpdates)
+    TEST(ExternalTextureD3D11, CapabilityDetectionAndWrappedUpdates)
     {
         Babylon::Graphics::Device device{g_deviceConfig};
         Babylon::AppRuntime runtime{};
@@ -115,12 +115,11 @@ namespace
         auto replacement = CreateNativeTexture(nativeDevice, 16, 16, D3D11_BIND_RENDER_TARGET, 5);
         auto sampledAndOutput = CreateNativeTexture(nativeDevice, 16, 16,
             D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
+        auto unsupported = CreateNativeTexture(nativeDevice, 8, 8, 0);
 
-        EXPECT_THROW((ExternalTexture{output.get()}), std::runtime_error);
-        EXPECT_THROW((ExternalTexture{sampled.get(), {}, ExternalTexture::Usage::RenderTargetOnly}), std::runtime_error);
-        EXPECT_THROW((ExternalTexture{sampled.get(), {}, static_cast<ExternalTexture::Usage>(999)}), std::invalid_argument);
+        EXPECT_THROW((ExternalTexture{unsupported.get()}), std::runtime_error);
 
-        ExternalTexture external{output.get(), {}, ExternalTexture::Usage::RenderTargetOnly};
+        ExternalTexture external{output.get()};
         DispatchAndWait(runtime, [&](Napi::Env env) {
             Babylon::Plugins::NativeEngine::Initialize(env);
             const auto engine = env.Global().Get("_native").As<Napi::Object>().Get("Engine").As<Napi::Function>().New({});
@@ -196,8 +195,7 @@ namespace
             framebuffer.As<Napi::Pointer<Babylon::Graphics::FrameBuffer>>().Get()->Dispose();
         });
 
-        EXPECT_THROW(external.Update(sampled.get()), std::runtime_error);
-        EXPECT_THROW(external.Update(replacement.get(), {}, {}, ExternalTexture::Usage::Sampled), std::runtime_error);
+        EXPECT_THROW(external.Update(unsupported.get()), std::runtime_error);
         EXPECT_EQ(external.Get(), replacement.get());
         EXPECT_EQ(external.Width(), 16u);
         DispatchAndWait(runtime, [&](Napi::Env env) {
@@ -206,15 +204,26 @@ namespace
             EXPECT_NE(texture->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY, 0u);
         });
 
-        external.Update(sampledAndOutput.get(), {}, {}, ExternalTexture::Usage::Sampled);
+        external.Update(sampled.get());
+        DispatchAndWait(runtime, [&](Napi::Env env) {
+            auto* first = env.Global().Get("_externalUsageA").As<Napi::Pointer<Babylon::Graphics::Texture>>().Get();
+            auto* second = env.Global().Get("_externalUsageB").As<Napi::Pointer<Babylon::Graphics::Texture>>().Get();
+            EXPECT_EQ(first->Width(), 8);
+            EXPECT_EQ(second->Width(), 8);
+            EXPECT_EQ(first->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY, 0u);
+            EXPECT_EQ(second->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY, 0u);
+            EXPECT_EQ(first->Flags() & BGFX_TEXTURE_RT, 0u);
+        });
+        external.Update(sampledAndOutput.get());
         DispatchAndWait(runtime, [&](Napi::Env env) {
             auto* first = env.Global().Get("_externalUsageA").As<Napi::Pointer<Babylon::Graphics::Texture>>().Get();
             auto* second = env.Global().Get("_externalUsageB").As<Napi::Pointer<Babylon::Graphics::Texture>>().Get();
             EXPECT_EQ(first->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY, 0u);
             EXPECT_EQ(second->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY, 0u);
+            EXPECT_NE(first->Flags() & BGFX_TEXTURE_RT, 0u);
             first->Dispose();
         });
-        external.Update(output.get(), {}, {}, ExternalTexture::Usage::RenderTargetOnly);
+        external.Update(output.get());
         DispatchAndWait(runtime, [&](Napi::Env env) {
             auto* first = env.Global().Get("_externalUsageA").As<Napi::Pointer<Babylon::Graphics::Texture>>().Get();
             auto* second = env.Global().Get("_externalUsageB").As<Napi::Pointer<Babylon::Graphics::Texture>>().Get();
@@ -301,7 +310,7 @@ TEST(ExternalTextureD3D11, OutputOnlyMultisampledRenderTarget)
 
     InitializeRuntime(device, runtime);
     auto output = CreateNativeTexture(nativeDevice, size, size, D3D11_BIND_RENDER_TARGET, 1, 4);
-    ExternalTexture external{output.get(), {}, ExternalTexture::Usage::RenderTargetOnly};
+    ExternalTexture external{output.get()};
     ClearWrappedTexture(runtime, external, size, size, {1.0f, 0.0f, 0.0f, 1.0f});
     device.FinishRenderingCurrentFrame();
     const auto pixels = Helpers::ReadPixels(device.GetPlatformInfo(), output.get(), size, size);
@@ -348,7 +357,7 @@ TEST(ExternalTextureD3D11, OutputOnlySwapChainRenderResizeAndPresent)
             ASSERT_NE(desc.BindFlags & D3D11_BIND_RENDER_TARGET, 0u);
             ASSERT_EQ(desc.BindFlags & D3D11_BIND_SHADER_RESOURCE, 0u);
 
-            ExternalTexture externalTexture{backBuffer.get(), {}, ExternalTexture::Usage::RenderTargetOnly};
+            ExternalTexture externalTexture{backBuffer.get()};
             ClearWrappedTexture(runtime, externalTexture, width, height, color);
             device.FinishRenderingCurrentFrame();
 
@@ -395,7 +404,7 @@ TEST(ExternalTextureD3D11, BabylonJsWrapsOutputOnlyRenderTarget)
     input.attach(Helpers::CreateTextureArrayWithData(device.GetPlatformInfo().Device, size, size,
         colors.data(), static_cast<uint32_t>(colors.size())));
     ExternalTexture inputExternal{input.get()};
-    ExternalTexture outputExternal{output.get(), {}, ExternalTexture::Usage::RenderTargetOnly};
+    ExternalTexture outputExternal{output.get()};
 
     Babylon::AppRuntime::Options options{};
     options.UnhandledExceptionHandler = [](const Napi::Error& error) {
@@ -477,7 +486,7 @@ TEST(ExternalTextureD3D11, BabylonJsReplacementAndResize)
     auto first = CreateNativeTexture(nativeDevice, 8, 8, D3D11_BIND_RENDER_TARGET);
     auto second = CreateNativeTexture(nativeDevice, 8, 8, D3D11_BIND_RENDER_TARGET);
     auto resized = CreateNativeTexture(nativeDevice, 12, 10, D3D11_BIND_RENDER_TARGET);
-    ExternalTexture external{first.get(), {}, ExternalTexture::Usage::RenderTargetOnly};
+    ExternalTexture external{first.get()};
 
     DispatchAndWait(runtime, [&](Napi::Env env) {
         env.Global().Set("globalThis", env.Global());
@@ -618,7 +627,7 @@ TEST(ExternalTextureD3D11, SamplingTracksUpdatesAndRejectsOutputOnly)
     auto outputOnly = CreateNativeTexture(nativeDevice, size, size, D3D11_BIND_RENDER_TARGET);
     auto destination = CreateNativeTexture(nativeDevice, size, size, D3D11_BIND_RENDER_TARGET);
     ExternalTexture source{first.get()};
-    ExternalTexture target{destination.get(), {}, ExternalTexture::Usage::RenderTargetOnly};
+    ExternalTexture target{destination.get()};
 
     DispatchAndWait(runtime, [&](Napi::Env env) {
         Babylon::Plugins::NativeEngine::Initialize(env);
@@ -664,6 +673,7 @@ TEST(ExternalTextureD3D11, SamplingTracksUpdatesAndRejectsOutputOnly)
                 if (setupError) { throw new Error(setupError); }
                 return {
                     bind: () => submit([...command.COMMAND_SETTEXTURE, ...sampler, ...source]),
+                    bindOutput: () => submit([...command.COMMAND_SETTEXTURE, ...sampler, ...target]),
                     setNearest: () => submit([
                         ...command.COMMAND_SETTEXTURESAMPLING, ...source, command.TEXTURE_NEAREST_NEAREST,
                     ]),
@@ -734,16 +744,18 @@ TEST(ExternalTextureD3D11, SamplingTracksUpdatesAndRejectsOutputOnly)
     EXPECT_TRUE((pixels[0] == 255 && pixels[1] == 0) || (pixels[0] == 0 && pixels[1] == 255));
 
     device.StartRenderingCurrentFrame();
-    source.Update(outputOnly.get(), {}, {}, ExternalTexture::Usage::RenderTargetOnly);
+    source.Update(outputOnly.get());
     DispatchAndWait(runtime, [&](Napi::Env env) {
         const auto probe = env.Global().Get("_externalSamplingProbe").As<Napi::Object>();
         EXPECT_EQ(probe.Get("draw").As<Napi::Function>().Call(probe, {}).As<Napi::String>().Utf8Value(),
             "Cannot sample a render-target-only texture");
         EXPECT_EQ(probe.Get("bind").As<Napi::Function>().Call(probe, {}).As<Napi::String>().Utf8Value(),
             "Cannot sample a render-target-only texture");
+        EXPECT_EQ(probe.Get("bindOutput").As<Napi::Function>().Call(probe, {}).As<Napi::String>().Utf8Value(),
+            "Cannot sample a render-target-only texture");
     });
 
-    source.Update(first.get(), {}, {}, ExternalTexture::Usage::Sampled);
+    source.Update(first.get());
     DispatchAndWait(runtime, [&](Napi::Env env) {
         const auto probe = env.Global().Get("_externalSamplingProbe").As<Napi::Object>();
         EXPECT_EQ(probe.Get("bind").As<Napi::Function>().Call(probe, {}).As<Napi::String>().Utf8Value(), "");

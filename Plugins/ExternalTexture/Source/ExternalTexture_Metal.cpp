@@ -265,8 +265,8 @@ namespace Babylon::Plugins
     {
     public:
         // Implemented in ExternalTexture_Shared.h
-        Impl(Graphics::TextureT, std::optional<Graphics::TextureFormatT>, Usage);
-        void Update(Graphics::TextureT, std::optional<Graphics::TextureFormatT>, std::optional<uint16_t>, std::optional<Usage>);
+        Impl(Graphics::TextureT, std::optional<Graphics::TextureFormatT>);
+        void Update(Graphics::TextureT, std::optional<Graphics::TextureFormatT>, std::optional<uint16_t>);
 
         Graphics::TextureT Get() const
         {
@@ -281,8 +281,11 @@ namespace Babylon::Plugins
                 throw std::runtime_error{"Unsupported texture type"};
             }
 
-            const bool renderTarget = (ptr->usage() & MTL::TextureUsageRenderTarget) != 0;
-            if (info.TextureUsage == Usage::RenderTargetOnly)
+            const auto usage = ptr->usage();
+            const bool unrestricted = usage == MTL::TextureUsageUnknown;
+            const bool renderTarget = unrestricted || (usage & MTL::TextureUsageRenderTarget) != 0;
+            const bool sampled = !ptr->framebufferOnly() && (unrestricted || (usage & MTL::TextureUsageShaderRead) != 0);
+            if (!sampled)
             {
                 if (!renderTarget)
                 {
