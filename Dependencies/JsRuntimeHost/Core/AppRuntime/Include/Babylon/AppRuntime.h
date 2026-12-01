@@ -31,12 +31,13 @@ namespace Babylon
 
             // Waits for the debugger to be attached before the execution of any script. Only implemented for V8.
             bool WaitForDebugger{false};
+
+            // Runs once on the JS thread after dispatch stops and before the environment is torn down.
+            std::function<void()> BeforeEnvironmentShutdown{};
         };
 
         AppRuntime();
         AppRuntime(Options options);
-        // Runs once on the JS thread after dispatch stops, while native references can still be released.
-        AppRuntime(Options options, std::function<void()> beforeEnvironmentShutdown);
         ~AppRuntime();
 
         // Copy semantics

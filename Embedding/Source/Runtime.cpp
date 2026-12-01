@@ -118,16 +118,15 @@ namespace Babylon::Embedding
         }
 
 #if BABYLON_NATIVE_PLUGIN_NATIVEXR
-        m_appRuntime.emplace(std::move(appRuntimeOptions), [this] {
+        appRuntimeOptions.BeforeEnvironmentShutdown = [this] {
             if (m_nativeXr)
             {
                 m_nativeXr->ReleaseJavaScriptReferences();
                 m_nativeXr.reset();
             }
-        });
-#else
-        m_appRuntime.emplace(std::move(appRuntimeOptions));
+        };
 #endif
+        m_appRuntime.emplace(std::move(appRuntimeOptions));
 
         // ScriptLoader's dispatcher captures &m_appRuntime, so ~ScriptLoader
         // must run before ~AppRuntime.

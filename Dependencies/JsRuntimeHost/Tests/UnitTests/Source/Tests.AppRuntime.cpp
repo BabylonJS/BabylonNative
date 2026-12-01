@@ -18,12 +18,14 @@ TEST(AppRuntime, SuspendedShutdownReleasesPendingCallbackOnTheEnvironmentThread)
     bool invoked{};
     int releases{};
     {
-        Babylon::AppRuntime runtime{{}, [&] {
+        Babylon::AppRuntime::Options options;
+        options.BeforeEnvironmentShutdown = [&] {
             EXPECT_EQ(std::this_thread::get_id(), jsThread);
             EXPECT_TRUE(pendingFrame);
             pendingFrame = {};
             ++releases;
-        }};
+        };
+        Babylon::AppRuntime runtime{std::move(options)};
         std::promise<void> queued;
         runtime.Dispatch([&](Napi::Env env) {
             jsThread = std::this_thread::get_id();
