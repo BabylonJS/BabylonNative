@@ -89,6 +89,8 @@ TEST(ExternalTexture, RenderTargetOnlyImport)
         env.Global().Set("_outputOnlyTestTexture", value);
     }));
 
+    device.FinishRenderingCurrentFrame();
+    device.StartRenderingCurrentFrame();
     auto replacement = Helpers::CreateOutputOnlyTexture(device.GetPlatformInfo().Device, 32, 32);
     externalTexture.Update(replacement);
     Helpers::DestroyTexture(replacement);
