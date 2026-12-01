@@ -6,13 +6,13 @@ The suite is built with `JSRUNTIMEHOST_TESTS=ON` and `JSRUNTIMEHOST_NODE_API_TES
 
 ## Source
 
-`test/js-native-api` is a copy of `test/js-native-api` from [Node.js v24.13.0](https://github.com/nodejs/node/tree/v24.13.0/test/js-native-api) (commit `def0bdf8abee441cfcbf793a8dc24a6f3b899573`). Every file is byte-identical to that release except the lines marked `[BN patch]`:
+`test/js-native-api` is a copy of `test/js-native-api` from [Node.js v24.13.0](https://github.com/nodejs/node/tree/v24.13.0/test/js-native-api) (released 2026-01-13, commit `def0bdf8abee441cfcbf793a8dc24a6f3b899573`). Every file is byte-identical to that release except the lines marked `[BN patch]`:
 
 | File | Patch |
 |---|---|
 | `test_general/test.js` | Expects `napi_get_version` to report 5, the version JsRuntimeHost's Chakra, JavaScriptCore and QuickJS implementations report, instead of Node.js's 10. Hermes, which uses its own Node-API implementation, is expected to report 10. JsRuntimeHost's V8 implementation reports 9; this script is excluded for V8. |
 
-`test/.gitattributes` turns off line-ending conversion and `test/.clang-format` turns off formatting, so the copy stays byte-identical. To update, replace the directory with the new release's copy, reapply each `[BN patch]`, and update the release and commit above.
+`test/.gitattributes` turns off line-ending conversion and `test/.clang-format` turns off formatting, so the copy stays byte-identical. To update, replace the directory with the new release's copy, reapply each `[BN patch]`, and update the release, date and commit above.
 
 `include/js_native_api.h` adapts the vendored sources to the shared header: it defines the `node_api_basic_env` family of aliases and maps the standard three-argument `napi_run_script` to the shared four-argument variant.
 
