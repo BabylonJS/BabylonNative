@@ -460,6 +460,7 @@ namespace Babylon::Graphics
             std::unique_lock lock{m_frameSyncMutex};
             while (true)
             {
+                // The gate stays open until after this loop, allowing queued requesters to drain.
                 m_frameSyncCV.wait(lock, [this] {
                     return (m_pendingFrameScopes == 0 && m_waitingFrameScopes == 0) || m_flushRequested;
                 });

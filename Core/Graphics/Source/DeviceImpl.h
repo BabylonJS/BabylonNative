@@ -293,7 +293,8 @@ namespace Babylon::Graphics
         //
         // m_waitingFrameScopes (int):
         //   - Requests registered before waiting for the gate to open
-        //   - Closure also drains these requests so a wakeup cannot lose every frame
+        //   - FinishRenderingCurrentFrame waits until queued requesters are admitted,
+        //     so a woken requester cannot be overtaken by frame closure
         //
         // m_frameSyncMutex + m_frameSyncCV:
         //   - Protects m_frameBlocked and the waiting/active scope counters
