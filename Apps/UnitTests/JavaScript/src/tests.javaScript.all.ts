@@ -58,6 +58,13 @@ describe("Native texture readback", function () {
   this.timeout(10000);
   // Native LoadRawTexture is also disabled when native image loading is off.
   const itWithRawTexture = hasGpuRendering && hasNativeImageLoading ? it : it.skip;
+  const readTextureBytes = async (engine: NativeEngine, texture: any, width: number, height: number, layer = -1, mip = 0) => {
+    const result = await engine._readTexturePixels(texture, width, height, layer, mip);
+    if (!(result instanceof Uint8Array)) {
+      throw new Error("Expected RGBA8 texture readback");
+    }
+    return result;
+  };
 
   itWithRawTexture("rejects invalid native buffer and face numbers without modifying the destination", async function () {
     const engine = new _native.Engine();
@@ -173,10 +180,6 @@ describe("Native texture readback", function () {
     const engine = new NativeEngine();
     const scene = new Scene(engine);
     try {
-      // Allocate-only arrays and volumes pass null data to the native loaders.
-      engine.createRawTexture2DArray(null, 4, 4, 2, Constants.TEXTUREFORMAT_RGBA, true, false, Constants.TEXTURE_NEAREST_SAMPLINGMODE).dispose();
-      engine.createRawTexture3D(null, 4, 4, 2, Constants.TEXTUREFORMAT_RGBA, false, false, Constants.TEXTURE_NEAREST_SAMPLINGMODE).dispose();
-
       const data = new Uint8Array(4 * 4 * 4);
       for (let y = 0; y < 4; ++y) {
         for (let x = 0; x < 4; ++x) {
@@ -189,10 +192,7 @@ describe("Native texture readback", function () {
           [1, 2, [150, 255, 0, 255, 150, 255, 0, 255, 150, 0, 0, 255, 150, 0, 0, 255]],
           [2, 1, [150, 128, 0, 255]],
         ] as const) {
-          const result = await engine._readTexturePixels(texture, size, size, -1, mip);
-          if (!(result instanceof Uint8Array)) {
-            throw new Error("Expected RGBA8 mip readback");
-          }
+          const result = await readTextureBytes(engine, texture, size, size, -1, mip);
           Array.from(result).forEach(function (value, index) {
             expect(value).to.be.closeTo(expected[index], 1);
           });
@@ -200,25 +200,143 @@ describe("Native texture readback", function () {
       } finally {
         texture.dispose();
       }
+    } finally {
+      scene.dispose();
+      engine.dispose();
+    }
+  });
 
-      // Odd heights must pair the same source rows on every backend: rows [0, 100, 200] filter to 50, not 150.
-      const oddData = new Uint8Array(2 * 3 * 4);
-      for (let y = 0; y < 3; ++y) {
-        for (let x = 0; x < 2; ++x) {
-          oddData.set([y * 100, y * 100, y * 100, 255], (y * 2 + x) * 4);
+  itWithRawTexture("accepts DataView raw array and volume uploads and rejects invalid inputs", async function () {
+    const engine = new NativeEngine();
+    const scene = new Scene(engine);
+    try {
+      const arrayBuffer = new ArrayBuffer(4 + 2 * 2 * 2 * 4 + 4);
+      const arrayBytes = new Uint8Array(arrayBuffer, 4, 2 * 2 * 2 * 4);
+      for (let layer = 0; layer < 2; ++layer) {
+        for (let pixel = 0; pixel < 4; ++pixel) {
+          arrayBytes.set([layer * 100 + 25, 50, 75, 255], (layer * 4 + pixel) * 4);
         }
       }
-      const oddTexture = engine.createRawTexture2DArray(oddData, 2, 3, 1, Constants.TEXTUREFORMAT_RGBA, true, false, Constants.TEXTURE_NEAREST_SAMPLINGMODE);
+      const arrayTexture = engine.createRawTexture2DArray(new DataView(arrayBuffer, 4, arrayBytes.byteLength), 2, 2, 2,
+        Constants.TEXTUREFORMAT_RGBA, false, false, Constants.TEXTURE_NEAREST_SAMPLINGMODE);
       try {
-        const result = await engine._readTexturePixels(oddTexture, 1, 1, -1, 1);
-        if (!(result instanceof Uint8Array)) {
-          throw new Error("Expected RGBA8 mip readback");
+        for (let layer = 0; layer < 2; ++layer) {
+          const result = await readTextureBytes(engine, arrayTexture, 2, 2, layer);
+          for (let pixel = 0; pixel < 4; ++pixel) {
+            expect(Array.from(result.subarray(pixel * 4, pixel * 4 + 4))).to.deep.equal([layer * 100 + 25, 50, 75, 255]);
+          }
         }
-        Array.from(result).forEach(function (value, index) {
-          expect(value).to.be.closeTo([50, 50, 50, 255][index], 1);
-        });
       } finally {
-        oddTexture.dispose();
+        arrayTexture.dispose();
+      }
+
+      const volumeBuffer = new ArrayBuffer(8 + 2 * 2 * 2 * 4);
+      const volumeBytes = new Uint8Array(volumeBuffer, 8);
+      for (let slice = 0; slice < 2; ++slice) {
+        for (let pixel = 0; pixel < 4; ++pixel) {
+          volumeBytes.set([25, slice * 100 + 50, 75, 255], (slice * 4 + pixel) * 4);
+        }
+      }
+      const volumeTexture = engine.createRawTexture3D(new DataView(volumeBuffer, 8, volumeBytes.byteLength), 2, 2, 2,
+        Constants.TEXTUREFORMAT_RGBA, false, false, Constants.TEXTURE_NEAREST_SAMPLINGMODE);
+      try {
+        for (let slice = 0; slice < 2; ++slice) {
+          const result = await readTextureBytes(engine, volumeTexture, 2, 2, slice);
+          for (let pixel = 0; pixel < 4; ++pixel) {
+            expect(Array.from(result.subarray(pixel * 4, pixel * 4 + 4))).to.deep.equal([25, slice * 100 + 50, 75, 255]);
+          }
+        }
+      } finally {
+        volumeTexture.dispose();
+      }
+
+      const invalid = {} as unknown as DataView;
+      expect(() => engine.createRawTexture2DArray(invalid, 1, 1, 1, Constants.TEXTUREFORMAT_RGBA, false, false,
+        Constants.TEXTURE_NEAREST_SAMPLINGMODE)).to.throw(TypeError, "TypedArray, or a DataView");
+      expect(() => engine.createRawTexture3D(invalid, 1, 1, 2, Constants.TEXTUREFORMAT_RGBA, false, false,
+        Constants.TEXTURE_NEAREST_SAMPLINGMODE)).to.throw(TypeError, "TypedArray, or a DataView");
+      const shortView = new DataView(new ArrayBuffer(4));
+      expect(() => engine.createRawTexture2DArray(shortView, 2, 2, 1, Constants.TEXTUREFORMAT_RGBA, false, false,
+        Constants.TEXTURE_NEAREST_SAMPLINGMODE)).to.throw("data size does not match");
+      expect(() => engine.createRawTexture3D(shortView, 2, 2, 2, Constants.TEXTUREFORMAT_RGBA, false, false,
+        Constants.TEXTURE_NEAREST_SAMPLINGMODE)).to.throw("data size does not match");
+    } finally {
+      scene.dispose();
+      engine.dispose();
+    }
+  });
+
+  itWithRawTexture("zero-initializes every raw array mip and volume slice", async function () {
+    const engine = new NativeEngine();
+    const scene = new Scene(engine);
+    try {
+      const arrayTexture = engine.createRawTexture2DArray(null, 4, 4, 2, Constants.TEXTUREFORMAT_RGBA, true, false,
+        Constants.TEXTURE_NEAREST_SAMPLINGMODE);
+      try {
+        for (let layer = 0; layer < 2; ++layer) {
+          for (const [mip, size] of [[0, 4], [1, 2], [2, 1]] as const) {
+            const result = await readTextureBytes(engine, arrayTexture, size, size, layer, mip);
+            expect(Array.from(result), `array layer ${layer}, mip ${mip}`).to.deep.equal(Array(size * size * 4).fill(0));
+          }
+        }
+      } finally {
+        arrayTexture.dispose();
+      }
+
+      const volumeTexture = engine.createRawTexture3D(undefined, 2, 2, 2, Constants.TEXTUREFORMAT_RGBA, false, false,
+        Constants.TEXTURE_NEAREST_SAMPLINGMODE);
+      try {
+        for (let slice = 0; slice < 2; ++slice) {
+          const result = await readTextureBytes(engine, volumeTexture, 2, 2, slice);
+          expect(Array.from(result), `volume slice ${slice}`).to.deep.equal(Array(2 * 2 * 4).fill(0));
+        }
+      } finally {
+        volumeTexture.dispose();
+      }
+    } finally {
+      scene.dispose();
+      engine.dispose();
+    }
+  });
+
+  itWithRawTexture("includes odd mip edges and preserves orientation when rebuilding a layer", async function () {
+    const engine = new NativeEngine();
+    const scene = new Scene(engine);
+    try {
+      for (const [width, height] of [[2, 3], [3, 2]] as const) {
+        const oddData = new Uint8Array(width * height * 4);
+        for (let y = 0; y < height; ++y) {
+          for (let x = 0; x < width; ++x) {
+            const value = (width === 3 ? x : y) * 100;
+            oddData.set([value, value, value, 255], (y * width + x) * 4);
+          }
+        }
+        const oddTexture = engine.createRawTexture2DArray(oddData, width, height, 1, Constants.TEXTUREFORMAT_RGBA, true, false,
+          Constants.TEXTURE_NEAREST_SAMPLINGMODE);
+        try {
+          const result = await readTextureBytes(engine, oddTexture, 1, 1, 0, 1);
+          Array.from(result).forEach(function (value, index) {
+            expect(value).to.be.closeTo([100, 100, 100, 255][index], 1);
+          });
+
+          if (width === 2) {
+            const originalBase = await readTextureBytes(engine, oddTexture, width, height, 0);
+            const reversed = new Uint8Array(oddData.length);
+            for (let y = 0; y < height; ++y) {
+              reversed.set(oddData.subarray((height - 1 - y) * width * 4, (height - y) * width * 4), y * width * 4);
+            }
+            oddTexture.invertY = true;
+            engine.updateTextureData(oddTexture, reversed, 0, 0, width, height, 0, 0, true);
+            const rebuiltBase = await readTextureBytes(engine, oddTexture, width, height, 0);
+            expect(Array.from(rebuiltBase)).to.deep.equal(Array.from(originalBase));
+            const rebuiltMip = await readTextureBytes(engine, oddTexture, 1, 1, 0, 1);
+            Array.from(rebuiltMip).forEach(function (value, index) {
+              expect(value).to.be.closeTo([100, 100, 100, 255][index], 1);
+            });
+          }
+        } finally {
+          oddTexture.dispose();
+        }
       }
     } finally {
       scene.dispose();
