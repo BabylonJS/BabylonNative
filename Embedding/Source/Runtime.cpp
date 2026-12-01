@@ -5,6 +5,9 @@
 #if BABYLON_NATIVE_PLUGIN_NATIVEENGINE
 #include <Babylon/Plugins/NativeEngine.h>
 #endif
+#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+#include <Babylon/Plugins/NativeWebGPU.h>
+#endif
 #if BABYLON_NATIVE_PLUGIN_NATIVEDRACO
 #include <Babylon/Plugins/NativeDraco.h>
 #endif
@@ -64,6 +67,7 @@
 
 #include <cassert>
 #include <fstream>
+#include <future>
 #include <sstream>
 #include <utility>
 
@@ -144,9 +148,11 @@ namespace Babylon::Embedding
         //      the engine is quiescent and a host-thread Save is race-free.
         //   2. ~ScriptLoader before ~AppRuntime (dispatcher captures it).
         //   3. Drop the host handles for Canvas and NativeInput.
-        //   4. ~AppRuntime releases XR references on the JS thread and joins it.
-        //   5. ShaderCache::Disable balances first-attach Enable.
-        //   6. Device + DeviceUpdate last (JS thread referenced them).
+        //   4. NativeWebGPU drops its persistent N-API references and Dawn state
+        //      on the JS thread.
+        //   5. ~AppRuntime releases XR references on the JS thread and joins it.
+        //   6. ShaderCache::Disable balances first-attach Enable.
+        //   7. Device + DeviceUpdate last (JS thread referenced them).
         //
         // m_initTcs: if complete() was never called (no View ever attached),
         // queued continuations are dropped on destruction, which is correct.
@@ -162,6 +168,36 @@ namespace Babylon::Embedding
 
 #if BABYLON_NATIVE_PLUGIN_NATIVEINPUT
         m_input = nullptr;
+#endif
+
+#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+        if (m_dawnInitialized)
+        {
+            // NativeWebGPU owns persistent N-API references. Destroy them on the
+            // JS thread before AppRuntime detaches the environment; their
+            // process-exit static destructors otherwise call
+            // napi_delete_reference through a dangling napi_env.
+            if (m_suspendCount.load(std::memory_order_relaxed) > 0)
+            {
+                m_appRuntime->Resume();
+            }
+
+            auto done = std::make_shared<std::promise<void>>();
+            auto completed = done->get_future();
+            m_appRuntime->Dispatch([done](Napi::Env env) {
+                try
+                {
+                    Babylon::Plugins::NativeWebGPU::Deinitialize(env);
+                    done->set_value();
+                }
+                catch (...)
+                {
+                    done->set_exception(std::current_exception());
+                }
+            });
+            completed.get();
+            m_dawnInitialized = false;
+        }
 #endif
 
         m_appRuntime.reset();
@@ -182,7 +218,7 @@ namespace Babylon::Embedding
     // completes m_initTcs to unblock host calls that were queued before the
     // first attach. Post-init, those host calls fire their continuation
     // synchronously via inline_scheduler and submit straight to ScriptLoader.
-    void RuntimeImpl::RunFirstAttachInit(Babylon::Graphics::WindowT window)
+    void RuntimeImpl::RunFirstAttachInit(Babylon::Graphics::WindowT window, uint32_t width, uint32_t height)
     {
 #if BABYLON_NATIVE_PLUGIN_SHADERCACHE
         // Enable + hydrate before any JS-thread shader compilation. Both
@@ -192,7 +228,7 @@ namespace Babylon::Embedding
         LoadShaderCache();
 #endif
 
-        m_appRuntime->Dispatch([implPtr = this, window](Napi::Env env) {
+        m_appRuntime->Dispatch([implPtr = this, window, width, height](Napi::Env env) {
             // 0. Install the ES2020 `globalThis` self-reference. V8/JSC/Chakra
             //    provide it intrinsically, but the embedded Hermes runtime does
             //    not, and Hermes evaluates eval()'d code as indirect (global
@@ -201,7 +237,9 @@ namespace Babylon::Embedding
             env.Global().Set("globalThis", env.Global());
 
             // 1. Make the Device available to JS.
+#if !BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
             implPtr->m_device->AddToJavaScript(env);
+#endif
 
             // 2. Polyfills (always-on).
             Babylon::Polyfills::Blob::Initialize(env);
@@ -280,6 +318,12 @@ namespace Babylon::Embedding
 #endif
 #if BABYLON_NATIVE_PLUGIN_NATIVEENGINE
             Babylon::Plugins::NativeEngine::Initialize(env);
+#elif BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+            // NativeWebGPU replaces the bgfx NativeEngine: it creates the Dawn
+            // (WebGPU) device + surface bound to `window`, installs navigator.gpu
+            // and the WebGPU globals. Engine creation belongs to the host.
+            // `width`/`height` are the initial surface size.
+            Babylon::Plugins::NativeWebGPU::Initialize(env, window, width, height);
 #endif
 #if BABYLON_NATIVE_PLUGIN_NATIVEDRACO
             Babylon::Plugins::NativeDraco::Initialize(env);
@@ -315,10 +359,20 @@ namespace Babylon::Embedding
                     });
             }
 #endif
-#if BABYLON_NATIVE_PLUGIN_TESTUTILS
+#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+            // TestUtils is bgfx-only (its constructor acquires the bgfx
+            // Graphics::DeviceContext, which the NativeWebGPU backend does not
+            // create). `window`/`width`/`height` are consumed by
+            // NativeWebGPU::Initialize above.
+#elif BABYLON_NATIVE_PLUGIN_TESTUTILS
             Babylon::Plugins::TestUtils::Initialize(env, window);
 #else
             (void)window;
+#endif
+#if !BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+            // Initial surface size is only consumed by the NativeWebGPU plugin init.
+            (void)width;
+            (void)height;
 #endif
 
             // 4. Fire any host calls queued before the first View attach.
