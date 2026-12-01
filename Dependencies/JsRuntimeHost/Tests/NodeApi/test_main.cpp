@@ -112,15 +112,15 @@ class NodeApiTestFixture : public TestFixtureBase {
 #endif
     // Each engine's known Node-API defects are tracked in one issue.
 #if defined(JSR_NAPI_ENGINE_V8)
-    static constexpr const char* kEngineIssue = "V8_ISSUE_TBD";
+    static constexpr const char* kEngineIssue = "https://github.com/BabylonJS/BabylonNative/issues/2125";
 #elif defined(JSR_NAPI_ENGINE_HERMES)
-    static constexpr const char* kEngineIssue = "HERMES_ISSUE_TBD";
+    static constexpr const char* kEngineIssue = "https://github.com/BabylonJS/BabylonNative/issues/2126";
 #elif defined(JSR_NAPI_ENGINE_CHAKRA)
-    static constexpr const char* kEngineIssue = "CHAKRA_ISSUE_TBD";
+    static constexpr const char* kEngineIssue = "https://github.com/BabylonJS/BabylonNative/issues/2127";
 #elif defined(JSR_NAPI_ENGINE_QUICKJS)
-    static constexpr const char* kEngineIssue = "QUICKJS_ISSUE_TBD";
+    static constexpr const char* kEngineIssue = "https://github.com/BabylonJS/BabylonNative/issues/2128";
 #elif defined(JSR_NAPI_ENGINE_JAVASCRIPTCORE)
-    static constexpr const char* kEngineIssue = "JAVASCRIPTCORE_ISSUE_TBD";
+    static constexpr const char* kEngineIssue = "https://github.com/BabylonJS/BabylonNative/issues/2129";
 #else
 #error "Unknown Node-API engine"
 #endif
