@@ -2347,6 +2347,20 @@ describe("NativeTextureFormats", function () {
       engine.dispose();
     }
   });
+
+  it("reports bgfx's reason when frame buffer validation fails", function () {
+    const engine = new _native.Engine();
+    const texture = engine.createTexture();
+    try {
+      engine.initializeTexture(texture, 4, 4, false, _native.Engine.TEXTURE_FORMAT_RGBA8, true, false, 1);
+      // The texture has a single level, so attaching mip 3 must be rejected before bgfx::createFrameBuffer.
+      expect(() => engine.createFrameBuffer(texture, 1, 1, false, false, 1, 0, 3, false))
+        .to.throw(/^Failed to create frame buffer: .*Invalid texture mip level/);
+    } finally {
+      engine.deleteTexture(texture);
+      engine.dispose();
+    }
+  });
 });
 
 describe("Shader uniforms in loop and switch conditions", function () {

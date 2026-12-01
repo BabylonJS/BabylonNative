@@ -587,10 +587,13 @@ namespace Babylon
                 for (uint8_t mip = 0; mip < image->m_numMips; ++mip)
                 {
                     bimg::ImageMip imageMip{};
-                    if (bimg::imageGetRawData(*image, 0, mip, image->m_data, image->m_size, imageMip))
+                    if (!bimg::imageGetRawData(*image, 0, mip, image->m_data, image->m_size, imageMip))
                     {
-                        FlipImage({const_cast<uint8_t*>(imageMip.m_data), imageMip.m_size}, imageMip.m_height);
+                        throw std::runtime_error{std::string{"Failed to get mip "} + std::to_string(mip) + " of " +
+                            bimg::getName(image->m_format) + " image for flipping."};
                     }
+
+                    FlipImage({const_cast<uint8_t*>(imageMip.m_data), imageMip.m_size}, imageMip.m_height);
                 }
             }
 

@@ -143,5 +143,86 @@ export function registerPngTests(
             });
         }
 
+        // Uncompressed RGBA8 DDS with a full 4x4 -> 1x1 mip chain. Each texel's red channel encodes
+        // its mip and row so the readback shows whether each level was flipped like level 0.
+        function createMippedDds(): Uint8Array {
+            const levels = [4, 2, 1];
+            const header = new Uint32Array(32);
+            header[0] = 0x20534444; // "DDS "
+            header[1] = 124;
+            header[2] = 0x1 | 0x2 | 0x4 | 0x1000 | 0x20000; // CAPS | HEIGHT | WIDTH | PIXELFORMAT | MIPMAPCOUNT
+            header[3] = 4; // height
+            header[4] = 4; // width
+            header[7] = levels.length;
+            header[19] = 32; // pixel format size
+            header[20] = 0x1 | 0x40; // ALPHAPIXELS | RGB
+            header[22] = 32;
+            header[23] = 0x000000ff;
+            header[24] = 0x0000ff00;
+            header[25] = 0x00ff0000;
+            header[26] = 0xff000000;
+            header[27] = 0x1000 | 0x400000 | 0x8; // TEXTURE | MIPMAP | COMPLEX
+            const texels: number[] = [];
+            levels.forEach((size, mip) => {
+                for (let y = 0; y < size; ++y) {
+                    for (let x = 0; x < size; ++x) {
+                        texels.push(mip * 64 + y * 16, x * 60, 0, 255);
+                    }
+                }
+            });
+            const dds = new Uint8Array(header.byteLength + texels.length);
+            dds.set(new Uint8Array(header.buffer), 0);
+            dds.set(texels, header.byteLength);
+            return dds;
+        }
+
+        test("flips every level of a DDS mip chain consistently with invertY", async function () {
+            const engine = new NativeEngine();
+            const scene = new Scene(engine);
+            try {
+                // Returns the source row index read back at each destination row of the given mip.
+                const loadRowOrders = async (invertY: boolean): Promise<number[][]> => {
+                    const texture = await new Promise<Texture>((resolve, reject) => {
+                        const image = new Texture(
+                            "data:mipped-dds", scene, false, invertY, Constants.TEXTURE_NEAREST_SAMPLINGMODE, () => resolve(image),
+                            (message, exception) => reject(exception ?? new Error(message || "DDS texture load failed")), createMippedDds().buffer
+                        );
+                    });
+                    expect(texture.getSize().width).to.equal(4);
+                    const orders: number[][] = [];
+                    for (const [mip, size] of [[0, 4], [1, 2], [2, 1]]) {
+                        const pixels = await texture.readPixels(0, mip, null, true, false, 0, 0, size, size);
+                        if (!(pixels instanceof Uint8Array)) {
+                            throw new Error("Expected RGBA8 DDS readback");
+                        }
+                        const rows: number[] = [];
+                        for (let y = 0; y < size; ++y) {
+                            const red = pixels[y * size * 4];
+                            expect(red >> 6, `invertY ${invertY} mip ${mip} row ${y} level`).to.equal(mip);
+                            rows.push((red >> 4) & 3);
+                        }
+                        orders.push(rows);
+                    }
+                    texture.dispose();
+                    return orders;
+                };
+
+                const upright = [[0, 1, 2, 3], [0, 1], [0]];
+                const flipped = [[3, 2, 1, 0], [1, 0], [0]];
+                const plain = await loadRowOrders(false);
+                const inverted = await loadRowOrders(true);
+                // The readback origin is backend-specific; invertY must flip every level relative to the plain load.
+                if (plain[0][0] === 0) {
+                    expect(plain).to.deep.equal(upright);
+                    expect(inverted).to.deep.equal(flipped);
+                } else {
+                    expect(plain).to.deep.equal(flipped);
+                    expect(inverted).to.deep.equal(upright);
+                }
+            } finally {
+                scene.dispose();
+                engine.dispose();
+            }
+        });
     });
 }
