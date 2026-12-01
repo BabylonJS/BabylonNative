@@ -1266,13 +1266,11 @@
         return false;
     }
 
-    // Browser screenshots capture the canvas at its CSS size, so a hardware scaling level of
-    // 1/N (supersampling) is downscaled to testWidth x testHeight; match that with an NxN box filter.
+    // Browser screenshots capture the canvas at its CSS size. For 2x supersampling, its downscale
+    // matches a 2x2 box filter; higher factors use different sampling and must keep the old path.
     function getSupersampleFactor() {
-        // The native engine stores the level as float32, so 1/3 reads back as 0.33333334.
         const level = engine.getHardwareScalingLevel();
-        const factor = Math.round(1 / level);
-        return factor > 1 && Math.abs(factor * level - 1) < 1e-6 ? factor : 1;
+        return level === 0.5 ? 2 : 1;
     }
 
     function getScreenshotSize() {
