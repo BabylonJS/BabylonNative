@@ -1798,6 +1798,41 @@ namespace xr {
         return arcana::task_from_result<std::exception_ptr>(sessionType == SessionType::IMMERSIVE_AR && ARWorldTrackingConfiguration.isSupported);
     }
 
+    std::vector<std::string> System::GetSupportedFeatures(SessionType sessionType) {
+        // Only IMMERSIVE_AR is implemented, on top of ARWorldTrackingConfiguration (see IsSessionSupportedAsync).
+        if (sessionType != SessionType::IMMERSIVE_AR || !ARWorldTrackingConfiguration.isSupported) {
+            return {};
+        }
+
+        std::vector<std::string> features{
+            // NativeXr's XRReferenceSpace serves "viewer" and "unbounded"; ARKit world tracking poses are world tracked.
+            FeatureDescriptor::VIEWER,
+            FeatureDescriptor::UNBOUNDED,
+            // GetHitTestResults: ARRaycastQuery (iOS 13+) or ARFrame hitTest.
+            FeatureDescriptor::HIT_TEST,
+            // CreateAnchor: ARSession addAnchor.
+            FeatureDescriptor::ANCHORS,
+            // UpdatePlanes: ARPlaneAnchor, with planeDetection set on the session configuration.
+            FeatureDescriptor::PLANE_DETECTION,
+            // CreateAugmentedImageDatabase / UpdateImageTrackingResults: detectionImages and ARImageAnchor.
+            FeatureDescriptor::IMAGE_TRACKING,
+            // UpdateFeaturePointCloud: ARFrame rawFeaturePoints, toggled by TrySetFeaturePointCloudEnabled.
+            FeatureDescriptor::FEATURE_POINTS,
+        };
+
+        // UpdateMeshes: ARMeshAnchor, only when the session configuration could enable scene reconstruction.
+        // Same checks as the session configuration and TrySetMeshDetectorEnabled.
+#if (__IPHONE_OS_VERSION_MAX_ALLOWED >= 130400)
+        if (@available(iOS 13.4, *)) {
+            if ([ARWorldTrackingConfiguration supportsSceneReconstruction: ARSceneReconstructionMesh]) {
+                features.emplace_back(FeatureDescriptor::MESH_DETECTION);
+            }
+        }
+#endif
+
+        return features;
+    }
+
     uintptr_t System::GetNativeXrContext()
     {
         return reinterpret_cast<uintptr_t>(m_impl->XrContext.get());
