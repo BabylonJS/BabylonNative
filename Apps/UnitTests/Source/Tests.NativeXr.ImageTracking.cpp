@@ -3,11 +3,16 @@
 
 #include <Babylon/AppRuntime.h>
 #include <gtest/gtest.h>
+#include <napi/env.h>
 #include <string>
 
+#include <chrono>
 #include <future>
 #include <limits>
+#include <memory>
+#include <stdexcept>
 #include <thread>
+#include <vector>
 
 #ifdef __APPLE__
 #include "../../../Dependencies/xr/Source/ARKit/ImageTrackingData.h"
@@ -47,6 +52,129 @@ namespace
         request.Set("widthInMeters", 0.25);
         return request;
     }
+
+    struct Settlement
+    {
+        bool completed{};
+        bool escaped{};
+        bool exceptionPending{};
+        size_t requestCount{};
+        std::string state{};
+        std::string reasonType{};
+        std::string reasonName{};
+        std::string reasonMessage{};
+        int32_t reasonMarker{};
+    };
+
+    // Runs callback(env) through RejectOnException with a real promise, as requestSession() does, and
+    // reports whether anything escaped synchronously and how the promise settled.
+    template<typename Callback>
+    Settlement Settle(Callback callback)
+    {
+        auto settlement{std::make_shared<Settlement>()};
+        auto settled{std::make_shared<std::promise<void>>()};
+        auto future{settled->get_future()};
+        Babylon::AppRuntime runtime{};
+        runtime.Dispatch([settlement, settled, &callback](Napi::Env env) {
+            try
+            {
+                auto deferred{Napi::Promise::Deferred::New(env)};
+                try
+                {
+                    settlement->completed = Babylon::Plugins::RejectOnException(deferred, [&] {
+                        settlement->requestCount = callback(env);
+                    });
+                }
+                catch (...)
+                {
+                    settlement->escaped = true;
+                }
+                settlement->exceptionPending = env.IsExceptionPending();
+                if (settlement->exceptionPending)
+                {
+                    env.GetAndClearPendingException();
+                }
+
+                auto report{Napi::Function::New(env, [settlement, settled](const Napi::CallbackInfo& info) {
+                    settlement->state = info[0].As<Napi::String>().Utf8Value();
+                    settlement->reasonType = info[1].As<Napi::String>().Utf8Value();
+                    settlement->reasonName = info[2].As<Napi::String>().Utf8Value();
+                    settlement->reasonMessage = info[3].As<Napi::String>().Utf8Value();
+                    settlement->reasonMarker = info[4].As<Napi::Number>().Int32Value();
+                    settled->set_value();
+                })};
+                auto observe{Napi::Eval(env, R"((function (promise, report) {
+                    promise.then(function () {
+                        report("resolved", "", "", "", 0);
+                    }, function (reason) {
+                        var isObject = typeof reason === "object" && reason !== null;
+                        report("rejected", typeof reason, isObject ? String(reason.name) : "",
+                            isObject ? String(reason.message) : "", isObject && reason.marker ? reason.marker : 0);
+                    });
+                }))", "observe.js").As<Napi::Function>()};
+                if (settlement->completed)
+                {
+                    deferred.Resolve(env.Undefined());
+                }
+                observe.Call({deferred.Promise(), report});
+            }
+            catch (...)
+            {
+                settled->set_exception(std::current_exception());
+            }
+        });
+        if (future.wait_for(std::chrono::seconds{60}) != std::future_status::ready)
+        {
+            throw std::runtime_error{"The requestSession() promise never settled."};
+        }
+        future.get();
+        return *settlement;
+    }
+
+    // members is the body of an options object literal; the same input is tried with image tracking
+    // requested as a required and as an optional feature.
+    std::vector<Settlement> SettleOptions(const std::string& members)
+    {
+        std::vector<Settlement> settlements{};
+        for (const char* features : {"requiredFeatures", "optionalFeatures"})
+        {
+            const std::string source{"({ " + std::string{features} + ": ['image-tracking'], " + members + " })"};
+            settlements.push_back(Settle([&source](Napi::Env env) {
+                return Babylon::Plugins::CreateImageTrackingRequests(Napi::Eval(env, source.c_str(), "options.js")).size();
+            }));
+        }
+        return settlements;
+    }
+
+    void ExpectRejected(const std::string& members, const char* expectedName = nullptr, int32_t expectedMarker = 0)
+    {
+        for (const auto& settlement : SettleOptions(members))
+        {
+            EXPECT_FALSE(settlement.escaped) << members;
+            EXPECT_FALSE(settlement.completed) << members;
+            EXPECT_FALSE(settlement.exceptionPending) << members;
+            EXPECT_EQ(settlement.state, "rejected") << members;
+            EXPECT_EQ(settlement.reasonType, "object") << members;
+            if (expectedName != nullptr)
+            {
+                EXPECT_EQ(settlement.reasonName, expectedName) << members;
+            }
+            EXPECT_EQ(settlement.reasonMarker, expectedMarker) << members;
+        }
+    }
+
+    // An entry of trackedImages; each argument is a JavaScript expression or accessor definition.
+    std::string TrackedImage(const std::string& image, const std::string& widthInMeters = "widthInMeters: 0.25")
+    {
+        return "trackedImages: [{ " + image + ", " + widthInMeters + " }]";
+    }
+
+    std::string Image(const std::string& data = "data: new Uint8Array(16)", const std::string& width = "width: 2")
+    {
+        return "image: { " + data + ", " + width + ", height: 2, depth: 1 }";
+    }
+
+    constexpr const char* THROW_MARKED{"{ var error = new RangeError('getter'); error.marker = 7; throw error; }"};
 }
 
 TEST(NativeXrImageTracking, SnapshotOwnsOnlyTheTypedArrayView)
@@ -144,6 +272,122 @@ TEST(NativeXrImageTracking, RejectsUnsupportedPixelStorage)
         request.Get("image").As<Napi::Object>().Set("depth", 2);
         EXPECT_THROW(Babylon::Plugins::CreateImageTrackingRequest(request), Napi::Error);
     });
+}
+
+TEST(NativeXrImageTracking, ValidSessionOptionsDoNotReject)
+{
+    for (const auto& settlement : SettleOptions(TrackedImage(Image())))
+    {
+        EXPECT_FALSE(settlement.escaped);
+        EXPECT_TRUE(settlement.completed);
+        EXPECT_FALSE(settlement.exceptionPending);
+        EXPECT_EQ(settlement.requestCount, 1u);
+        EXPECT_EQ(settlement.state, "resolved");
+    }
+    for (const char* members : {"trackedImages: []", "trackedImages: undefined", "depthSensing: {}"})
+    {
+        for (const auto& settlement : SettleOptions(members))
+        {
+            EXPECT_TRUE(settlement.completed) << members;
+            EXPECT_EQ(settlement.requestCount, 0u) << members;
+            EXPECT_EQ(settlement.state, "resolved") << members;
+        }
+    }
+    for (const char* options : {"undefined", "null"})
+    {
+        const auto settlement{Settle([options](Napi::Env env) {
+            return Babylon::Plugins::CreateImageTrackingRequests(Napi::Eval(env, options, "options.js")).size();
+        })};
+        EXPECT_TRUE(settlement.completed) << options;
+        EXPECT_EQ(settlement.state, "resolved") << options;
+    }
+}
+
+TEST(NativeXrImageTracking, ThrowingGettersRejectWithTheThrownValue)
+{
+    const std::string thrower{THROW_MARKED};
+    ExpectRejected("get trackedImages() " + thrower, "RangeError", 7);
+    ExpectRejected("trackedImages: [{ get image() " + thrower + ", widthInMeters: 0.25 }]", "RangeError", 7);
+    ExpectRejected(TrackedImage(Image("get data() " + thrower)), "RangeError", 7);
+    ExpectRejected(TrackedImage(Image("data: new Uint8Array(16)", "get width() " + thrower)), "RangeError", 7);
+    ExpectRejected(TrackedImage(Image(), "get widthInMeters() " + thrower), "RangeError", 7);
+    // The conversion calls back into JavaScript too.
+    ExpectRejected(TrackedImage(Image(), "widthInMeters: { valueOf: function () " + thrower + " }"), "RangeError", 7);
+}
+
+TEST(NativeXrImageTracking, FailedConversionsRejectInsteadOfThrowing)
+{
+    // A Symbol cannot be converted to a number: the engine raises the TypeError, not this plugin.
+    ExpectRejected(TrackedImage(Image(), "widthInMeters: Symbol()"), "TypeError");
+    ExpectRejected(TrackedImage(Image("data: new Uint8Array(16)", "width: Symbol()")), "TypeError");
+    ExpectRejected(TrackedImage(Image(), "widthInMeters: 'wide'"), "TypeError");
+}
+
+TEST(NativeXrImageTracking, MalformedTrackedImagesReject)
+{
+    for (const char* trackedImages : {"null", "5", "'images'", "Symbol()", "{ length: 1 }", "new Uint8Array(1)"})
+    {
+        ExpectRejected(std::string{"trackedImages: "} + trackedImages, "TypeError");
+    }
+    for (const char* entry : {"undefined", "null", "5", "Symbol()", "{}", "{ image: 5, widthInMeters: 0.25 }",
+        "{ image: null, widthInMeters: 0.25 }", "{ image: Symbol(), widthInMeters: 0.25 }"})
+    {
+        ExpectRejected(std::string{"trackedImages: ["} + entry + "]", "TypeError");
+    }
+    for (const char* data : {"undefined", "Symbol()", "[0, 0, 0, 0]", "new ArrayBuffer(16)"})
+    {
+        ExpectRejected(TrackedImage(Image(std::string{"data: "} + data)), "TypeError");
+    }
+    // Too short for the stated dimensions, and empty.
+    ExpectRejected(TrackedImage(Image("data: new Uint8Array(3)")), "RangeError");
+    ExpectRejected(TrackedImage(Image("data: new Uint8Array(0)")), "RangeError");
+    // A valid entry does not excuse a later invalid one.
+    ExpectRejected("trackedImages: [{ " + Image() + ", widthInMeters: 0.25 }, 5]", "TypeError");
+
+    const auto settlement{Settle([](Napi::Env env) {
+        return Babylon::Plugins::CreateImageTrackingRequests(Napi::Number::New(env, 5)).size();
+    })};
+    EXPECT_FALSE(settlement.escaped);
+    EXPECT_EQ(settlement.state, "rejected");
+    EXPECT_EQ(settlement.reasonName, "TypeError");
+}
+
+TEST(NativeXrImageTracking, PixelBufferDetachedDuringValidationRejects)
+{
+    // The width getter runs after the data check and detaches the buffer, where the engine can.
+    const std::string width{"get width() { if (this.data.buffer.transfer) { this.data.buffer.transfer(); return 2; } "
+        "throw new RangeError('detach unavailable'); }"};
+    for (const auto& settlement : SettleOptions(TrackedImage(Image("data: new Uint8Array(16)", width))))
+    {
+        EXPECT_FALSE(settlement.escaped);
+        EXPECT_FALSE(settlement.completed);
+        EXPECT_FALSE(settlement.exceptionPending);
+        EXPECT_EQ(settlement.state, "rejected");
+        EXPECT_EQ(settlement.reasonType, "object");
+    }
+}
+
+TEST(NativeXrImageTracking, NativeAndPendingExceptionsReject)
+{
+    auto settlement{Settle([](Napi::Env) -> size_t { throw std::runtime_error{"native failure"}; })};
+    EXPECT_FALSE(settlement.escaped);
+    EXPECT_FALSE(settlement.completed);
+    EXPECT_FALSE(settlement.exceptionPending);
+    EXPECT_EQ(settlement.state, "rejected");
+    EXPECT_EQ(settlement.reasonName, "Error");
+    EXPECT_EQ(settlement.reasonMessage, "native failure");
+
+    // An exception left pending without a C++ throw must not surface as a synchronous throw either.
+    settlement = Settle([](Napi::Env env) -> size_t {
+        Napi::TypeError::New(env, "left pending").ThrowAsJavaScriptException();
+        return 0;
+    });
+    EXPECT_FALSE(settlement.escaped);
+    EXPECT_FALSE(settlement.completed);
+    EXPECT_FALSE(settlement.exceptionPending);
+    EXPECT_EQ(settlement.state, "rejected");
+    EXPECT_EQ(settlement.reasonName, "TypeError");
+    EXPECT_EQ(settlement.reasonMessage, "left pending");
 }
 
 TEST(NativeXrImageTracking, PublishesScoresOnlyAfterAllValidationsIncludingUntrackable)

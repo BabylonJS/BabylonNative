@@ -1574,6 +1574,13 @@ inline Error Error::New(napi_env env, const std::exception_ptr& exception_ptr) {
     std::rethrow_exception(exception_ptr);
   } catch (const Napi::Error& error) {
     return error;
+  } catch (const jsi::JSError& error) {
+    // A JavaScript exception that reached native code through a raw JSI call (a throwing getter,
+    // a failed ToNumber()). Keep the thrown object; a thrown primitive only keeps its message.
+    if (error.value().isObject()) {
+      return Error{env, error.value().getObject(env->rt)};
+    }
+    return Error::New(env, error.getMessage());
   } catch (const std::exception& exception) {
     return Error::New(env, exception);
   }
