@@ -1,3 +1,8 @@
+#ifdef _WIN32
+#include <WinSock2.h>
+#include <WS2tcpip.h>
+#endif
+
 #include <Babylon/AppRuntime.h>
 #include <gtest/gtest.h>
 #include <Babylon/ScriptLoader.h>
@@ -16,7 +21,9 @@
 #include <cstdint>
 #include <future>
 #include <iostream>
+#include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace
 {
@@ -34,6 +41,125 @@ namespace
 
         return "unknown";
     }
+
+#ifdef _WIN32
+    class Utf8BomHttpServer final
+    {
+    public:
+        Utf8BomHttpServer()
+        {
+            WSADATA winsockData{};
+            if (WSAStartup(MAKEWORD(2, 2), &winsockData) != 0)
+            {
+                throw std::runtime_error{"WSAStartup failed"};
+            }
+            m_winsockStarted = true;
+
+            m_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (m_socket == INVALID_SOCKET)
+            {
+                Cleanup();
+                throw std::runtime_error{"socket failed"};
+            }
+
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            address.sin_port = 0;
+            if (bind(m_socket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == SOCKET_ERROR ||
+                listen(m_socket, 1) == SOCKET_ERROR)
+            {
+                Cleanup();
+                throw std::runtime_error{"Failed to listen on loopback"};
+            }
+
+            int addressSize = sizeof(address);
+            if (getsockname(m_socket, reinterpret_cast<sockaddr*>(&address), &addressSize) == SOCKET_ERROR)
+            {
+                Cleanup();
+                throw std::runtime_error{"getsockname failed"};
+            }
+
+            m_url = "http://127.0.0.1:" + std::to_string(ntohs(address.sin_port)) + "/";
+            m_thread = std::thread{[this] { Serve(); }};
+        }
+
+        ~Utf8BomHttpServer()
+        {
+            Cleanup();
+        }
+
+        Utf8BomHttpServer(const Utf8BomHttpServer&) = delete;
+        Utf8BomHttpServer& operator=(const Utf8BomHttpServer&) = delete;
+
+        const std::string& Url() const
+        {
+            return m_url;
+        }
+
+    private:
+        static void SendAll(SOCKET socket, const char* data, size_t size)
+        {
+            while (size > 0)
+            {
+                const int sent = send(socket, data, static_cast<int>(size), 0);
+                if (sent == SOCKET_ERROR)
+                {
+                    return;
+                }
+                data += sent;
+                size -= static_cast<size_t>(sent);
+            }
+        }
+
+        void Serve()
+        {
+            const SOCKET client = accept(m_socket, nullptr, nullptr);
+            if (client == INVALID_SOCKET)
+            {
+                return;
+            }
+
+            char request[1024];
+            recv(client, request, sizeof(request), 0);
+
+            constexpr char body[] = "\xEF\xBB\xBF\xEF\xBB\xBF" "bom text";
+            const std::string headers =
+                "HTTP/1.1 200 OK\r\n"
+                "Content-Type: text/plain; charset=utf-8\r\n"
+                "Content-Length: " + std::to_string(sizeof(body) - 1) + "\r\n"
+                "Connection: close\r\n\r\n";
+            SendAll(client, headers.data(), headers.size());
+            SendAll(client, body, sizeof(body) - 1);
+            shutdown(client, SD_BOTH);
+            closesocket(client);
+        }
+
+        void Cleanup()
+        {
+            if (m_socket != INVALID_SOCKET)
+            {
+                shutdown(m_socket, SD_BOTH);
+                closesocket(m_socket);
+                m_socket = INVALID_SOCKET;
+            }
+            if (m_thread.joinable())
+            {
+                m_thread.join();
+            }
+            if (m_winsockStarted)
+            {
+                WSACleanup();
+                m_winsockStarted = false;
+            }
+        }
+
+        SOCKET m_socket{INVALID_SOCKET};
+        bool m_winsockStarted{};
+        std::string m_url{};
+        std::thread m_thread{};
+    };
+#endif
 }
 
 TEST(JavaScript, All)
@@ -60,7 +186,14 @@ TEST(JavaScript, All)
 
     Babylon::AppRuntime runtime{options};
 
-    runtime.Dispatch([&exitCodePromise](Napi::Env env) mutable {
+#ifdef _WIN32
+    Utf8BomHttpServer utf8BomHttpServer{};
+    const std::string utf8BomHttpUrl{utf8BomHttpServer.Url()};
+#else
+    const std::string utf8BomHttpUrl{};
+#endif
+
+    runtime.Dispatch([&exitCodePromise, utf8BomHttpUrl](Napi::Env env) mutable {
         Babylon::Polyfills::Console::Initialize(env, [env](const char* message, Babylon::Polyfills::Console::LogLevel logLevel) {
             std::cout << "[" << EnumToString(logLevel) << "] " << message;
             if (logLevel == Babylon::Polyfills::Console::LogLevel::Error)
@@ -102,6 +235,7 @@ TEST(JavaScript, All)
 
         env.Global().Set("hostPlatform", Napi::Value::From(env, JSRUNTIMEHOST_PLATFORM));
         env.Global().Set("hostEngine", Napi::Value::From(env, NAPI_JAVASCRIPT_ENGINE));
+        env.Global().Set("utf8BomHttpUrl", Napi::Value::From(env, utf8BomHttpUrl));
 
         auto getPropertyNamesCallback = Napi::Function::New(
             env, [](const Napi::CallbackInfo& info) -> Napi::Value {

@@ -110,6 +110,9 @@ namespace Babylon::Polyfills::Internal
         : Napi::ObjectWrap<XMLHttpRequest>{info}
         , m_runtimeScheduler{JsRuntime::GetFromJavaScript(info.Env())}
     {
+        // XHR performs the UTF-8 decode itself so it can remove a BOM exactly once. Some UrlLib
+        // string backends return raw bytes while Windows HTTP and UWP files return decoded text.
+        m_request.ResponseType(UrlLib::UrlResponseType::Buffer);
     }
 
     Napi::Value XMLHttpRequest::GetReadyState(const Napi::CallbackInfo&)
@@ -117,12 +120,11 @@ namespace Babylon::Polyfills::Internal
         return Napi::Value::From(Env(), arcana::underlying_cast(m_readyState));
     }
 
-    Napi::Value XMLHttpRequest::GetResponse(const Napi::CallbackInfo&)
+    Napi::Value XMLHttpRequest::GetResponse(const Napi::CallbackInfo& info)
     {
-        if (m_request.ResponseType() == UrlLib::UrlResponseType::String)
+        if (m_responseType == UrlLib::UrlResponseType::String)
         {
-            const std::string_view responseString{m_request.ResponseString()};
-            return Napi::String::New(Env(), responseString.data(), responseString.size());
+            return GetResponseText(info);
         }
         else
         {
@@ -135,22 +137,37 @@ namespace Babylon::Polyfills::Internal
 
     Napi::Value XMLHttpRequest::GetResponseText(const Napi::CallbackInfo&)
     {
+        if (m_responseType != UrlLib::UrlResponseType::String)
+        {
+            return Napi::String::New(Env(), "");
+        }
+
         // The body may legitimately contain embedded nulls: Emscripten's EXPORT_ES6 output, for
-        // example, inlines the .wasm payload as a JavaScript string literal. Passing .data()
-        // alone would hand a const char* to Napi and truncate at the first null, so the length
-        // has to be supplied explicitly.
-        const std::string_view responseString{m_request.ResponseString()};
-        return Napi::String::New(Env(), responseString.data(), responseString.size());
+        // example, inlines the .wasm payload as a JavaScript string literal. Supply the byte
+        // length explicitly so Napi does not truncate at the first null.
+        const gsl::span<const std::byte> responseBuffer{m_request.ResponseBuffer()};
+        const char* responseData = responseBuffer.empty() ? "" : reinterpret_cast<const char*>(responseBuffer.data());
+        size_t responseSize = responseBuffer.size();
+
+        // Strip one BOM from the raw UTF-8 bytes before Napi decodes them. A following U+FEFF is
+        // represented by a second EF BB BF sequence and must be preserved.
+        if (responseSize >= 3 && std::memcmp(responseData, "\xEF\xBB\xBF", 3) == 0)
+        {
+            responseData += 3;
+            responseSize -= 3;
+        }
+
+        return Napi::String::New(Env(), responseData, responseSize);
     }
 
     Napi::Value XMLHttpRequest::GetResponseType(const Napi::CallbackInfo&)
     {
-        return Napi::Value::From(Env(), ResponseType::EnumToString(m_request.ResponseType()));
+        return Napi::Value::From(Env(), ResponseType::EnumToString(m_responseType));
     }
 
     void XMLHttpRequest::SetResponseType(const Napi::CallbackInfo&, const Napi::Value& value)
     {
-        m_request.ResponseType(ResponseType::StringToEnum(value.As<Napi::String>().Utf8Value()));
+        m_responseType = ResponseType::StringToEnum(value.As<Napi::String>().Utf8Value());
     }
 
     Napi::Value XMLHttpRequest::GetResponseURL(const Napi::CallbackInfo&)
