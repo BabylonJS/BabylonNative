@@ -5348,7 +5348,7 @@
             "renderCount": 1,
             "referenceImage": "raw-texture-2d-array-mipmaps.png",
             "excludeFromAutomaticTesting": true,
-            "reason": "Fails on native: Error: Texture 2D array currently do not support mipmaps."
+            "reason": "Needs the Babylon.js 9.38.0 NativeEngine changes (BabylonJS/Babylon.js#19219): https://github.com/BabylonJS/BabylonNative/issues/2117"
         },
         {
             "title": "Gaussian Splatting GLTF",
