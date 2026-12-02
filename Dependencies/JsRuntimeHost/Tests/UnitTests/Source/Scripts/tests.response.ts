@@ -214,12 +214,15 @@ describe("Response", function () {
     // Bounded adaptation of Chromium's call-extra-crash-is-disturbed.html.
     // QuickJS terminates before a JS-defined getter can run after a real
     // native stack overflow, so retain the deep-call regression portably.
+    // Each QuickJS interpreter frame costs several KiB of native stack, and
+    // about 100 nested calls exhaust the Android x86_64 runtime thread, so
+    // keep the depth well inside every host's stack.
     it("reads bodyUsed from a deep call stack without recursion", function () {
         const response = new Response(new ReadableStream());
         function readAtDepth(depth: number): boolean {
             return depth === 0 ? response.bodyUsed : readAtDepth(depth - 1);
         }
-        expect(readAtDepth(128)).to.equal(false);
+        expect(readAtDepth(32)).to.equal(false);
     });
 
     it("provides error, redirect, and JSON factories", async function () {
