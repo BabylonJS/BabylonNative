@@ -3,6 +3,7 @@
 #include <napi/napi.h>
 #include <cstring>
 #include <string>
+#include <string_view>
 
 namespace
 {
@@ -217,7 +218,20 @@ namespace
                 throw Napi::TypeError::New(Env(), "TextDecoder.decode: input must be a BufferSource (ArrayBuffer or TypedArray)");
             }
 
-            return m_encoding == Encoding::Utf8 ? Napi::String::New(info.Env(), data) : DecodeUtf16(info.Env(), data);
+            if (m_encoding != Encoding::Utf8)
+            {
+                return DecodeUtf16(info.Env(), data);
+            }
+
+            // WHATWG decode drops a leading UTF-8 byte order mark unless ignoreBOM is set.
+            constexpr std::string_view utf8Bom{"\xEF\xBB\xBF"};
+            std::string_view text{data};
+            if (text.starts_with(utf8Bom))
+            {
+                text.remove_prefix(utf8Bom.size());
+            }
+
+            return Napi::String::New(info.Env(), text.data(), text.size());
         }
     };
 }
