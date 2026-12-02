@@ -384,11 +384,15 @@ TEST(NativeOptimizations, SplatIndexSortingHonorsIntervalsAndParts)
                                             const p = randomPositions.subarray(4 * index, 4 * index + 3);
                                             return -sign * (c[0] * p[0] + c[1] * p[1] + c[2] * p[2] + c[3]);
                                         };
+                                        // Equal keys compare by their place in the input: Array.prototype.sort is not
+                                        // stable in every engine (Chakra), so the reference must not rely on it.
                                         const keys = new Float64Array(count);
-                                        for (const index of active) {
+                                        const places = new Int32Array(count);
+                                        active.forEach((index, place) => {
                                             keys[index] = key(index);
-                                        }
-                                        const expected = active.slice().sort((a, b) => keys[a] - keys[b]);
+                                            places[index] = place;
+                                        });
+                                        const expected = active.slice().sort((a, b) => keys[a] - keys[b] || places[a] - places[b]);
                                         const indexCount = active.length + 7;
                                         while (expected.length < indexCount) {
                                             expected.push(count);
