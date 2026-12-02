@@ -353,3 +353,53 @@ TEST(Device, QueuedFrameScopeCompletesBeforeFrameClosure)
     RecordProperty("missedFrames", missedFrames);
     EXPECT_EQ(missedFrames, 0u) << missedFrames << "/" << iterations << " requesters missed their frame";
 }
+
+TEST(Device, ShutdownDrainsQueuedBackBufferClear)
+{
+    auto lifecycle = std::async(std::launch::async, [] {
+        Babylon::Graphics::DeviceImpl device{g_deviceConfig};
+        auto& context = device.GetContext();
+        device.StartRenderingCurrentFrame();
+        device.FinishRenderingCurrentFrame();
+
+        for (int iteration = 0; iteration < 2; ++iteration)
+        {
+            std::promise<void> cleared;
+            auto clearedFuture = cleared.get_future();
+            std::thread requester{[&] {
+                auto scope = context.AcquireFrameCompletionScope();
+                Babylon::Graphics::FrameBuffer backBuffer{context, BGFX_INVALID_HANDLE, 0, 0, true, true, true};
+                backBuffer.Clear(*context.GetActiveEncoder(), BGFX_CLEAR_COLOR, 0.f, 0.f, 0.f, 1.f, 1.f, 0);
+                EXPECT_THROW(device.UpdateDevice({}), std::runtime_error);
+                cleared.set_value();
+            }};
+
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+            while (Babylon::Graphics::DeviceImplTestAccess::WaitingFrameScopes(device) == 0 &&
+                std::chrono::steady_clock::now() < deadline)
+            {
+                std::this_thread::yield();
+            }
+            if (Babylon::Graphics::DeviceImplTestAccess::WaitingFrameScopes(device) == 0)
+            {
+                ADD_FAILURE() << "The frame scope was not queued";
+                device.StartRenderingCurrentFrame();
+                device.FinishRenderingCurrentFrame();
+                requester.join();
+                return;
+            }
+
+            device.DisableRendering();
+            EXPECT_EQ(clearedFuture.wait_for(std::chrono::seconds{0}), std::future_status::ready);
+            requester.join();
+            device.EnableRendering();
+        }
+    });
+
+    if (lifecycle.wait_for(std::chrono::seconds{30}) != std::future_status::ready)
+    {
+        ADD_FAILURE() << "Shutdown did not drain the queued back-buffer clear";
+        std::quick_exit(EXIT_FAILURE);
+    }
+    EXPECT_NO_THROW(lifecycle.get());
+}
