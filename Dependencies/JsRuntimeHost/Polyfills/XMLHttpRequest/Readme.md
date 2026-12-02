@@ -5,6 +5,8 @@ Minimal implementation of XMLHttpRequest required to support the Babylon.js Requ
 Events can be listened to with `addEventListener` or with the `on<event>` handler properties
 (`onload`, `onerror`, ...). A handler receives an event object with `type`, `target`, and the
 `ProgressEvent` members `loaded`, `total` and `lengthComputable`.
+`total` is the `Content-Length` of an HTTP response, or `0` with `lengthComputable` false when the
+length is not known. The Win32 backend does not report `Content-Length`, so there it is never known.
 
 A request raises the events of the [XMLHttpRequest standard](https://xhr.spec.whatwg.org/) in its order:
 * `readystatechange` when `open()` moves the request to `OPENED`

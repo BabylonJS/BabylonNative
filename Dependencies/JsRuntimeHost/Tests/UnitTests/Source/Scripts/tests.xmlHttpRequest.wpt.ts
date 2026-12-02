@@ -27,6 +27,14 @@ const exposesErrorStatusBody = hostPlatform !== "Win32" && hostPlatform !== "And
 // UrlLib only copies Content-Type from them.
 const exposesContentLengthHeader = hostPlatform !== "Win32";
 
+// The gates above compare hostPlatform with the platform names of JsRuntimeHost's CMakeLists.txt, so
+// a host that does not report its platform would silently run the expectations of another one.
+describe("Test host", function () {
+    it("reports the platform it runs on", function () {
+        expect(["Android", "iOS", "macOS", "UWP", "Win32", "Unix"]).to.include(hostPlatform);
+    });
+});
+
 const standardReasonPhrases: { [status: number]: string } = {
     200: "OK", 204: "No Content", 401: "Unauthorized", 402: "Payment Required", 404: "Not Found",
     502: "Bad Gateway", 503: "Service Unavailable", 699: "",
@@ -437,8 +445,10 @@ describe("XMLHttpRequest (web-platform-tests)", function () {
             return async_test((t) => {
                 const xhr = new XMLHttpRequest();
                 const recorded = prepare_xhr_for_event_order_test(xhr);
+                // Without the Content-Length header the length of the response is not known in advance.
+                const total = exposesContentLengthHeader ? "12,true" : "0,false";
                 xhr.addEventListener("loadend", t.step_func_done(() => {
-                    expect(recorded).to.deep.equal([1, "loadstart(0,0,false)", 2, 3, "progress(12,12,true)", 4, "load(12,12,true)", "loadend(12,12,true)"]);
+                    expect(recorded).to.deep.equal([1, "loadstart(0,0,false)", 2, 3, `progress(12,${total})`, 4, `load(12,${total})`, `loadend(12,${total})`]);
                 }));
                 xhr.open("GET", resources + "content.py?content=Test%20Message", true);
                 xhr.send();
