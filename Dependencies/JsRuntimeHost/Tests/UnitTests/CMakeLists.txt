@@ -131,6 +131,9 @@ target_link_libraries(${_jsruntimehost_unit_tests_target}
     PRIVATE TextDecoder
     PRIVATE TextEncoder
     ${ADDITIONAL_LIBRARIES})
+if(WIN32)
+    target_link_libraries(${_jsruntimehost_unit_tests_target} PRIVATE ws2_32)
+endif()
 
 if(TARGET Worker)
     target_link_libraries(${_jsruntimehost_unit_tests_target} PRIVATE Worker)

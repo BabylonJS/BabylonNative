@@ -80,6 +80,20 @@ describe("FileReader", function () {
         reader.readAsText(file);
     });
 
+    it("strips one leading UTF-8 byte order mark in readAsText", function (done) {
+        const reader = new FileReader();
+        const blob = new Blob([new Uint8Array([0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf, 72, 105])]);
+        reader.onload = function () {
+            try {
+                expect(reader.result).to.equal("\uFEFFHi");
+                done();
+            } catch (e) {
+                done(e);
+            }
+        };
+        reader.readAsText(blob);
+    });
+
     it("fires onloadend after onload", function (done) {
         const reader = new FileReader();
         const blob = new Blob(["abc"]);
