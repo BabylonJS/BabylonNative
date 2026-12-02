@@ -72,6 +72,12 @@ Sampling and render-target access are inferred from the native texture, with no 
 
 `Update` does not rebuild existing framebuffers. After replacement, pass a new `CreateForJavaScript` value to `engine.updateWrappedNativeTexture` when supported, or dispose and re-wrap the render target if its size changes.
 
+The native texture remains caller-owned. A retained native reference does not synchronize graphics processing unit (GPU) work; keep the resource valid until pending rendering commands that use it have completed.
+
+Call construction, accessors, and `Update` on the graphics thread. Call `CreateForJavaScript` on the JavaScript thread, serialized against other operations on the `ExternalTexture`. Also serialize `Update` against JavaScript use and disposal of its returned wrappers.
+
+Capability checks can reject a texture before any wrapper is created. Wrapper creation can fail separately. `Update` does not roll back a failure while recreating registered wrappers: some wrappers may already be updated or disposed, so do not continue using them as if replacement succeeded.
+
 This class assumes that the native texture was created using the same graphics device used to create the Babylon::Device. See [Properly Initialize `Babylon::Graphics::Device`](#properly-initialize-babylongraphicsdevice).
 
 `ExternalTexture::CreateForJavaScript` synchronously returns a `Napi::Value` wrapping a Babylon Native texture that is backed directly by the native texture. The returned value can be passed to `engine.wrapNativeTexture` on the JS side.
