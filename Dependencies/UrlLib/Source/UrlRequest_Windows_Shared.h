@@ -1,5 +1,6 @@
 #include "UrlRequest_Base.h"
 
+#include <optional>
 #include <sstream>
 #include <Unknwn.h>
 #include <PathCch.h>
@@ -117,7 +118,25 @@ namespace UrlLib
             Web::Http::Filters::HttpBaseProtocolFilter filter;
             filter.CacheControl().ReadBehavior(Web::Http::Filters::HttpCacheReadBehavior::NoCache);
             Web::Http::HttpClient client{filter};
-            return arcana::create_task<std::exception_ptr>(client.SendRequestAsync(requestMessage))
+            const auto operation{client.SendRequestAsync(requestMessage)};
+
+            // Observe Abort(): the continuations below are guarded by m_cancellationSource, but that
+            // only skips them once the transfer has finished on its own, which can be long after the
+            // caller has gone. Cancelling the operation completes it now, as cancelled. Cancel() on a
+            // finished operation does nothing. The listener fires synchronously if the request was
+            // already aborted; the ticket is replaced on each send and released before
+            // m_cancellationSource (a base member) is destroyed.
+            m_cancellationTicket.emplace(m_cancellationSource.add_listener([operation]() {
+                try
+                {
+                    operation.Cancel();
+                }
+                catch (const winrt::hresult_error&)
+                {
+                }
+            }));
+
+            return arcana::create_task<std::exception_ptr>(operation)
                 .then(arcana::inline_scheduler, m_cancellationSource, [this](Web::Http::HttpResponseMessage responseMessage)
                 {
                     m_statusCode = static_cast<UrlStatusCode>(responseMessage.StatusCode());
@@ -196,5 +215,6 @@ namespace UrlLib
 
         Storage::Streams::IBuffer m_responseBuffer{};
         Foundation::Uri m_uri{nullptr};
+        std::optional<arcana::cancellation::ticket> m_cancellationTicket{};
     };
 }
