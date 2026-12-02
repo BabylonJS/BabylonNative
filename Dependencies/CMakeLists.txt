@@ -337,7 +337,11 @@ if(APPLE AND NAPI_JAVASCRIPT_ENGINE STREQUAL "JavaScriptCore" AND TARGET napi)
     # One joined argument: CMake de-duplicates repeated options, so a separate "-iframework"
     # token would be dropped (leaving a bare path) as soon as any other target adds one, and
     # a single argument is quoted correctly when the SDK path contains spaces.
-    target_compile_options(napi PUBLIC "-iframework${_JAVASCRIPTCORE_FRAMEWORKS_DIR}")
+    # Without a discovered framework (NAPI_BUILD_ABI=OFF and no JAVASCRIPTCORE_LIBRARY) a
+    # bare "-iframework" would consume the next compiler argument, so add nothing.
+    if(JAVASCRIPTCORE_LIBRARY AND IS_DIRECTORY "${_JAVASCRIPTCORE_FRAMEWORKS_DIR}")
+        target_compile_options(napi PUBLIC "-iframework${_JAVASCRIPTCORE_FRAMEWORKS_DIR}")
+    endif()
     unset(_JAVASCRIPTCORE_FRAMEWORKS_DIR)
 endif()
 
