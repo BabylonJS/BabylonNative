@@ -21,6 +21,7 @@
 #include <bgfx/bgfx.h>
 #include <bimg/bimg.h>
 #include <bx/error.h>
+#include <bx/platform.h>
 
 namespace bgfx
 {
@@ -186,6 +187,7 @@ namespace Babylon
             constexpr uint64_t PREMULTIPLIED_PORTERDUFF = BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA, BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA);
             constexpr uint64_t INTERPOLATE = BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_FACTOR, BGFX_STATE_BLEND_INV_FACTOR, BGFX_STATE_BLEND_FACTOR, BGFX_STATE_BLEND_INV_FACTOR);
             constexpr uint64_t SCREENMODE = BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_COLOR, BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA);
+            constexpr uint64_t REPLACE_COLOR = BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_ZERO, BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA);
         }
 
         // Matches BABYLON.Constants.ALPHA_EQUATION_* (not bgfx's internal equation indices).
@@ -237,6 +239,39 @@ namespace Babylon
             }
         }
 
+        gsl::span<const uint8_t> GetArrayBufferViewData(const Napi::Value& value, const char* methodName)
+        {
+            if (value.IsTypedArray())
+            {
+                const auto view{value.As<Napi::TypedArray>()};
+                return {static_cast<const uint8_t*>(view.ArrayBuffer().Data()) + view.ByteOffset(), view.ByteLength()};
+            }
+
+            if (value.IsDataView())
+            {
+                // Chakra's napi_get_dataview_info rejects DataViews constructed in JavaScript. Reading the
+                // standard properties works across all supported engines.
+                const auto view{value.As<Napi::Object>()};
+                const auto bufferValue{view.Get("buffer")};
+                if (!bufferValue.IsArrayBuffer())
+                {
+                    throw Napi::TypeError::New(value.Env(), std::string{methodName} + " received a DataView without an ArrayBuffer");
+                }
+
+                const auto buffer{bufferValue.As<Napi::ArrayBuffer>()};
+                const auto byteOffset{static_cast<size_t>(view.Get("byteOffset").As<Napi::Number>().Int64Value())};
+                const auto byteLength{static_cast<size_t>(view.Get("byteLength").As<Napi::Number>().Int64Value())};
+                if (byteOffset > buffer.ByteLength() || byteLength > buffer.ByteLength() - byteOffset)
+                {
+                    throw Napi::RangeError::New(value.Env(), std::string{methodName} + " received a DataView outside its ArrayBuffer");
+                }
+
+                return {static_cast<const uint8_t*>(buffer.Data()) + byteOffset, byteLength};
+            }
+
+            throw Napi::TypeError::New(value.Env(), std::string{methodName} + " data must be null, undefined, a TypedArray, or a DataView");
+        }
+
         // WebGL ignores trailing upload bytes and accepts RGB sources for formats stored as RGBA.
         // Widen tightly packed RGB data with an opaque alpha when necessary.
         gsl::span<const uint8_t> ResolveRawUpload(gsl::span<const uint8_t> data, uint64_t requiredSize, uint64_t texelCount,
@@ -280,6 +315,79 @@ namespace Babylon
                 std::memcpy(destination + rgbBytes, &alpha, componentBytes);
             }
             return storage;
+        }
+
+        // Builds the mip levels after firstLevel from a full level like gl.generateMipmap, which box-filters
+        // linear values (bimg's mip generator applies a gamma curve). Calls uploadLevel(level, width, height, bytes, size).
+        template<typename UploadLevelT>
+        void GenerateBoxFilteredMips(Napi::Env env, bimg::TextureFormat::Enum format, uint32_t width, uint32_t height, const uint8_t* data,
+            uint8_t firstLevel, uint8_t numMips, UploadLevelT&& uploadLevel)
+        {
+            auto& allocator{Graphics::DeviceContext::GetDefaultAllocator()};
+            using ImagePtr = std::unique_ptr<bimg::ImageContainer, decltype(&bimg::imageFree)>;
+            ImagePtr source{bimg::imageAlloc(&allocator, format, static_cast<uint16_t>(width), static_cast<uint16_t>(height), 0, 1, false, false, data), bimg::imageFree};
+            ImagePtr converted{source ? bimg::imageConvert(&allocator, bimg::TextureFormat::RGBA32F, *source, false) : nullptr, bimg::imageFree};
+            if (!converted)
+            {
+                throw Napi::Error::New(env, std::string{"Cannot generate mips for format "} + bimg::getName(format));
+            }
+
+            const float* levelSource{static_cast<const float*>(converted->m_data)};
+            std::vector<float> levelTexels;
+            uint32_t levelWidth{width};
+            uint32_t levelHeight{height};
+            for (uint8_t level = static_cast<uint8_t>(firstLevel + 1); level < numMips; ++level)
+            {
+                const uint32_t nextWidth{std::max(1u, levelWidth >> 1)};
+                const uint32_t nextHeight{std::max(1u, levelHeight >> 1)};
+                std::vector<float> next(static_cast<size_t>(nextWidth) * nextHeight * RGBA_COMPONENT_COUNT);
+                for (uint32_t row = 0; row < nextHeight; ++row)
+                {
+                    for (uint32_t column = 0; column < nextWidth; ++column)
+                    {
+                        const double sourceX0{static_cast<double>(column) * levelWidth / nextWidth};
+                        const double sourceX1{static_cast<double>(column + 1) * levelWidth / nextWidth};
+                        const double sourceY0{static_cast<double>(row) * levelHeight / nextHeight};
+                        const double sourceY1{static_cast<double>(row + 1) * levelHeight / nextHeight};
+                        const uint32_t firstX{static_cast<uint32_t>(std::floor(sourceX0))};
+                        const uint32_t endX{std::min(levelWidth, static_cast<uint32_t>(std::ceil(sourceX1)))};
+                        const uint32_t firstY{static_cast<uint32_t>(std::floor(sourceY0))};
+                        const uint32_t endY{std::min(levelHeight, static_cast<uint32_t>(std::ceil(sourceY1)))};
+                        for (uint32_t channel = 0; channel < RGBA_COMPONENT_COUNT; ++channel)
+                        {
+                            const auto at = [&](uint32_t sx, uint32_t sy) { return levelSource[(static_cast<size_t>(sy) * levelWidth + sx) * RGBA_COMPONENT_COUNT + channel]; };
+                            float weightedValue{0.0f};
+                            float totalWeight{0.0f};
+                            for (uint32_t sourceY = firstY; sourceY < endY; ++sourceY)
+                            {
+                                const float yWeight{static_cast<float>(
+                                    std::min(sourceY1, static_cast<double>(sourceY + 1)) - std::max(sourceY0, static_cast<double>(sourceY)))};
+                                for (uint32_t sourceX = firstX; sourceX < endX; ++sourceX)
+                                {
+                                    const float xWeight{static_cast<float>(
+                                        std::min(sourceX1, static_cast<double>(sourceX + 1)) - std::max(sourceX0, static_cast<double>(sourceX)))};
+                                    const float weight{xWeight * yWeight};
+                                    weightedValue += at(sourceX, sourceY) * weight;
+                                    totalWeight += weight;
+                                }
+                            }
+                            next[(static_cast<size_t>(row) * nextWidth + column) * RGBA_COMPONENT_COUNT + channel] = weightedValue / totalWeight;
+                        }
+                    }
+                }
+                levelTexels = std::move(next);
+                levelSource = levelTexels.data();
+                levelWidth = nextWidth;
+                levelHeight = nextHeight;
+
+                const auto levelSize{static_cast<uint32_t>(bimg::imageGetSize(nullptr, static_cast<uint16_t>(levelWidth), static_cast<uint16_t>(levelHeight), 1, false, false, 1, format))};
+                std::vector<uint8_t> levelBytes(levelSize);
+                if (!bimg::imageConvert(&allocator, levelBytes.data(), format, levelSource, bimg::TextureFormat::RGBA32F, levelWidth, levelHeight, 1))
+                {
+                    throw Napi::Error::New(env, std::string{"Cannot convert generated mips to format "} + bimg::getName(format));
+                }
+                uploadLevel(level, static_cast<uint16_t>(levelWidth), static_cast<uint16_t>(levelHeight), levelBytes.data(), levelSize);
+            }
         }
 
 #ifdef BABYLON_NATIVE_PLUGIN_NATIVEENGINE_LOAD_IMAGES
@@ -915,6 +1023,24 @@ namespace Babylon
                 StaticValue("CAPS_LIMITS_MAX_TEXTURE_SIZE", Napi::Number::From(env, MaxTextureSize())),
                 StaticValue("CAPS_LIMITS_MAX_TEXTURE_LAYERS", Napi::Number::From(env, limits.maxTextureLayers)),
                 StaticValue("CAPS_ORIGIN_BOTTOM_LEFT", Napi::Boolean::From(env, bgfx::getCaps()->originBottomLeft)),
+                // Renderers known to clear integer color attachments with integer values and never blend them.
+                // D3D11/D3D12 are excluded: bgfx keeps blending enabled on integer render targets there, which
+                // D3D11 treats as invalid (the draw is dropped) and D3D12 rejects at pipeline state creation.
+                StaticValue("CAPS_INTEGER_COLOR_ATTACHMENTS", Napi::Boolean::From(env, [] {
+                    switch (bgfx::getRendererType())
+                    {
+                        case bgfx::RendererType::Vulkan:
+                            // bgfx disables blending only on the integer attachments, so the attachment blend
+                            // states differ, which Vulkan allows only with the independentBlend feature.
+                            return 0 != (bgfx::getCaps()->supported & BGFX_CAPS_BLEND_INDEPENDENT);
+                        case bgfx::RendererType::Metal:
+                        case bgfx::RendererType::OpenGL:
+                        case bgfx::RendererType::OpenGLES:
+                            return true;
+                        default:
+                            return false;
+                    }
+                }())),
 
                 StaticValue("TEXTURE_NEAREST_NEAREST", Napi::Number::From(env, TextureSampling::NEAREST_NEAREST)),
                 StaticValue("TEXTURE_LINEAR_LINEAR", Napi::Number::From(env, TextureSampling::LINEAR_LINEAR)),
@@ -1064,6 +1190,7 @@ namespace Babylon
                 StaticValue("ALPHA_PREMULTIPLIED_PORTERDUFF", Napi::Number::From(env, AlphaMode::PREMULTIPLIED_PORTERDUFF)),
                 StaticValue("ALPHA_INTERPOLATE", Napi::Number::From(env, AlphaMode::INTERPOLATE)),
                 StaticValue("ALPHA_SCREENMODE", Napi::Number::From(env, AlphaMode::SCREENMODE)),
+                StaticValue("ALPHA_REPLACE_COLOR", Napi::Number::From(env, AlphaMode::REPLACE_COLOR)),
 
                 StaticValue("ALPHA_EQUATION_ADD", Napi::Number::From(env, AlphaEquation::ADD)),
                 StaticValue("ALPHA_EQUATION_SUBTRACT", Napi::Number::From(env, AlphaEquation::SUBTRACT)),
@@ -1132,6 +1259,7 @@ namespace Babylon
                 StaticValue("COMMAND_SETTEXTURE", Napi::FunctionPointer::Create(env, &NativeEngine::SetTexture)),
                 StaticValue("COMMAND_UNSETTEXTURE", Napi::FunctionPointer::Create(env, &NativeEngine::UnsetTexture)),
                 StaticValue("COMMAND_DISCARDALLTEXTURES", Napi::FunctionPointer::Create(env, &NativeEngine::DiscardAllTextures)),
+                StaticValue("COMMAND_DELETETEXTURE", Napi::FunctionPointer::Create(env, &NativeEngine::DeleteTexture)),
                 StaticValue("COMMAND_BINDVERTEXARRAY", Napi::FunctionPointer::Create(env, &NativeEngine::BindVertexArray)),
                 StaticValue("COMMAND_SETSTATE", Napi::FunctionPointer::Create(env, &NativeEngine::SetState)),
                 StaticValue("COMMAND_SETZOFFSET", Napi::FunctionPointer::Create(env, &NativeEngine::SetZOffset)),
@@ -1141,6 +1269,7 @@ namespace Babylon
                 StaticValue("COMMAND_SETCOLORWRITE", Napi::FunctionPointer::Create(env, &NativeEngine::SetColorWrite)),
                 StaticValue("COMMAND_SETBLENDMODE", Napi::FunctionPointer::Create(env, &NativeEngine::SetBlendMode)),
                 StaticValue("COMMAND_SETBLENDEQUATION", Napi::FunctionPointer::Create(env, &NativeEngine::SetBlendEquation)),
+                StaticValue("COMMAND_SETALPHATOCOVERAGE", Napi::FunctionPointer::Create(env, &NativeEngine::SetAlphaToCoverage)),
                 StaticValue("COMMAND_SETFLOAT", Napi::FunctionPointer::Create(env, &NativeEngine::SetFloat)),
                 StaticValue("COMMAND_SETFLOAT2", Napi::FunctionPointer::Create(env, &NativeEngine::SetFloat2)),
                 StaticValue("COMMAND_SETFLOAT3", Napi::FunctionPointer::Create(env, &NativeEngine::SetFloat3)),
@@ -1170,6 +1299,8 @@ namespace Babylon
                 InstanceValue("supportsMultisampledMipmaps", Napi::Boolean::From(env, true)),
                 InstanceValue("supportsDynamicTextureMipMaps", Napi::Boolean::From(env,
                     0 != (bgfx::getCaps()->formats[bgfx::TextureFormat::RGBA8] & BGFX_CAPS_FORMAT_TEXTURE_MIP_AUTOGEN))),
+                // There is no navigator.userAgent to sniff, so report mobile hosts explicitly.
+                InstanceValue("isMobile", Napi::Boolean::From(env, BX_PLATFORM_ANDROID || BX_PLATFORM_IOS)),
                 InstanceMethod("dispose", &NativeEngine::Dispose),
 #ifdef BABYLON_NATIVE_NATIVEENGINE_TEST_HOOKS
                 InstanceMethod("_disposeDrainTestSchedule", &NativeEngine::DisposeDrainTestSchedule),
@@ -1206,7 +1337,7 @@ namespace Babylon
                 InstanceMethod("getTextureHeight", &NativeEngine::GetTextureHeight),
                 InstanceMethod("getTextureLayerCount", &NativeEngine::GetTextureLayerCount),
                 InstanceMethod("setTextureComparisonFunction", &NativeEngine::SetTextureComparisonFunction),
-                InstanceMethod("deleteTexture", &NativeEngine::DeleteTexture),
+                InstanceMethod("deleteTexture", &NativeEngine::DeleteTextureOld),
                 InstanceMethod("readTexture", &NativeEngine::ReadTexture),
                 InstanceMethod("readTexture2", &NativeEngine::ReadTexture2),
 
@@ -1214,6 +1345,7 @@ namespace Babylon
                 InstanceMethod("resizeImageBitmap", &NativeEngine::ResizeImageBitmap),
 
                 InstanceMethod("createFrameBuffer", &NativeEngine::CreateFrameBuffer),
+                InstanceMethod("shareFrameBufferDepthStencil", &NativeEngine::ShareFrameBufferDepthStencil),
                 InstanceMethod("createMultiFrameBuffer", &NativeEngine::CreateMultiFrameBuffer),
 
                 InstanceMethod("getRenderWidth", &NativeEngine::GetRenderWidth),
@@ -1249,6 +1381,7 @@ namespace Babylon
         , m_runtime{runtime}
         , m_deviceContext{Graphics::DeviceContext::GetFromJavaScript(info.Env())}
         , m_runtimeScheduler{runtime}
+        , m_instanceDataBufferPool{m_deviceContext}
         , m_defaultFrameBuffer{m_deviceContext, BGFX_INVALID_HANDLE, 0, 0, true, true, true}
         , m_boundFrameBuffer{&m_defaultFrameBuffer}
         , m_boundFrameBufferNeedsRebinding{m_deviceContext, m_cancellationSource, true}
@@ -1689,8 +1822,8 @@ void main() {
 
         arcana::make_task(arcana::threadpool_scheduler, *m_cancellationSource,
             [this, vertexSource = std::move(vertexSource), fragmentSource = std::move(fragmentSource), varyings = std::move(varyings), program, cancellationSource{m_cancellationSource}, asyncTaskScope{TrackAsyncTask()}]() {
-                // Skip touching graphics resources if teardown has already begun.
-                if (cancellationSource->cancelled())
+                // DeleteProgram can win while this worker is queued; avoid compiling an unusable program.
+                if (cancellationSource->cancelled() || program->IsDisposed())
                 {
                     return;
                 }
@@ -1703,7 +1836,18 @@ void main() {
                     program->Initialize(m_shaderProvider.Get(vertexSource, fragmentSource));
                 }
             })
-            .then(m_runtimeScheduler, *m_cancellationSource, [jsProgramRef{Napi::Persistent(jsProgram)}, onSuccessRef{Napi::Persistent(onSuccess)}, onErrorRef{Napi::Persistent(onError)}, cancellationSource{m_cancellationSource}](const arcana::expected<void, std::exception_ptr>& result) {
+            .then(m_runtimeScheduler, *m_cancellationSource, [program, jsProgramRef{Napi::Persistent(jsProgram)}, onSuccessRef{Napi::Persistent(onSuccess)}, onErrorRef{Napi::Persistent(onError)}, cancellationSource{m_cancellationSource}](const arcana::expected<void, std::exception_ptr>& result) {
+                // Covers deletions that have already been submitted: Babylon.js sends COMMAND_DELETEPROGRAM
+                // through the command buffer, so a deletion still pending submission is not visible here and
+                // onSuccess fires as before (harmless, the effect is disposed). Once deletion is visible, the
+                // callbacks are intentionally never called, so nothing waiting on the pipeline (onCompiled,
+                // whenCompiledAsync) resolves. This matches WebGL, where _isRenderingStateCompiled
+                // (thinEngine.functions.ts) returns early on _isDisposed. Reporting an error instead would make
+                // Babylon.js treat disposal as a compile failure, logging and recompiling fallbacks.
+                if (program->IsDisposed())
+                {
+                    return;
+                }
                 if (result.has_error())
                 {
                     onErrorRef.Call({Napi::Error::New(onErrorRef.Env(), result.error()).Value()});
@@ -1867,6 +2011,14 @@ void main() {
             default:
                 break;
         }
+    }
+
+    void NativeEngine::SetAlphaToCoverage(NativeDataStream::Reader& data)
+    {
+        const auto enable = static_cast<bool>(data.ReadUint32());
+
+        m_engineState &= ~BGFX_STATE_BLEND_ALPHA_TO_COVERAGE;
+        m_engineState |= enable ? BGFX_STATE_BLEND_ALPHA_TO_COVERAGE : 0;
     }
 
     void NativeEngine::SetInt(NativeDataStream::Reader& data)
@@ -2417,54 +2569,10 @@ void main() {
         {
             throw Napi::Error::New(info.Env(), "updateTextureData can only generate mips from a full mip level");
         }
-        auto& allocator{Graphics::DeviceContext::GetDefaultAllocator()};
-        using ImagePtr = std::unique_ptr<bimg::ImageContainer, decltype(&bimg::imageFree)>;
-        const auto format{static_cast<bimg::TextureFormat::Enum>(texture->Format())};
-        // gl.generateMipmap box-filters linear values; bimg's mip generator applies a gamma curve, so filter here.
-        ImagePtr source{bimg::imageAlloc(&allocator, format, width, height, 0, 1, false, false, upload.data()), bimg::imageFree};
-        ImagePtr converted{source ? bimg::imageConvert(&allocator, bimg::TextureFormat::RGBA32F, *source, false) : nullptr, bimg::imageFree};
-        if (!converted)
-        {
-            throw Napi::Error::New(info.Env(), std::string{"updateTextureData cannot generate mips for format "} + bimg::getName(format));
-        }
-
-        const float* levelSource{static_cast<const float*>(converted->m_data)};
-        std::vector<float> levelTexels;
-        uint32_t levelWidth{width};
-        uint32_t levelHeight{height};
-        for (uint8_t level = static_cast<uint8_t>(mip + 1); level < mipChainInfo.numMips; ++level)
-        {
-            const uint32_t nextWidth{std::max(1u, levelWidth >> 1)};
-            const uint32_t nextHeight{std::max(1u, levelHeight >> 1)};
-            std::vector<float> next(static_cast<size_t>(nextWidth) * nextHeight * RGBA_COMPONENT_COUNT);
-            for (uint32_t row = 0; row < nextHeight; ++row)
-            {
-                for (uint32_t column = 0; column < nextWidth; ++column)
-                {
-                    const uint32_t x0{std::min(column * 2, levelWidth - 1)};
-                    const uint32_t x1{std::min(column * 2 + 1, levelWidth - 1)};
-                    const uint32_t y0{std::min(row * 2, levelHeight - 1)};
-                    const uint32_t y1{std::min(row * 2 + 1, levelHeight - 1)};
-                    for (uint32_t channel = 0; channel < RGBA_COMPONENT_COUNT; ++channel)
-                    {
-                        const auto at = [&](uint32_t sx, uint32_t sy) { return levelSource[(static_cast<size_t>(sy) * levelWidth + sx) * RGBA_COMPONENT_COUNT + channel]; };
-                        next[(static_cast<size_t>(row) * nextWidth + column) * RGBA_COMPONENT_COUNT + channel] = (at(x0, y0) + at(x1, y0) + at(x0, y1) + at(x1, y1)) * 0.25f;
-                    }
-                }
-            }
-            levelTexels = std::move(next);
-            levelSource = levelTexels.data();
-            levelWidth = nextWidth;
-            levelHeight = nextHeight;
-
-            const auto levelSize{static_cast<uint32_t>(bimg::imageGetSize(nullptr, static_cast<uint16_t>(levelWidth), static_cast<uint16_t>(levelHeight), 1, false, false, 1, format))};
-            std::vector<uint8_t> levelBytes(levelSize);
-            if (!bimg::imageConvert(&allocator, levelBytes.data(), format, levelSource, bimg::TextureFormat::RGBA32F, levelWidth, levelHeight, 1))
-            {
-                throw Napi::Error::New(info.Env(), std::string{"updateTextureData cannot convert generated mips to format "} + bimg::getName(format));
-            }
-            uploadLevel(level, 0, 0, static_cast<uint16_t>(levelWidth), static_cast<uint16_t>(levelHeight), levelBytes.data(), levelSize);
-        }
+        GenerateBoxFilteredMips(info.Env(), static_cast<bimg::TextureFormat::Enum>(texture->Format()), width, height, upload.data(), mip, mipChainInfo.numMips,
+            [&uploadLevel](uint8_t level, uint16_t levelWidth, uint16_t levelHeight, const uint8_t* bytes, uint32_t size) {
+                uploadLevel(level, 0, 0, levelWidth, levelHeight, bytes, size);
+            });
     }
 
     void NativeEngine::LoadRawTexture2DArray(const Napi::CallbackInfo& info)
@@ -2473,18 +2581,14 @@ void main() {
         throw Napi::Error::New(info.Env(), "Image loading is disabled in this build (BABYLON_NATIVE_PLUGIN_NATIVEENGINE_LOAD_IMAGES=OFF).");
 #else
         const auto texture{info[0].As<Napi::Pointer<Graphics::Texture>>().Get()};
-        const auto data = info[1].As<Napi::TypedArray>();
+        const bool hasData{!info[1].IsNull() && !info[1].IsUndefined()};
+        const gsl::span<const uint8_t> data{hasData ? GetArrayBufferViewData(info[1], "loadRawTexture2DArray") : gsl::span<const uint8_t>{}};
         const auto rawWidth{info[2].As<Napi::Number>().Uint32Value()};
         const auto rawHeight{info[3].As<Napi::Number>().Uint32Value()};
         const auto rawDepth{info[4].As<Napi::Number>().Uint32Value()};
         const auto format{static_cast<bimg::TextureFormat::Enum>(info[5].As<Napi::Number>().Uint32Value())};
         const auto generateMips = info[6].As<Napi::Boolean>().Value();
         const auto invertY = info[7].As<Napi::Boolean>().Value();
-
-        if (generateMips)
-        {
-            throw Napi::Error::New(Env(), "Texture 2D array currently do not support mipmaps.");
-        }
 
         if (invertY)
         {
@@ -2518,12 +2622,15 @@ void main() {
         uint64_t flags{BGFX_TEXTURE_NONE | BGFX_SAMPLER_NONE};
         texture->Create2D(width, height, generateMips, allocLayers, Cast(uploadFormat), flags);
 
-        if (!data.IsNull())
+        bgfx::TextureInfo mipChainInfo;
+        bgfx::calcTextureSize(mipChainInfo, width, height, 1, false, generateMips, 1, Cast(uploadFormat));
+
+        if (hasData)
         {
             // Keep size validation in 64-bit before bgfx narrows individual uploads.
             const uint64_t expectedSize{bimg::imageGetSize(nullptr, width, height, 1, false, false, depth, format)};
             std::vector<uint8_t> widened;
-            const auto resolved{ResolveRawUpload({static_cast<const uint8_t*>(data.ArrayBuffer().Data()) + data.ByteOffset(), data.ByteLength()},
+            const auto resolved{ResolveRawUpload(data,
                 expectedSize, static_cast<uint64_t>(width) * height * depth, Cast(format), widened)};
             if (expectedSize == 0 || resolved.empty())
             {
@@ -2572,7 +2679,38 @@ void main() {
                     // Match rendered array layers without modifying the caller's data.
                     FlipImage({dataCopy->data, upload.size()}, height);
                 }
+                if (generateMips)
+                {
+                    // bgfx can only generate mips for render targets; build each layer's chain on the CPU.
+                    // Filter the unflipped data and flip each level afterwards, like updateTextureData, so
+                    // odd-height levels pair the same rows on every backend.
+                    GenerateBoxFilteredMips(Env(), uploadFormat, width, height, upload.data(), 0, mipChainInfo.numMips,
+                        [texture, i, flipRows](uint8_t level, uint16_t levelWidth, uint16_t levelHeight, const uint8_t* bytes, uint32_t size) {
+                            const bgfx::Memory* levelCopy{bgfx::copy(bytes, size)};
+                            if (flipRows)
+                            {
+                                FlipImage({levelCopy->data, size}, levelHeight);
+                            }
+                            texture->Update2D(i, level, 0, 0, levelWidth, levelHeight, levelCopy);
+                        });
+                }
                 texture->Update2D(i, 0, 0, 0, width, height, dataCopy);
+            }
+        }
+        else
+        {
+            for (uint8_t mip = 0; mip < mipChainInfo.numMips; ++mip)
+            {
+                const uint16_t mipWidth{static_cast<uint16_t>(std::max(1u, static_cast<uint32_t>(width) >> mip))};
+                const uint16_t mipHeight{static_cast<uint16_t>(std::max(1u, static_cast<uint32_t>(height) >> mip))};
+                bgfx::TextureInfo mipInfo;
+                bgfx::calcTextureSize(mipInfo, mipWidth, mipHeight, 1, false, false, 1, Cast(uploadFormat));
+                for (uint16_t layer = 0; layer < allocLayers; ++layer)
+                {
+                    const bgfx::Memory* zeroes{bgfx::alloc(mipInfo.storageSize)};
+                    std::memset(zeroes->data, 0, zeroes->size);
+                    texture->Update2D(layer, mip, 0, 0, mipWidth, mipHeight, zeroes);
+                }
             }
         }
 #endif
@@ -2584,7 +2722,8 @@ void main() {
         throw Napi::Error::New(info.Env(), "Image loading is disabled in this build (BABYLON_NATIVE_PLUGIN_NATIVEENGINE_LOAD_IMAGES=OFF).");
 #else
         const auto texture{info[0].As<Napi::Pointer<Graphics::Texture>>().Get()};
-        const auto data = info[1].As<Napi::TypedArray>();
+        const bool hasData{!info[1].IsNull() && !info[1].IsUndefined()};
+        const gsl::span<const uint8_t> data{hasData ? GetArrayBufferViewData(info[1], "loadRawTexture3D") : gsl::span<const uint8_t>{}};
         const auto rawWidth{info[2].As<Napi::Number>().Uint32Value()};
         const auto rawHeight{info[3].As<Napi::Number>().Uint32Value()};
         const auto rawDepth{info[4].As<Napi::Number>().Uint32Value()};
@@ -2619,12 +2758,12 @@ void main() {
         uint64_t flags{BGFX_TEXTURE_NONE | BGFX_SAMPLER_NONE};
         texture->Create3D(width, height, depth, false, Cast(format), flags);
 
-        if (!data.IsNull())
+        if (hasData)
         {
             // A 3D texture is one volume; keep size validation in 64-bit.
             const uint64_t expectedSize{bimg::imageGetSize(nullptr, width, height, depth, false, false, 1, format)};
             std::vector<uint8_t> widened;
-            const auto resolved{ResolveRawUpload({static_cast<const uint8_t*>(data.ArrayBuffer().Data()) + data.ByteOffset(), data.ByteLength()},
+            const auto resolved{ResolveRawUpload(data,
                 expectedSize, static_cast<uint64_t>(width) * height * depth, Cast(format), widened)};
             if (expectedSize == 0 || resolved.empty())
             {
@@ -2652,6 +2791,14 @@ void main() {
                 }
             }
             texture->Update3D(0, 0, 0, 0, width, height, depth, dataCopy);
+        }
+        else
+        {
+            bgfx::TextureInfo volumeInfo;
+            bgfx::calcTextureSize(volumeInfo, width, height, depth, false, false, 1, Cast(format));
+            const bgfx::Memory* zeroes{bgfx::alloc(volumeInfo.storageSize)};
+            std::memset(zeroes->data, 0, zeroes->size);
+            texture->Update3D(0, 0, 0, 0, width, height, depth, zeroes);
         }
 #endif
     }
@@ -2956,9 +3103,18 @@ void main() {
         }
     }
 
-    void NativeEngine::DeleteTexture(const Napi::CallbackInfo& info)
+    void NativeEngine::DeleteTexture(NativeDataStream::Reader& data)
     {
-        Graphics::Texture* texture = info[0].As<Napi::Pointer<Graphics::Texture>>().Get();
+        ReleaseTexture(data.ReadPointer<Graphics::Texture>());
+    }
+
+    void NativeEngine::DeleteTextureOld(const Napi::CallbackInfo& info)
+    {
+        ReleaseTexture(info[0].As<Napi::Pointer<Graphics::Texture>>().Get());
+    }
+
+    void NativeEngine::ReleaseTexture(Graphics::Texture* texture)
+    {
         // Deleting a bound WebGL texture unbinds it.
         for (auto it = m_boundTextures.begin(); it != m_boundTextures.end();)
         {
@@ -3042,23 +3198,27 @@ void main() {
         const uint16_t height{static_cast<uint16_t>(requestedHeight)};
 
         const auto sourceTextureFormat{texture->Format()};
-        // The face/layer index is JS-controlled and is forwarded to encoder->blit as srcZ, so validate it
+        const auto sourceBlitFormat{texture->BlitFormat()};
+        // The face/layer/slice index is JS-controlled and is forwarded to encoder->blit as srcZ, so validate it
         // before it can drive an out-of-bounds read inside bgfx. Babylon.js passes this argument for both
         // cube maps (face 0-5, six consecutive faces per array layer) and 2D arrays (slice index, which can
         // legitimately exceed 5), and -1 for a plain 2D read -- so the bound is the texture's srcZ extent,
         // not a flat 0-5.
         const uint16_t numLayers{texture->NumLayers() > 0 ? texture->NumLayers() : static_cast<uint16_t>(1)};
-        const uint32_t maxSrcZ{texture->IsCube() ? static_cast<uint32_t>(CUBE_FACE_COUNT) * numLayers : numLayers};
         // The mip level is JS-controlled and is both used as a shift distance below and forwarded to
         // encoder->blit. Reject it before either happens: a mip >= 32 would make the shifts undefined
         // behaviour, and any mip past the end of the chain would trip a bgfx assert. A texture created
         // without mips has numMips == 1, so this also rejects mipLevel > 0 for that case.
         bgfx::TextureInfo mipChainInfo;
-        bgfx::calcTextureSize(mipChainInfo, texture->Width(), texture->Height(), 1, texture->IsCube(), texture->HasMips(), 1, sourceTextureFormat);
+        bgfx::calcTextureSize(mipChainInfo, texture->Width(), texture->Height(), texture->Is3D() ? texture->Depth() : 1, texture->IsCube(), texture->HasMips(), 1, sourceTextureFormat);
         // Guard the shift independently of the mip-chain check so malformed JS input cannot
         // trigger undefined behavior while computing the extents used by validation.
         const uint32_t mipWidth{mipLevel < std::numeric_limits<uint32_t>::digits ? std::max(1u, static_cast<uint32_t>(texture->Width()) >> mipLevel) : 0};
         const uint32_t mipHeight{mipLevel < std::numeric_limits<uint32_t>::digits ? std::max(1u, static_cast<uint32_t>(texture->Height()) >> mipLevel) : 0};
+        const uint32_t mipDepth{mipLevel < std::numeric_limits<uint32_t>::digits ? std::max(1u, static_cast<uint32_t>(texture->Depth()) >> mipLevel) : 0};
+        const uint32_t maxSrcZ{texture->IsCube()
+                                   ? static_cast<uint32_t>(CUBE_FACE_COUNT) * numLayers
+                                   : (texture->Is3D() ? mipDepth : numLayers)};
         if (mipLevel >= mipChainInfo.numMips)
         {
             deferred.Reject(Napi::Error::New(env, "readTexture mip level is out of range for this texture.").Value());
@@ -3139,7 +3299,10 @@ void main() {
             // reads use srcZ = face index on the source region of that blit.
             if (isCubeFace || x != 0 || blitY != 0 || width != mipWidth || height != mipHeight || (texture->Flags() & BGFX_TEXTURE_READ_BACK) == 0)
             {
-                const bgfx::TextureHandle blitTextureHandle{bgfx::createTexture2D(width, height, /*hasMips*/ false, /*numLayers*/ 1, sourceTextureFormat, BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK)};
+                // Metal requires identical source and destination pixel formats. External textures can
+                // override their sampling format, so use the imported native texture's format here.
+                const uint64_t blitTextureFlags{BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK | (texture->BlitFlags() & BGFX_TEXTURE_SRGB)};
+                const bgfx::TextureHandle blitTextureHandle{bgfx::createTexture2D(width, height, /*hasMips*/ false, /*numLayers*/ 1, sourceBlitFormat, blitTextureFlags)};
 
                 bgfx::Encoder* encoder = GetEncoder();
                 bgfx::TextureRegion dstRegion{};
@@ -3417,6 +3580,8 @@ void main() {
         bgfx::TextureFormat::Enum depthStencilTextureFormat = bgfx::TextureFormat::Unknown;
         uint64_t depthStencilTextureFlags = 0;
         uint16_t depthStencilNumLayers = 1;
+        std::shared_ptr<Graphics::GeneratedDepthStencil> generatedDepthStencil{};
+        bool createdDepthStencil = false;
         if ((generateStencilBuffer || generateDepth) && !borrowedExplicitDepth)
         {
             if (generateStencilBuffer && !generateDepth)
@@ -3480,7 +3645,32 @@ void main() {
             {
                 throw Napi::Error::New(env, "No supported depth/stencil texture format for frame buffer");
             }
-            depthStencilTextureHandle = bgfx::createTexture2D(width, height, false, depthStencilNumLayers, depthStencilFormat, flags);
+
+            // Like WebGL, the framebuffers for the faces or layers of one render target share a single depth/stencil.
+            Graphics::Texture* const layeredColorTexture = !requestDepthStencilTexture && colorTextures.size() == 1 && perAttachmentLayers.empty() &&
+                                                                   colorTextures[0] != nullptr && bgfx::isValid(colorTextures[0]->Handle()) &&
+                                                                   (colorTextures[0]->IsCube() || colorTextures[0]->Is3D() || colorTextures[0]->NumLayers() > 1)
+                ? colorTextures[0]
+                : nullptr;
+            if (layeredColorTexture != nullptr)
+            {
+                generatedDepthStencil = layeredColorTexture->FindLayerDepthStencil(width, height, depthStencilFormat, flags, depthStencilNumLayers);
+            }
+
+            if (generatedDepthStencil)
+            {
+                depthStencilTextureHandle = generatedDepthStencil->Handle();
+            }
+            else
+            {
+                depthStencilTextureHandle = bgfx::createTexture2D(width, height, false, depthStencilNumLayers, depthStencilFormat, flags);
+                createdDepthStencil = true;
+                if (layeredColorTexture != nullptr)
+                {
+                    generatedDepthStencil = std::make_shared<Graphics::GeneratedDepthStencil>(m_deviceContext, depthStencilTextureHandle, width, height, depthStencilFormat, flags, depthStencilNumLayers);
+                    layeredColorTexture->AddLayerDepthStencil(generatedDepthStencil);
+                }
+            }
             depthStencilTextureFormat = depthStencilFormat;
             depthStencilTextureFlags = flags;
 
@@ -3493,7 +3683,7 @@ void main() {
         bgfx::FrameBufferHandle frameBufferHandle = bgfx::createFrameBuffer(numAttachments, attachments.data());
         if (!bgfx::isValid(frameBufferHandle))
         {
-            if (bgfx::isValid(depthStencilTextureHandle))
+            if (createdDepthStencil && !generatedDepthStencil)
             {
                 bgfx::destroy(depthStencilTextureHandle);
             }
@@ -3512,7 +3702,7 @@ void main() {
         const bool hasDepthAttachment = generateDepth || generateStencilBuffer || borrowedExplicitDepth;
 
         // Shared depth is texture-owned; standalone aliases borrow framebuffer-owned depth.
-        int8_t frameBufferDepthOwnerIndex = depthStencilAttachmentIndex;
+        bool frameBufferOwnsDepth = depthStencilAttachmentIndex >= 0;
         if (depthStencilTextureRequest != nullptr && depthStencilAttachmentIndex >= 0)
         {
             const bool textureOwnsDepth = depthStencilTexture == nullptr;
@@ -3520,12 +3710,17 @@ void main() {
                 textureOwnsDepth, width, height, false, depthStencilNumLayers, depthStencilTextureFormat, depthStencilTextureFlags);
             if (textureOwnsDepth)
             {
-                frameBufferDepthOwnerIndex = -1;
+                frameBufferOwnsDepth = false;
             }
+        }
+        if (frameBufferOwnsDepth && !generatedDepthStencil)
+        {
+            generatedDepthStencil = std::make_shared<Graphics::GeneratedDepthStencil>(m_deviceContext, depthStencilTextureHandle, width, height, depthStencilTextureFormat, depthStencilTextureFlags, depthStencilNumLayers);
         }
 
         const bool isMultisampled = RenderTargetSamplesToBgfxRtFlag(samples) != BGFX_TEXTURE_RT;
-        Graphics::FrameBuffer* frameBuffer = new Graphics::FrameBuffer(m_deviceContext, frameBufferHandle, width, height, false, hasDepthAttachment, generateStencilBuffer, frameBufferDepthOwnerIndex, isMultisampled, depthOneVolumeAttachmentMask);
+        Graphics::FrameBuffer* frameBuffer = new Graphics::FrameBuffer(m_deviceContext, frameBufferHandle, width, height, false, hasDepthAttachment, generateStencilBuffer, -1, isMultisampled, depthOneVolumeAttachmentMask);
+        frameBuffer->SetGeneratedDepthStencil(std::move(generatedDepthStencil));
 
         // Like ANGLE on D3D, render cube faces upside down on top-left-origin backends so their rows land
         // in GL order. Cube directions are sampled unflipped, so this keeps rendered faces consistent with
@@ -3545,6 +3740,28 @@ void main() {
         return Napi::Pointer<Graphics::FrameBuffer>::Create(env, frameBuffer, Napi::NapiPointerDeleter(frameBuffer));
     }
 
+    // shareFrameBufferDepthStencil(frameBuffer, texture): boolean
+    // Moves the depth/stencil a framebuffer generated into texture, so other framebuffers can attach it with its
+    // current contents (like sharing a WebGL depth renderbuffer). The framebuffer keeps rendering to it, and the
+    // texture now owns it. A generated depth buffer is write-only, so the texture can be attached but not sampled.
+    // The framebuffers of all faces or layers of a cube or array render target attach one generated depth/stencil,
+    // so sharing it from any of them shares the depth of the whole render target.
+    // Returns false and leaves texture untouched when the framebuffer has no generated depth/stencil of its own.
+    Napi::Value NativeEngine::ShareFrameBufferDepthStencil(const Napi::CallbackInfo& info)
+    {
+        Graphics::FrameBuffer* frameBuffer = info[0].As<Napi::Pointer<Graphics::FrameBuffer>>().Get();
+        Graphics::Texture* texture = info[1].As<Napi::Pointer<Graphics::Texture>>().Get();
+
+        const auto depthStencil{frameBuffer->ReleaseDepthStencil()};
+        if (!bgfx::isValid(depthStencil.Handle))
+        {
+            return Napi::Boolean::New(info.Env(), false);
+        }
+
+        texture->Attach(depthStencil.Handle, true, frameBuffer->Width(), frameBuffer->Height(), false, depthStencil.NumLayers, depthStencil.Format, depthStencil.Flags);
+        return Napi::Boolean::New(info.Env(), true);
+    }
+
     // TODO: This doesn't get called when an Engine instance is disposed.
     void NativeEngine::DeleteFrameBuffer(NativeDataStream::Reader& data)
     {
@@ -3559,7 +3776,7 @@ void main() {
             m_boundFrameBuffer->Unbind();
         }
         m_boundFrameBuffer = frameBuffer;
-        m_boundFrameBuffer->Bind();
+        BindWithScissor(*m_boundFrameBuffer);
         m_boundFrameBufferNeedsRebinding.Set(false);
     }
 
@@ -3637,7 +3854,7 @@ void main() {
             {
                 m_boundVertexArray->SetIndexBuffer(encoder, indexStart, indexCount);
             }
-            m_boundVertexArray->SetVertexBuffers(encoder, 0, std::numeric_limits<uint32_t>::max(), instanceCount, instanceDataLayout);
+            m_boundVertexArray->SetVertexBuffers(encoder, m_instanceDataBufferPool, 0, std::numeric_limits<uint32_t>::max(), instanceCount, instanceDataLayout);
             if (bgfx::isValid(repacked))
             {
                 encoder->setInstanceDataBuffer(repacked, 0, instanceCount);
@@ -3688,7 +3905,7 @@ void main() {
             const bgfx::DynamicVertexBufferHandle repacked = instanced
                 ? RepackStorageInstances(m_boundVertexArray, instanceDataLayout, instanceCount)
                 : bgfx::DynamicVertexBufferHandle{bgfx::kInvalidHandle};
-            m_boundVertexArray->SetVertexBuffers(encoder, verticesStart, verticesCount, instanceCount, instanceDataLayout);
+            m_boundVertexArray->SetVertexBuffers(encoder, m_instanceDataBufferPool, verticesStart, verticesCount, instanceCount, instanceDataLayout);
             if (RequiresPrimitiveExpansion(fillMode))
             {
                 shouldDraw = m_boundVertexArray->SetExpandedUnindexedBuffer(
@@ -3830,6 +4047,17 @@ void main() {
         imageBitmap.Set("depth", Napi::Value::From(env, bimg::imageGetNumSlices(*image)));
         imageBitmap.Set("numLayers", Napi::Value::From(env, image->m_numLayers));
         imageBitmap.Set("format", Napi::Value::From(env, static_cast<uint32_t>(image->m_format)));
+        // Match ImageBitmap.close(): release the pixel data and report a zero size.
+        imageBitmap.Set("close", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
+            if (!info.This().IsObject())
+            {
+                throw Napi::TypeError::New(info.Env(), "ImageBitmap.close: illegal invocation");
+            }
+            auto self{info.This().As<Napi::Object>()};
+            self.Set("data", info.Env().Undefined());
+            self.Set("width", Napi::Value::From(info.Env(), 0));
+            self.Set("height", Napi::Value::From(info.Env(), 0));
+        }, "close"));
 
         if (allocatedImage)
         {
@@ -3999,7 +4227,14 @@ void main() {
         const float width{data.ReadFloat32()};
         const float height{data.ReadFloat32()};
 
+        m_scissor = {x, y, width, height};
         GetBoundFrameBuffer().SetScissor(x, y, width, height);
+    }
+
+    void NativeEngine::BindWithScissor(Graphics::FrameBuffer& frameBuffer)
+    {
+        frameBuffer.Bind();
+        frameBuffer.InheritScissor(m_scissor.X, m_scissor.Y, m_scissor.Width, m_scissor.Height);
     }
 
     void NativeEngine::SetCommandDataStream(const Napi::CallbackInfo& info)
@@ -4265,7 +4500,7 @@ void main() {
             {
                 // bgfx delivers instance slot k at TEXCOORD(31 - k); the highest-location instance
                 // attribute is packed at byte offset 0 (i_data0 == TEXCOORD31 ==
-                // INSTANCE_DATA_FIRST_LOCATION), matching BuildInstanceDataBuffer's reverse packing.
+                // INSTANCE_DATA_FIRST_LOCATION), matching SetInstanceDataBuffer's reverse packing.
                 std::map<std::string, uint32_t> genericInstancedAttributes;
                 const auto& attributeLocations = m_currentProgram->VertexAttributeLocations();
                 for (const auto& instance : instances)
@@ -4297,7 +4532,8 @@ void main() {
 
         auto& boundFrameBuffer = GetBoundFrameBuffer();
         // D3D11 also uses this flag to select its line coverage algorithm on single-sample targets.
-        const uint64_t multisampleMask = boundFrameBuffer.IsMultisampled() ? UINT64_MAX : ~BGFX_STATE_MSAA;
+        // Like WebGL, alpha-to-coverage has no effect without a multisample buffer.
+        const uint64_t multisampleMask = boundFrameBuffer.IsMultisampled() ? UINT64_MAX : ~(BGFX_STATE_MSAA | BGFX_STATE_BLEND_ALPHA_TO_COVERAGE);
         // The vertex Y flip for GL-row-order targets mirrors the winding; bgfx culls relative to the
         // front face, so swapping it keeps both culling and gl_FrontFacing as WebGL defines them.
         const uint64_t engineState = glRowOrder ? (m_engineState ^ BGFX_STATE_FRONT_CCW) : m_engineState;
@@ -4315,7 +4551,7 @@ void main() {
         if (m_boundFrameBuffer == nullptr)
         {
             m_boundFrameBuffer = &m_defaultFrameBuffer;
-            m_defaultFrameBuffer.Bind();
+            BindWithScissor(m_defaultFrameBuffer);
         }
         else if (m_boundFrameBufferNeedsRebinding.Get())
         {
