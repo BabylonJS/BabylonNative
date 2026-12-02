@@ -304,15 +304,19 @@ namespace Babylon
             auto& session{ *XRSession::Unwrap(jsSession.Value()) };
             session.m_xr = std::move(nativeXr);
 
-            // Report the requested features the backend supports. Feature point clouds, mesh detection and plane detection
-            // can be turned on during the session (trySetFeaturePointCloudEnabled, trySetMeshDetectorEnabled and
-            // updateWorldTrackingState), so they are listed whenever the backend supports them, even when not requested.
+            // Report the requested features the backend supports. Hit testing and anchors are served on every session
+            // (requestHitTestSource, createAnchor), and feature point clouds, mesh detection and plane detection can be
+            // turned on during the session (trySetFeaturePointCloudEnabled, trySetMeshDetectorEnabled and
+            // updateWorldTrackingState), so these are listed whenever the backend supports them, even when not requested:
+            // an application can start using them at any time. Image tracking is listed only when requested, since the
+            // images to track are given when the session is created.
             // Unsupported features, required or not, are left out rather than failing the request.
             const auto enabledFeatures{ ResolveXREnabledFeatures(
                 GetRequestedFeatures(info[1], "requiredFeatures"),
                 GetRequestedFeatures(info[1], "optionalFeatures"),
                 xr::System::GetSupportedFeatures(ToSessionType(info[0].As<Napi::String>().Utf8Value())),
-                { xr::FeatureDescriptor::FEATURE_POINTS, xr::FeatureDescriptor::MESH_DETECTION, xr::FeatureDescriptor::PLANE_DETECTION }) };
+                { xr::FeatureDescriptor::HIT_TEST, xr::FeatureDescriptor::ANCHORS, xr::FeatureDescriptor::FEATURE_POINTS,
+                    xr::FeatureDescriptor::MESH_DETECTION, xr::FeatureDescriptor::PLANE_DETECTION }) };
             session.m_enabledFeatures = Napi::Persistent(CreateFrozenStringArray(info.Env(), enabledFeatures));
 
             auto featureObject = info[1].As<Napi::Object>();

@@ -14,9 +14,9 @@ namespace Babylon
         //    backend supports it;
         //  - a requested feature the backend does not support, or a string that names no feature, is left out. This
         //    applies to required features too: unlike the spec, an unsupported required feature does not fail the request.
-        //  - features that Babylon Native lets an application turn on during the session (onDemandFeatures) are listed
-        //    whenever the backend supports them, requested or not. This is the one deliberate difference from the
-        //    browser rule for which features are enabled.
+        //  - features that Babylon Native lets an application start using during the session without a request
+        //    (onDemandFeatures) are listed whenever the backend supports them, requested or not. This is the one
+        //    deliberate difference from the browser rule for which features are enabled.
         // Platform neutral and free of JavaScript types so that it can be unit tested on every platform.
         inline std::vector<std::string> ResolveXREnabledFeatures(
             const std::vector<std::string>& requiredFeatures,
