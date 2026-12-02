@@ -311,14 +311,15 @@ namespace Babylon::Plugins
                 }
             }
 
-            const bool renderTarget = (usage & MTL::TextureUsageRenderTarget) != 0 ||
-                                      (unrestricted && info.Format != bgfx::TextureFormat::Unknown &&
-                                          (bgfx::getCaps()->formats[info.Format] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER) != 0);
+            // Metal can expand Unknown usage to include RenderTarget even for sampled-only formats.
+            const bool renderTarget = (unrestricted || (usage & MTL::TextureUsageRenderTarget) != 0) &&
+                                      info.Format != bgfx::TextureFormat::Unknown &&
+                                      (bgfx::getCaps()->formats[info.Format] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER) != 0;
             if (!sampled)
             {
                 if (!renderTarget)
                 {
-                    throw std::runtime_error{"Render-target-only external textures require MTL::TextureUsageRenderTarget"};
+                    throw std::runtime_error{"Render-target-only external textures require render-target usage and framebuffer format support"};
                 }
                 info.Flags |= BGFX_TEXTURE_RT_WRITE_ONLY;
             }
