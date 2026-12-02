@@ -2969,6 +2969,7 @@ void main() {
         if ((texture->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY) != 0)
         {
             m_boundTextures.erase(uniformInfo->Stage);
+            m_boundExternalTextureStages.reset(uniformInfo->Stage);
             throw std::runtime_error{"Cannot sample a render-target-only texture"};
         }
 
@@ -2981,6 +2982,7 @@ void main() {
         bound.PointSampleHeight = ComputePointSampleHeight(*texture, bound.Flags, bound.MaxLod);
         bound.ExternalBinding = texture->GetExternalBinding();
         m_boundTextures[uniformInfo->Stage] = bound;
+        m_boundExternalTextureStages.set(uniformInfo->Stage, bound.ExternalBinding != nullptr);
     }
 
     void NativeEngine::UnsetTexture(NativeDataStream::Reader& data)
@@ -2988,11 +2990,13 @@ void main() {
         const UniformInfo* uniformInfo = data.ReadPointer<UniformInfo>();
 
         m_boundTextures.erase(uniformInfo->Stage);
+        m_boundExternalTextureStages.reset(uniformInfo->Stage);
     }
 
     void NativeEngine::DiscardAllTextures(NativeDataStream::Reader&)
     {
         m_boundTextures.clear();
+        m_boundExternalTextureStages.reset();
     }
 
     float NativeEngine::BoundTexture::GetPointSampleHeight() const
@@ -3007,7 +3011,7 @@ void main() {
 
     void NativeEngine::ValidateBoundTextures() const
     {
-        if (m_currentProgram == nullptr)
+        if (m_boundExternalTextureStages.none() || m_currentProgram == nullptr)
         {
             return;
         }
@@ -3077,7 +3081,15 @@ void main() {
                                     : bound.Texture;
             const bool sameExternal = bound.ExternalBinding && bound.ExternalBinding == texture->GetExternalBinding();
             const bool sameHandle = bgfx::isValid(handle) && handle.idx == texture->Handle().idx;
-            it = sameExternal || sameHandle ? m_boundTextures.erase(it) : std::next(it);
+            if (sameExternal || sameHandle)
+            {
+                m_boundExternalTextureStages.reset(it->first);
+                it = m_boundTextures.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
         }
         m_deviceContext.RemoveTexture(texture->Handle());
         texture->Dispose();

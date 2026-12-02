@@ -26,6 +26,7 @@
 #include <gsl/gsl>
 
 #include <arcana/threading/cancellation.h>
+#include <bitset>
 #include <condition_variable>
 #include <map>
 #include <memory>
@@ -289,6 +290,7 @@ namespace Babylon
             float GetPointSampleHeight() const;
         };
         std::map<uint8_t, BoundTexture> m_boundTextures{};
+        std::bitset<UINT8_MAX + 1> m_boundExternalTextureStages{};
         void ValidateBoundTextures() const;
         void ApplyBoundTextures(bgfx::Encoder* encoder);
 
