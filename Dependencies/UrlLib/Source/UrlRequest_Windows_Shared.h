@@ -145,10 +145,14 @@ namespace UrlLib
                     {
                         AddResponseHeader(winrt::to_string(iter.Key()), winrt::to_string(iter.Value()));
                     }
-                    // process the content type response header
-                    if (const auto contentType = responseMessage.Content().Headers().ContentType())
+                    // WinRT keeps the content headers (Content-Type, Content-Length, Content-Encoding,
+                    // ...) in a collection of their own, apart from the other response headers.
+                    if (const auto content = responseMessage.Content())
                     {
-                        AddResponseHeader("content-type", winrt::to_string(contentType.ToString()));
+                        for (auto&& iter : content.Headers())
+                        {
+                            AddResponseHeader(winrt::to_string(iter.Key()), winrt::to_string(iter.Value()));
+                        }
                     }
 
                     if (!responseMessage.IsSuccessStatusCode())

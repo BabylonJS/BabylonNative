@@ -12,7 +12,6 @@ import { expect } from "chai";
 
 // What the platform HTTP stack lets UrlLib observe; see tests.xmlHttpRequest.wpt.ts.
 const exposesReasonPhrase = hostPlatform === "Unix" || hostPlatform === "Win32";
-const exposesContentLengthHeader = hostPlatform !== "Win32";
 
 async function rejection(promise: Promise<unknown>): Promise<any> {
     try {
@@ -40,9 +39,6 @@ describe("fetch (web-platform-tests)", function () {
     ];
     for (const [name, value, resource] of combinedHeaders) {
         it(`response.headers.get('${name}') expects ${value}`, async function () {
-            if (name === "content-length" && !exposesContentLengthHeader) {
-                this.skip();
-            }
             const response = await fetch(xhrResources + resource + ".asis");
             expect(response.headers.get(name)).to.equal(value);
         });

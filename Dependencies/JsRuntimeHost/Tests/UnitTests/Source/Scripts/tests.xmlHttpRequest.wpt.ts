@@ -23,9 +23,6 @@ import { expect } from "chai";
 const exposesReasonPhrase = hostPlatform === "Unix" || hostPlatform === "Win32";
 // The body of a response with an error status is not read by the Win32 and Android backends.
 const exposesErrorStatusBody = hostPlatform !== "Win32" && hostPlatform !== "Android";
-// WinRT keeps the entity headers (Content-Length, ...) apart from the response headers, and
-// UrlLib only copies Content-Type from them.
-const exposesContentLengthHeader = hostPlatform !== "Win32";
 
 // The gates above compare hostPlatform with the platform names of JsRuntimeHost's CMakeLists.txt, so
 // a host that does not report its platform would silently run the expectations of another one.
@@ -128,9 +125,6 @@ describe("XMLHttpRequest (web-platform-tests)", function () {
         // xhr/getallresponseheaders.htm
         for (const [name, value, resource] of combinedHeaders) {
             it(`returns "${name}: ${value}" for ${resource}.asis`, function () {
-                if (name === "content-length" && !exposesContentLengthHeader) {
-                    this.skip();
-                }
                 return async_test((t) => {
                     const client = new XMLHttpRequest();
                     client.onload = t.step_func_done(() => {
@@ -171,9 +165,6 @@ describe("XMLHttpRequest (web-platform-tests)", function () {
         // xhr/getresponseheader.any.js
         for (const [name, value, resource] of combinedHeaders) {
             it(`getResponseHeader('${name}') expects ${value}`, function () {
-                if (name === "content-length" && !exposesContentLengthHeader) {
-                    this.skip();
-                }
                 return async_test((t) => {
                     const client = new XMLHttpRequest();
                     client.onload = t.step_func_done(() => {
@@ -445,10 +436,8 @@ describe("XMLHttpRequest (web-platform-tests)", function () {
             return async_test((t) => {
                 const xhr = new XMLHttpRequest();
                 const recorded = prepare_xhr_for_event_order_test(xhr);
-                // Without the Content-Length header the length of the response is not known in advance.
-                const total = exposesContentLengthHeader ? "12,true" : "0,false";
                 xhr.addEventListener("loadend", t.step_func_done(() => {
-                    expect(recorded).to.deep.equal([1, "loadstart(0,0,false)", 2, 3, `progress(12,${total})`, 4, `load(12,${total})`, `loadend(12,${total})`]);
+                    expect(recorded).to.deep.equal([1, "loadstart(0,0,false)", 2, 3, "progress(12,12,true)", 4, "load(12,12,true)", "loadend(12,12,true)"]);
                 }));
                 xhr.open("GET", resources + "content.py?content=Test%20Message", true);
                 xhr.send();
