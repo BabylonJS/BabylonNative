@@ -345,7 +345,10 @@ namespace Babylon::Polyfills::Internal
             auto global = env.Global();
             if (global.Get("Response").IsUndefined() && global.Get("ReadableStream").IsFunction())
             {
-                const auto classes = Napi::Eval(env, ResponseSource, "jsruntimehost://response.js").As<Napi::Object>();
+                // The script evaluates to a factory taking the global object, since not every engine
+                // (Chakra) defines globalThis.
+                const auto factory = Napi::Eval(env, ResponseSource, "jsruntimehost://response.js").As<Napi::Function>();
+                const auto classes = factory.Call({global}).As<Napi::Object>();
                 if (global.Get("Headers").IsUndefined())
                 {
                     global.Set("Headers", classes.Get("Headers"));

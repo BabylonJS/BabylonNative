@@ -606,4 +606,4 @@
     });
 
     return { Headers: Headers, Response: Response };
-})(globalThis)
+})
