@@ -273,57 +273,38 @@ namespace Babylon
         Napi::Promise XRSession::CreateAsync(const Napi::CallbackInfo& info, std::shared_ptr<Plugins::NativeXr::Impl> nativeXr)
         {
             auto deferred{ Napi::Promise::Deferred::New(info.Env()) };
+            // Every failure before the session starts rejects the returned promise, as requestSession()
+            // does in a browser, including conversion errors that are not Napi::Error on every backend.
+            RejectOnException(deferred, [&]() {
+                auto imageTrackingRequests{CreateImageTrackingRequests(info[1])};
 
-            // Validation failures reject the returned promise, as requestSession() does in a browser.
-            std::vector<xr::System::Session::ImageTrackingRequest> imageTrackingRequests{};
-            try
-            {
-                auto featureObject = info[1].As<Napi::Object>();
-                if (featureObject.Has("trackedImages"))
+                auto jsSession{Napi::Persistent(info.Env().Global().Get(JS_CLASS_NAME).As<Napi::Function>().New({info[0]}))};
+                auto& session{*XRSession::Unwrap(jsSession.Value())};
+                session.m_xr = std::move(nativeXr);
+                session.m_imageTrackingRequests = std::move(imageTrackingRequests);
+
+                struct JavaScriptState final
                 {
-                    const auto napiTrackedImages{ featureObject.Get("trackedImages").As<Napi::Array>() };
-                    imageTrackingRequests.resize(napiTrackedImages.Length());
-
-                    // Create the tracked image buffer.
-                    for (uint32_t idx = 0; idx < napiTrackedImages.Length(); idx++)
-                    {
-                        const auto napiImageRequest{ napiTrackedImages.Get(idx).As<Napi::Object>() };
-                        imageTrackingRequests[idx] = CreateImageTrackingRequest(napiImageRequest);
-                    }
-                }
-            }
-            catch (const Napi::Error& error)
-            {
-                deferred.Reject(error.Value());
-                return deferred.Promise();
-            }
-
-            auto jsSession{ Napi::Persistent(info.Env().Global().Get(JS_CLASS_NAME).As<Napi::Function>().New({info[0]})) };
-            auto& session{ *XRSession::Unwrap(jsSession.Value()) };
-            session.m_xr = std::move(nativeXr);
-            session.m_imageTrackingRequests = std::move(imageTrackingRequests);
-
-            struct JavaScriptState final
-            {
-                Napi::Promise::Deferred Deferred;
-                Napi::ObjectReference Session;
-                Napi::Env Env;
-            };
-            auto jsState{std::make_unique<JavaScriptState>(JavaScriptState{deferred, std::move(jsSession), info.Env()})};
-            session.m_xr->BeginSessionAsync()
-                .then(arcana::inline_scheduler, arcana::cancellation::none(),
-                    [runtimeScheduler{session.m_runtimeScheduler}, jsState{std::move(jsState)}](arcana::expected<void, std::exception_ptr> result) mutable {
-                        runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [result{std::move(result)}](JavaScriptState& jsState) mutable {
-                            if (result.has_error())
-                            {
-                                jsState.Deferred.Reject(Napi::Error::New(jsState.Env, result.error()).Value());
-                            }
-                            else
-                            {
-                                jsState.Deferred.Resolve(jsState.Session.Value());
-                            }
+                    Napi::Promise::Deferred Deferred;
+                    Napi::ObjectReference Session;
+                    Napi::Env Env;
+                };
+                auto jsState{std::make_unique<JavaScriptState>(JavaScriptState{deferred, std::move(jsSession), info.Env()})};
+                session.m_xr->BeginSessionAsync()
+                    .then(arcana::inline_scheduler, arcana::cancellation::none(),
+                        [runtimeScheduler{session.m_runtimeScheduler}, jsState{std::move(jsState)}](arcana::expected<void, std::exception_ptr> result) mutable {
+                            runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [result{std::move(result)}](JavaScriptState& jsState) mutable {
+                                if (result.has_error())
+                                {
+                                    jsState.Deferred.Reject(Napi::Error::New(jsState.Env, result.error()).Value());
+                                }
+                                else
+                                {
+                                    jsState.Deferred.Resolve(jsState.Session.Value());
+                                }
+                            });
                         });
-                    });
+            });
             return deferred.Promise();
         }
 
