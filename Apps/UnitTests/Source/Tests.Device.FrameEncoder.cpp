@@ -5,15 +5,20 @@
 #include <Babylon/Graphics/DeviceContext.h>
 #include <Babylon/Graphics/FrameBuffer.h>
 #include <Babylon/Graphics/Texture.h>
+#include "DeviceImplTestAccess.h"
 #ifdef HAS_TEST_UTILS
 #include <Babylon/Plugins/TestUtils.h>
 #endif
 
 #include <chrono>
 #include <array>
+#include <atomic>
+#include <cstdlib>
 #include <future>
+#include <gsl/gsl>
 #include <memory>
 #include <optional>
+#include <thread>
 
 extern Babylon::Graphics::Configuration g_deviceConfig;
 
@@ -285,4 +290,66 @@ TEST(Device, FrameCompletionScopeProvidesEncoderOutsideFrame)
     EXPECT_NE(encoderFuture.get(), nullptr)
         << "holding a FrameCompletionScope must guarantee a usable encoder; this is what lets the "
            "NativeXr framebuffer-creation clear run safely off-frame";
+}
+
+TEST(Device, QueuedFrameScopeCompletesBeforeFrameClosure)
+{
+    std::promise<void> finished;
+    auto finishedFuture = finished.get_future();
+    auto watchdog = std::async(std::launch::async, [&] {
+        if (finishedFuture.wait_for(std::chrono::seconds{30}) != std::future_status::ready)
+        {
+            ADD_FAILURE() << "Queued frame-scope test exceeded its deadline";
+            std::quick_exit(EXIT_FAILURE);
+        }
+    });
+    auto stopWatchdog = gsl::finally([&] { finished.set_value(); });
+
+    Babylon::Graphics::DeviceImpl device{g_deviceConfig};
+    Babylon::Graphics::DeviceContext context{device};
+    device.StartRenderingCurrentFrame();
+    device.FinishRenderingCurrentFrame();
+
+    constexpr size_t iterations = 100;
+    size_t missedFrames{};
+    for (size_t iteration = 0; iteration < iterations; ++iteration)
+    {
+        std::promise<void> attempting;
+        auto attemptingFuture = attempting.get_future();
+        std::promise<void> released;
+        auto releasedFuture = released.get_future();
+        std::atomic<bool> admitted{};
+        bool hasEncoder{};
+        std::thread requester{[&] {
+            attempting.set_value();
+            {
+                auto scope = context.AcquireFrameCompletionScope();
+                hasEncoder = context.GetActiveEncoder() != nullptr;
+                admitted = true;
+            }
+            released.set_value();
+        }};
+
+        attemptingFuture.wait();
+        // Give the helper time to block at the closed gate without controlling production scheduling.
+        // This is a probabilistic regression test, not a private-hook admission barrier.
+        EXPECT_EQ(releasedFuture.wait_for(std::chrono::milliseconds{2}), std::future_status::timeout);
+        device.StartRenderingCurrentFrame();
+        device.FinishRenderingCurrentFrame();
+        const bool admittedInFrame = admitted.load();
+        missedFrames += !admittedInFrame;
+        if (!admittedInFrame)
+        {
+            // Recover on the old predicate so all iterations run and the blocked helper can be joined.
+            device.StartRenderingCurrentFrame();
+            releasedFuture.wait();
+            device.FinishRenderingCurrentFrame();
+        }
+        requester.join();
+        EXPECT_TRUE(hasEncoder) << "iteration " << iteration;
+    }
+
+    RecordProperty("iterations", iterations);
+    RecordProperty("missedFrames", missedFrames);
+    EXPECT_EQ(missedFrames, 0u) << missedFrames << "/" << iterations << " requesters missed their frame";
 }

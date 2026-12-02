@@ -406,9 +406,16 @@ namespace Babylon::Polyfills::Internal
             case ReadMode::Text:
             {
                 // Pass raw bytes to Napi::String::New, which constructs a
-                // JS string from UTF-8 input. Replaces the JS polyfill's
-                // chunked String.fromCharCode fallback.
-                resultValue = Napi::String::New(env, reinterpret_cast<const char*>(data), size);
+                // JS string from UTF-8 input. Like the WHATWG decode that
+                // readAsText uses, drop a leading UTF-8 byte order mark.
+                const char* text = reinterpret_cast<const char*>(data);
+                size_t textSize = size;
+                if (textSize >= 3 && std::memcmp(text, "\xEF\xBB\xBF", 3) == 0)
+                {
+                    text += 3;
+                    textSize -= 3;
+                }
+                resultValue = Napi::String::New(env, text, textSize);
                 break;
             }
             case ReadMode::DataUrl:

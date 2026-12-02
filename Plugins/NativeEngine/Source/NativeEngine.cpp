@@ -239,6 +239,39 @@ namespace Babylon
             }
         }
 
+        gsl::span<const uint8_t> GetArrayBufferViewData(const Napi::Value& value, const char* methodName)
+        {
+            if (value.IsTypedArray())
+            {
+                const auto view{value.As<Napi::TypedArray>()};
+                return {static_cast<const uint8_t*>(view.ArrayBuffer().Data()) + view.ByteOffset(), view.ByteLength()};
+            }
+
+            if (value.IsDataView())
+            {
+                // Chakra's napi_get_dataview_info rejects DataViews constructed in JavaScript. Reading the
+                // standard properties works across all supported engines.
+                const auto view{value.As<Napi::Object>()};
+                const auto bufferValue{view.Get("buffer")};
+                if (!bufferValue.IsArrayBuffer())
+                {
+                    throw Napi::TypeError::New(value.Env(), std::string{methodName} + " received a DataView without an ArrayBuffer");
+                }
+
+                const auto buffer{bufferValue.As<Napi::ArrayBuffer>()};
+                const auto byteOffset{static_cast<size_t>(view.Get("byteOffset").As<Napi::Number>().Int64Value())};
+                const auto byteLength{static_cast<size_t>(view.Get("byteLength").As<Napi::Number>().Int64Value())};
+                if (byteOffset > buffer.ByteLength() || byteLength > buffer.ByteLength() - byteOffset)
+                {
+                    throw Napi::RangeError::New(value.Env(), std::string{methodName} + " received a DataView outside its ArrayBuffer");
+                }
+
+                return {static_cast<const uint8_t*>(buffer.Data()) + byteOffset, byteLength};
+            }
+
+            throw Napi::TypeError::New(value.Env(), std::string{methodName} + " data must be null, undefined, a TypedArray, or a DataView");
+        }
+
         // WebGL ignores trailing upload bytes and accepts RGB sources for formats stored as RGBA.
         // Widen tightly packed RGB data with an opaque alpha when necessary.
         gsl::span<const uint8_t> ResolveRawUpload(gsl::span<const uint8_t> data, uint64_t requiredSize, uint64_t texelCount,
@@ -282,6 +315,79 @@ namespace Babylon
                 std::memcpy(destination + rgbBytes, &alpha, componentBytes);
             }
             return storage;
+        }
+
+        // Builds the mip levels after firstLevel from a full level like gl.generateMipmap, which box-filters
+        // linear values (bimg's mip generator applies a gamma curve). Calls uploadLevel(level, width, height, bytes, size).
+        template<typename UploadLevelT>
+        void GenerateBoxFilteredMips(Napi::Env env, bimg::TextureFormat::Enum format, uint32_t width, uint32_t height, const uint8_t* data,
+            uint8_t firstLevel, uint8_t numMips, UploadLevelT&& uploadLevel)
+        {
+            auto& allocator{Graphics::DeviceContext::GetDefaultAllocator()};
+            using ImagePtr = std::unique_ptr<bimg::ImageContainer, decltype(&bimg::imageFree)>;
+            ImagePtr source{bimg::imageAlloc(&allocator, format, static_cast<uint16_t>(width), static_cast<uint16_t>(height), 0, 1, false, false, data), bimg::imageFree};
+            ImagePtr converted{source ? bimg::imageConvert(&allocator, bimg::TextureFormat::RGBA32F, *source, false) : nullptr, bimg::imageFree};
+            if (!converted)
+            {
+                throw Napi::Error::New(env, std::string{"Cannot generate mips for format "} + bimg::getName(format));
+            }
+
+            const float* levelSource{static_cast<const float*>(converted->m_data)};
+            std::vector<float> levelTexels;
+            uint32_t levelWidth{width};
+            uint32_t levelHeight{height};
+            for (uint8_t level = static_cast<uint8_t>(firstLevel + 1); level < numMips; ++level)
+            {
+                const uint32_t nextWidth{std::max(1u, levelWidth >> 1)};
+                const uint32_t nextHeight{std::max(1u, levelHeight >> 1)};
+                std::vector<float> next(static_cast<size_t>(nextWidth) * nextHeight * RGBA_COMPONENT_COUNT);
+                for (uint32_t row = 0; row < nextHeight; ++row)
+                {
+                    for (uint32_t column = 0; column < nextWidth; ++column)
+                    {
+                        const double sourceX0{static_cast<double>(column) * levelWidth / nextWidth};
+                        const double sourceX1{static_cast<double>(column + 1) * levelWidth / nextWidth};
+                        const double sourceY0{static_cast<double>(row) * levelHeight / nextHeight};
+                        const double sourceY1{static_cast<double>(row + 1) * levelHeight / nextHeight};
+                        const uint32_t firstX{static_cast<uint32_t>(std::floor(sourceX0))};
+                        const uint32_t endX{std::min(levelWidth, static_cast<uint32_t>(std::ceil(sourceX1)))};
+                        const uint32_t firstY{static_cast<uint32_t>(std::floor(sourceY0))};
+                        const uint32_t endY{std::min(levelHeight, static_cast<uint32_t>(std::ceil(sourceY1)))};
+                        for (uint32_t channel = 0; channel < RGBA_COMPONENT_COUNT; ++channel)
+                        {
+                            const auto at = [&](uint32_t sx, uint32_t sy) { return levelSource[(static_cast<size_t>(sy) * levelWidth + sx) * RGBA_COMPONENT_COUNT + channel]; };
+                            float weightedValue{0.0f};
+                            float totalWeight{0.0f};
+                            for (uint32_t sourceY = firstY; sourceY < endY; ++sourceY)
+                            {
+                                const float yWeight{static_cast<float>(
+                                    std::min(sourceY1, static_cast<double>(sourceY + 1)) - std::max(sourceY0, static_cast<double>(sourceY)))};
+                                for (uint32_t sourceX = firstX; sourceX < endX; ++sourceX)
+                                {
+                                    const float xWeight{static_cast<float>(
+                                        std::min(sourceX1, static_cast<double>(sourceX + 1)) - std::max(sourceX0, static_cast<double>(sourceX)))};
+                                    const float weight{xWeight * yWeight};
+                                    weightedValue += at(sourceX, sourceY) * weight;
+                                    totalWeight += weight;
+                                }
+                            }
+                            next[(static_cast<size_t>(row) * nextWidth + column) * RGBA_COMPONENT_COUNT + channel] = weightedValue / totalWeight;
+                        }
+                    }
+                }
+                levelTexels = std::move(next);
+                levelSource = levelTexels.data();
+                levelWidth = nextWidth;
+                levelHeight = nextHeight;
+
+                const auto levelSize{static_cast<uint32_t>(bimg::imageGetSize(nullptr, static_cast<uint16_t>(levelWidth), static_cast<uint16_t>(levelHeight), 1, false, false, 1, format))};
+                std::vector<uint8_t> levelBytes(levelSize);
+                if (!bimg::imageConvert(&allocator, levelBytes.data(), format, levelSource, bimg::TextureFormat::RGBA32F, levelWidth, levelHeight, 1))
+                {
+                    throw Napi::Error::New(env, std::string{"Cannot convert generated mips to format "} + bimg::getName(format));
+                }
+                uploadLevel(level, static_cast<uint16_t>(levelWidth), static_cast<uint16_t>(levelHeight), levelBytes.data(), levelSize);
+            }
         }
 
 #ifdef BABYLON_NATIVE_PLUGIN_NATIVEENGINE_LOAD_IMAGES
@@ -1716,8 +1822,8 @@ void main() {
 
         arcana::make_task(arcana::threadpool_scheduler, *m_cancellationSource,
             [this, vertexSource = std::move(vertexSource), fragmentSource = std::move(fragmentSource), varyings = std::move(varyings), program, cancellationSource{m_cancellationSource}, asyncTaskScope{TrackAsyncTask()}]() {
-                // Skip touching graphics resources if teardown has already begun.
-                if (cancellationSource->cancelled())
+                // DeleteProgram can win while this worker is queued; avoid compiling an unusable program.
+                if (cancellationSource->cancelled() || program->IsDisposed())
                 {
                     return;
                 }
@@ -1730,7 +1836,18 @@ void main() {
                     program->Initialize(m_shaderProvider.Get(vertexSource, fragmentSource));
                 }
             })
-            .then(m_runtimeScheduler, *m_cancellationSource, [jsProgramRef{Napi::Persistent(jsProgram)}, onSuccessRef{Napi::Persistent(onSuccess)}, onErrorRef{Napi::Persistent(onError)}, cancellationSource{m_cancellationSource}](const arcana::expected<void, std::exception_ptr>& result) {
+            .then(m_runtimeScheduler, *m_cancellationSource, [program, jsProgramRef{Napi::Persistent(jsProgram)}, onSuccessRef{Napi::Persistent(onSuccess)}, onErrorRef{Napi::Persistent(onError)}, cancellationSource{m_cancellationSource}](const arcana::expected<void, std::exception_ptr>& result) {
+                // Covers deletions that have already been submitted: Babylon.js sends COMMAND_DELETEPROGRAM
+                // through the command buffer, so a deletion still pending submission is not visible here and
+                // onSuccess fires as before (harmless, the effect is disposed). Once deletion is visible, the
+                // callbacks are intentionally never called, so nothing waiting on the pipeline (onCompiled,
+                // whenCompiledAsync) resolves. This matches WebGL, where _isRenderingStateCompiled
+                // (thinEngine.functions.ts) returns early on _isDisposed. Reporting an error instead would make
+                // Babylon.js treat disposal as a compile failure, logging and recompiling fallbacks.
+                if (program->IsDisposed())
+                {
+                    return;
+                }
                 if (result.has_error())
                 {
                     onErrorRef.Call({Napi::Error::New(onErrorRef.Env(), result.error()).Value()});
@@ -2452,54 +2569,10 @@ void main() {
         {
             throw Napi::Error::New(info.Env(), "updateTextureData can only generate mips from a full mip level");
         }
-        auto& allocator{Graphics::DeviceContext::GetDefaultAllocator()};
-        using ImagePtr = std::unique_ptr<bimg::ImageContainer, decltype(&bimg::imageFree)>;
-        const auto format{static_cast<bimg::TextureFormat::Enum>(texture->Format())};
-        // gl.generateMipmap box-filters linear values; bimg's mip generator applies a gamma curve, so filter here.
-        ImagePtr source{bimg::imageAlloc(&allocator, format, width, height, 0, 1, false, false, upload.data()), bimg::imageFree};
-        ImagePtr converted{source ? bimg::imageConvert(&allocator, bimg::TextureFormat::RGBA32F, *source, false) : nullptr, bimg::imageFree};
-        if (!converted)
-        {
-            throw Napi::Error::New(info.Env(), std::string{"updateTextureData cannot generate mips for format "} + bimg::getName(format));
-        }
-
-        const float* levelSource{static_cast<const float*>(converted->m_data)};
-        std::vector<float> levelTexels;
-        uint32_t levelWidth{width};
-        uint32_t levelHeight{height};
-        for (uint8_t level = static_cast<uint8_t>(mip + 1); level < mipChainInfo.numMips; ++level)
-        {
-            const uint32_t nextWidth{std::max(1u, levelWidth >> 1)};
-            const uint32_t nextHeight{std::max(1u, levelHeight >> 1)};
-            std::vector<float> next(static_cast<size_t>(nextWidth) * nextHeight * RGBA_COMPONENT_COUNT);
-            for (uint32_t row = 0; row < nextHeight; ++row)
-            {
-                for (uint32_t column = 0; column < nextWidth; ++column)
-                {
-                    const uint32_t x0{std::min(column * 2, levelWidth - 1)};
-                    const uint32_t x1{std::min(column * 2 + 1, levelWidth - 1)};
-                    const uint32_t y0{std::min(row * 2, levelHeight - 1)};
-                    const uint32_t y1{std::min(row * 2 + 1, levelHeight - 1)};
-                    for (uint32_t channel = 0; channel < RGBA_COMPONENT_COUNT; ++channel)
-                    {
-                        const auto at = [&](uint32_t sx, uint32_t sy) { return levelSource[(static_cast<size_t>(sy) * levelWidth + sx) * RGBA_COMPONENT_COUNT + channel]; };
-                        next[(static_cast<size_t>(row) * nextWidth + column) * RGBA_COMPONENT_COUNT + channel] = (at(x0, y0) + at(x1, y0) + at(x0, y1) + at(x1, y1)) * 0.25f;
-                    }
-                }
-            }
-            levelTexels = std::move(next);
-            levelSource = levelTexels.data();
-            levelWidth = nextWidth;
-            levelHeight = nextHeight;
-
-            const auto levelSize{static_cast<uint32_t>(bimg::imageGetSize(nullptr, static_cast<uint16_t>(levelWidth), static_cast<uint16_t>(levelHeight), 1, false, false, 1, format))};
-            std::vector<uint8_t> levelBytes(levelSize);
-            if (!bimg::imageConvert(&allocator, levelBytes.data(), format, levelSource, bimg::TextureFormat::RGBA32F, levelWidth, levelHeight, 1))
-            {
-                throw Napi::Error::New(info.Env(), std::string{"updateTextureData cannot convert generated mips to format "} + bimg::getName(format));
-            }
-            uploadLevel(level, 0, 0, static_cast<uint16_t>(levelWidth), static_cast<uint16_t>(levelHeight), levelBytes.data(), levelSize);
-        }
+        GenerateBoxFilteredMips(info.Env(), static_cast<bimg::TextureFormat::Enum>(texture->Format()), width, height, upload.data(), mip, mipChainInfo.numMips,
+            [&uploadLevel](uint8_t level, uint16_t levelWidth, uint16_t levelHeight, const uint8_t* bytes, uint32_t size) {
+                uploadLevel(level, 0, 0, levelWidth, levelHeight, bytes, size);
+            });
     }
 
     void NativeEngine::LoadRawTexture2DArray(const Napi::CallbackInfo& info)
@@ -2508,18 +2581,14 @@ void main() {
         throw Napi::Error::New(info.Env(), "Image loading is disabled in this build (BABYLON_NATIVE_PLUGIN_NATIVEENGINE_LOAD_IMAGES=OFF).");
 #else
         const auto texture{info[0].As<Napi::Pointer<Graphics::Texture>>().Get()};
-        const auto data = info[1].As<Napi::TypedArray>();
+        const bool hasData{!info[1].IsNull() && !info[1].IsUndefined()};
+        const gsl::span<const uint8_t> data{hasData ? GetArrayBufferViewData(info[1], "loadRawTexture2DArray") : gsl::span<const uint8_t>{}};
         const auto rawWidth{info[2].As<Napi::Number>().Uint32Value()};
         const auto rawHeight{info[3].As<Napi::Number>().Uint32Value()};
         const auto rawDepth{info[4].As<Napi::Number>().Uint32Value()};
         const auto format{static_cast<bimg::TextureFormat::Enum>(info[5].As<Napi::Number>().Uint32Value())};
         const auto generateMips = info[6].As<Napi::Boolean>().Value();
         const auto invertY = info[7].As<Napi::Boolean>().Value();
-
-        if (generateMips)
-        {
-            throw Napi::Error::New(Env(), "Texture 2D array currently do not support mipmaps.");
-        }
 
         if (invertY)
         {
@@ -2553,12 +2622,15 @@ void main() {
         uint64_t flags{BGFX_TEXTURE_NONE | BGFX_SAMPLER_NONE};
         texture->Create2D(width, height, generateMips, allocLayers, Cast(uploadFormat), flags);
 
-        if (!data.IsNull())
+        bgfx::TextureInfo mipChainInfo;
+        bgfx::calcTextureSize(mipChainInfo, width, height, 1, false, generateMips, 1, Cast(uploadFormat));
+
+        if (hasData)
         {
             // Keep size validation in 64-bit before bgfx narrows individual uploads.
             const uint64_t expectedSize{bimg::imageGetSize(nullptr, width, height, 1, false, false, depth, format)};
             std::vector<uint8_t> widened;
-            const auto resolved{ResolveRawUpload({static_cast<const uint8_t*>(data.ArrayBuffer().Data()) + data.ByteOffset(), data.ByteLength()},
+            const auto resolved{ResolveRawUpload(data,
                 expectedSize, static_cast<uint64_t>(width) * height * depth, Cast(format), widened)};
             if (expectedSize == 0 || resolved.empty())
             {
@@ -2607,7 +2679,38 @@ void main() {
                     // Match rendered array layers without modifying the caller's data.
                     FlipImage({dataCopy->data, upload.size()}, height);
                 }
+                if (generateMips)
+                {
+                    // bgfx can only generate mips for render targets; build each layer's chain on the CPU.
+                    // Filter the unflipped data and flip each level afterwards, like updateTextureData, so
+                    // odd-height levels pair the same rows on every backend.
+                    GenerateBoxFilteredMips(Env(), uploadFormat, width, height, upload.data(), 0, mipChainInfo.numMips,
+                        [texture, i, flipRows](uint8_t level, uint16_t levelWidth, uint16_t levelHeight, const uint8_t* bytes, uint32_t size) {
+                            const bgfx::Memory* levelCopy{bgfx::copy(bytes, size)};
+                            if (flipRows)
+                            {
+                                FlipImage({levelCopy->data, size}, levelHeight);
+                            }
+                            texture->Update2D(i, level, 0, 0, levelWidth, levelHeight, levelCopy);
+                        });
+                }
                 texture->Update2D(i, 0, 0, 0, width, height, dataCopy);
+            }
+        }
+        else
+        {
+            for (uint8_t mip = 0; mip < mipChainInfo.numMips; ++mip)
+            {
+                const uint16_t mipWidth{static_cast<uint16_t>(std::max(1u, static_cast<uint32_t>(width) >> mip))};
+                const uint16_t mipHeight{static_cast<uint16_t>(std::max(1u, static_cast<uint32_t>(height) >> mip))};
+                bgfx::TextureInfo mipInfo;
+                bgfx::calcTextureSize(mipInfo, mipWidth, mipHeight, 1, false, false, 1, Cast(uploadFormat));
+                for (uint16_t layer = 0; layer < allocLayers; ++layer)
+                {
+                    const bgfx::Memory* zeroes{bgfx::alloc(mipInfo.storageSize)};
+                    std::memset(zeroes->data, 0, zeroes->size);
+                    texture->Update2D(layer, mip, 0, 0, mipWidth, mipHeight, zeroes);
+                }
             }
         }
 #endif
@@ -2619,7 +2722,8 @@ void main() {
         throw Napi::Error::New(info.Env(), "Image loading is disabled in this build (BABYLON_NATIVE_PLUGIN_NATIVEENGINE_LOAD_IMAGES=OFF).");
 #else
         const auto texture{info[0].As<Napi::Pointer<Graphics::Texture>>().Get()};
-        const auto data = info[1].As<Napi::TypedArray>();
+        const bool hasData{!info[1].IsNull() && !info[1].IsUndefined()};
+        const gsl::span<const uint8_t> data{hasData ? GetArrayBufferViewData(info[1], "loadRawTexture3D") : gsl::span<const uint8_t>{}};
         const auto rawWidth{info[2].As<Napi::Number>().Uint32Value()};
         const auto rawHeight{info[3].As<Napi::Number>().Uint32Value()};
         const auto rawDepth{info[4].As<Napi::Number>().Uint32Value()};
@@ -2654,12 +2758,12 @@ void main() {
         uint64_t flags{BGFX_TEXTURE_NONE | BGFX_SAMPLER_NONE};
         texture->Create3D(width, height, depth, false, Cast(format), flags);
 
-        if (!data.IsNull())
+        if (hasData)
         {
             // A 3D texture is one volume; keep size validation in 64-bit.
             const uint64_t expectedSize{bimg::imageGetSize(nullptr, width, height, depth, false, false, 1, format)};
             std::vector<uint8_t> widened;
-            const auto resolved{ResolveRawUpload({static_cast<const uint8_t*>(data.ArrayBuffer().Data()) + data.ByteOffset(), data.ByteLength()},
+            const auto resolved{ResolveRawUpload(data,
                 expectedSize, static_cast<uint64_t>(width) * height * depth, Cast(format), widened)};
             if (expectedSize == 0 || resolved.empty())
             {
@@ -2687,6 +2791,14 @@ void main() {
                 }
             }
             texture->Update3D(0, 0, 0, 0, width, height, depth, dataCopy);
+        }
+        else
+        {
+            bgfx::TextureInfo volumeInfo;
+            bgfx::calcTextureSize(volumeInfo, width, height, depth, false, false, 1, Cast(format));
+            const bgfx::Memory* zeroes{bgfx::alloc(volumeInfo.storageSize)};
+            std::memset(zeroes->data, 0, zeroes->size);
+            texture->Update3D(0, 0, 0, 0, width, height, depth, zeroes);
         }
 #endif
     }
@@ -3087,23 +3199,26 @@ void main() {
 
         const auto sourceTextureFormat{texture->Format()};
         const auto sourceBlitFormat{texture->BlitFormat()};
-        // The face/layer index is JS-controlled and is forwarded to encoder->blit as srcZ, so validate it
+        // The face/layer/slice index is JS-controlled and is forwarded to encoder->blit as srcZ, so validate it
         // before it can drive an out-of-bounds read inside bgfx. Babylon.js passes this argument for both
         // cube maps (face 0-5, six consecutive faces per array layer) and 2D arrays (slice index, which can
         // legitimately exceed 5), and -1 for a plain 2D read -- so the bound is the texture's srcZ extent,
         // not a flat 0-5.
         const uint16_t numLayers{texture->NumLayers() > 0 ? texture->NumLayers() : static_cast<uint16_t>(1)};
-        const uint32_t maxSrcZ{texture->IsCube() ? static_cast<uint32_t>(CUBE_FACE_COUNT) * numLayers : numLayers};
         // The mip level is JS-controlled and is both used as a shift distance below and forwarded to
         // encoder->blit. Reject it before either happens: a mip >= 32 would make the shifts undefined
         // behaviour, and any mip past the end of the chain would trip a bgfx assert. A texture created
         // without mips has numMips == 1, so this also rejects mipLevel > 0 for that case.
         bgfx::TextureInfo mipChainInfo;
-        bgfx::calcTextureSize(mipChainInfo, texture->Width(), texture->Height(), 1, texture->IsCube(), texture->HasMips(), 1, sourceTextureFormat);
+        bgfx::calcTextureSize(mipChainInfo, texture->Width(), texture->Height(), texture->Is3D() ? texture->Depth() : 1, texture->IsCube(), texture->HasMips(), 1, sourceTextureFormat);
         // Guard the shift independently of the mip-chain check so malformed JS input cannot
         // trigger undefined behavior while computing the extents used by validation.
         const uint32_t mipWidth{mipLevel < std::numeric_limits<uint32_t>::digits ? std::max(1u, static_cast<uint32_t>(texture->Width()) >> mipLevel) : 0};
         const uint32_t mipHeight{mipLevel < std::numeric_limits<uint32_t>::digits ? std::max(1u, static_cast<uint32_t>(texture->Height()) >> mipLevel) : 0};
+        const uint32_t mipDepth{mipLevel < std::numeric_limits<uint32_t>::digits ? std::max(1u, static_cast<uint32_t>(texture->Depth()) >> mipLevel) : 0};
+        const uint32_t maxSrcZ{texture->IsCube()
+                                   ? static_cast<uint32_t>(CUBE_FACE_COUNT) * numLayers
+                                   : (texture->Is3D() ? mipDepth : numLayers)};
         if (mipLevel >= mipChainInfo.numMips)
         {
             deferred.Reject(Napi::Error::New(env, "readTexture mip level is out of range for this texture.").Value());
@@ -3932,6 +4047,17 @@ void main() {
         imageBitmap.Set("depth", Napi::Value::From(env, bimg::imageGetNumSlices(*image)));
         imageBitmap.Set("numLayers", Napi::Value::From(env, image->m_numLayers));
         imageBitmap.Set("format", Napi::Value::From(env, static_cast<uint32_t>(image->m_format)));
+        // Match ImageBitmap.close(): release the pixel data and report a zero size.
+        imageBitmap.Set("close", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
+            if (!info.This().IsObject())
+            {
+                throw Napi::TypeError::New(info.Env(), "ImageBitmap.close: illegal invocation");
+            }
+            auto self{info.This().As<Napi::Object>()};
+            self.Set("data", info.Env().Undefined());
+            self.Set("width", Napi::Value::From(info.Env(), 0));
+            self.Set("height", Napi::Value::From(info.Env(), 0));
+        }, "close"));
 
         if (allocatedImage)
         {
