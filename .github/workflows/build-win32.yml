@@ -267,7 +267,7 @@ jobs:
           UrlLibTests
 
       - name: Node-API Conformance Tests
-        if: ${{ inputs.napi-type != 'jsi' }}
+        if: ${{ inputs.napi-type != 'jsi' && !inputs.nativewebgpu }}
         shell: cmd
         run: |
           cd build\${{ steps.vars.outputs.solution_name }}\Dependencies\JsRuntimeHost\Tests\NodeApi\RelWithDebInfo

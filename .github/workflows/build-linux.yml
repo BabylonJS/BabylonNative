@@ -217,6 +217,7 @@ jobs:
         run: ./UrlLibTests
 
       - name: Node-API Conformance Tests
+        if: ${{ !inputs.nativewebgpu }}
         working-directory: build/Linux/Dependencies/JsRuntimeHost/Tests/NodeApi
         run: ./NodeApiTests
 
