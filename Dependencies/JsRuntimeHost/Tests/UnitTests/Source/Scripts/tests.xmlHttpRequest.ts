@@ -202,4 +202,27 @@ describe("XMLHTTPRequest", function () {
         expect(xhr.responseText.length).to.equal(16);
         expect(xhr.response).to.equal(xhr.responseText);
     });
+
+    it("should drop a leading UTF-8 byte order mark from responseText and response", async function () {
+        const xhr = await createRequest("GET", "app:///Assets/utf8_bom.txt");
+        expect(xhr.status).to.equal(200);
+        expect(xhr.responseText).to.equal("bom text");
+        expect(xhr.response).to.equal(xhr.responseText);
+    });
+
+    it("should preserve U+FEFF after a leading UTF-8 byte order mark", async function () {
+        const xhr = await createRequest("GET", "app:///Assets/utf8_bom_u_feff.txt");
+        expect(xhr.status).to.equal(200);
+        expect(xhr.responseText).to.equal("\uFEFFbom text");
+        expect(xhr.response).to.equal(xhr.responseText);
+    });
+
+    if (hostPlatform === "Win32") {
+        it("should preserve U+FEFF after an HTTP response BOM", async function () {
+            const xhr = await createRequest("GET", utf8BomHttpUrl);
+            expect(xhr.status).to.equal(200);
+            expect(xhr.responseText).to.equal("\uFEFFbom text");
+            expect(xhr.response).to.equal(xhr.responseText);
+        });
+    }
 });

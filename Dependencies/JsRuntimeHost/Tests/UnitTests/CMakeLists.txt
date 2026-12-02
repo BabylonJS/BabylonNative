@@ -116,6 +116,9 @@ target_link_libraries(${_jsruntimehost_unit_tests_target}
     PRIVATE TextDecoder
     PRIVATE TextEncoder
     ${ADDITIONAL_LIBRARIES})
+if(WIN32)
+    target_link_libraries(${_jsruntimehost_unit_tests_target} PRIVATE ws2_32)
+endif()
 
 # See https://gitlab.kitware.com/cmake/cmake/-/issues/23543
 # If we can set minimum required to 3.26+, then we can use the `copy -t` syntax instead.
