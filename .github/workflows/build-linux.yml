@@ -116,7 +116,7 @@ jobs:
             -D OpenGL_GL_PREFERENCE=GLVND \
             -D BABYLON_DEBUG_TRACE=ON \
             -D BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU=ON .
-          ninja -C build/Linux NativeWebGPU JsRuntimeHostUnitTests UrlLibTests
+          ninja -C build/Linux NativeWebGPU JsRuntimeHostUnitTests UrlLibTests NodeApiTests
 
       - name: Enable Core Dump
         if: ${{ !inputs.nativewebgpu }}

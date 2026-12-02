@@ -71,7 +71,7 @@ jobs:
           # its standalone tools and unit tests.
           if [ "${{ inputs.nativewebgpu }}" = "true" ]; then
             echo "dawn_flag=-D BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU=ON" >> "$GITHUB_OUTPUT"
-            echo "build_target=--target Playground UnitTests JsRuntimeHostUnitTests UrlLibTests" >> "$GITHUB_OUTPUT"
+            echo "build_target=--target Playground UnitTests JsRuntimeHostUnitTests UrlLibTests NodeApiTests" >> "$GITHUB_OUTPUT"
           else
             echo "dawn_flag=" >> "$GITHUB_OUTPUT"
             echo "build_target=" >> "$GITHUB_OUTPUT"
