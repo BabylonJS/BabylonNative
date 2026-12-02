@@ -80,6 +80,7 @@ namespace Babylon::Graphics
 
         uintptr_t GetId() const;
         bgfx::FrameBufferHandle GetBackBufferHandle() const;
+        bool IsBackBufferMultisampled() const;
 
         /* ********** END DEVICE CONTRACT ********** */
 
@@ -221,6 +222,7 @@ namespace Babylon::Graphics
             bgfx::FrameBufferHandle FrameBuffer{bgfx::kInvalidHandle};
             bgfx::TextureHandle ColorHandle{bgfx::kInvalidHandle};
             bgfx::TextureHandle DepthHandle{bgfx::kInvalidHandle};
+            uint32_t SampleCount{1};
         } m_externalBackBuffer;
 #endif
 
@@ -289,13 +291,19 @@ namespace Babylon::Graphics
         //   - Incremented by IncrementPendingFrameScopes (called by FrameCompletionScope constructor)
         //   - Decremented by DecrementPendingFrameScopes (called by FrameCompletionScope destructor)
         //
+        // m_waitingFrameScopes (int):
+        //   - Requests registered before waiting for the gate to open
+        //   - FinishRenderingCurrentFrame waits until queued requesters are admitted,
+        //     so a woken requester cannot be overtaken by frame closure
+        //
         // m_frameSyncMutex + m_frameSyncCV:
-        //   - Protects m_frameBlocked and m_pendingFrameScopes
+        //   - Protects m_frameBlocked and the waiting/active scope counters
         //   - CV is waited on by: main thread (for scopes==0) and JS thread (for !blocked)
         //   - CV is notified by: JS thread (scope released) and main thread (unblocked)
         std::mutex m_frameSyncMutex{};
         std::condition_variable m_frameSyncCV{};
         int m_pendingFrameScopes{0};
+        int m_waitingFrameScopes{0};
         bool m_frameBlocked{true};
 
         // Mid-frame flush handshake (guarded by m_frameSyncMutex):

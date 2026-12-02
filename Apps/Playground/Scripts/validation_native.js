@@ -25,6 +25,13 @@
     define(Array.prototype, "flatMap", function (cb, thisArg) {
         return Array.prototype.map.call(this, cb, thisArg).flat();
     });
+    define(Object, "fromEntries", function (entries) {
+        const obj = {};
+        for (const entry of entries) {
+            obj[entry[0]] = entry[1];
+        }
+        return obj;
+    });
 })();
 
 (function () {
@@ -36,7 +43,9 @@
     const testWidth = 600;
     const testHeight = 400;
     // Browser visualization tests create their engine with antialias=false.
-    TestUtils.setMSAASamples(0);
+    if (TestUtils.getGraphicsApiName() !== "WebGPU") {
+        TestUtils.setMSAASamples(0);
+    }
     const generateReferences = !!opts.generateReferences;
     const breakOnFail = !!opts.breakOnFail;
     const stopOnFirstFailure = !!opts.stopOnFirstFailure;
@@ -76,6 +85,8 @@
         // Example reaches code that uses the browser/worker global `self` (e.g. GUI InputText
         // focus registers clipboard listeners on self); the native host does not define it.
         "global-self": "define the global self as window while the test runs",
+        // Example builds HTML controls next to the canvas; the native host has no DOM.
+        "dom-controls": "give the example inert HTML elements and a canvas parent element while the test runs",
         // Example loads Basis textures; the Basis transcoder runs in a Web Worker created from a
         // Blob URL, and the native host has no Worker.
         "basis-worker": "run Blob URL worker scripts (the Basis transcoder) in-process while the test runs",
@@ -299,6 +310,59 @@
             }
             delete globalThis.self;
             restoreGlobalSelf = null;
+        };
+    }
+
+    // dom-controls: examples that build HTML control panels need document.getElementById,
+    // elements from document.createElement, and canvas.parentElement to attach them to. Give
+    // them inert elements; nothing is displayed and their controls keep their default values.
+    let restoreDomControls = null;
+    function createInertElement(tagName) {
+        return {
+            tagName: String(tagName).toUpperCase(),
+            style: {},
+            children: [],
+            parentElement: null,
+            appendChild: function (child) {
+                this.children.push(child);
+                child.parentElement = this;
+                return child;
+            },
+            remove: function () {
+                if (this.parentElement) {
+                    const siblings = this.parentElement.children;
+                    siblings.splice(siblings.indexOf(this), 1);
+                    this.parentElement = null;
+                }
+            },
+            addEventListener: function () { },
+            removeEventListener: function () { },
+            setAttribute: function () { },
+        };
+    }
+    function installDomControls(test) {
+        if (restoreDomControls) {
+            return;
+        }
+        const createElement = document.createElement;
+        const getElementById = document.getElementById;
+        document.createElement = function (type) {
+            return type === "canvas" ? createElement.call(this, type) : createInertElement(type);
+        };
+        document.getElementById = function () {
+            return null;
+        };
+        canvas.parentElement = createInertElement("div");
+        noteWorkaround(test, "dom-controls");
+        restoreDomControls = function () {
+            document.createElement = createElement;
+            if (getElementById === undefined) {
+                delete document.getElementById;
+            } else {
+                document.getElementById = getElementById;
+            }
+            delete canvas.parentElement;
+            restoreDomControls = null;
         };
     }
 
@@ -793,6 +857,9 @@
         if (restoreGlobalSelf) {
             restoreGlobalSelf();
         }
+        if (restoreDomControls) {
+            restoreDomControls();
+        }
         if (restoreBasisWorker) {
             restoreBasisWorker();
         }
@@ -840,6 +907,11 @@
         BABYLON.SceneLoader.OnPluginActivatedObservable.clear();
     }
 
+    let uncapturedErrorsAtTestStart = 0;
+    function getUncapturedErrorCount() {
+        return TestUtils.getUncapturedErrorCount ? TestUtils.getUncapturedErrorCount() : 0;
+    }
+
     // Every completion path must stop rendering and clean up exactly once.
     function makeTestDone(outerDone, test) {
         let finished = false;
@@ -856,6 +928,10 @@
                 console.error(e);
             }
             cleanupAfterTest(test);
+            if (getUncapturedErrorCount() > uncapturedErrorsAtTestStart) {
+                console.error("Test '" + test.title + "' failed (uncaptured GPU errors)");
+                status = false;
+            }
             outerDone(status);
         };
     }
@@ -884,6 +960,9 @@
     // cannot render or validate, and some wait forever, so the run stops instead.
     let readbackCanceled = false;
 
+    // BABYLON classes exposing a static ForceGLSL, discovered lazily once.
+    let forceGlslOwners;
+
     function getExclusionReason(t) {
         if (t.onlyVisual) {
             return "onlyVisual";
@@ -891,11 +970,29 @@
         if (t.excludeFromAutomaticTesting) {
             return "excludeFromAutomaticTesting" + (t.reason ? ": " + t.reason : "");
         }
-        if (t.excludedGraphicsApis && t.excludedGraphicsApis.includes(TestUtils.getGraphicsApiName())) {
-            return "excludedGraphicsApis: " + TestUtils.getGraphicsApiName();
+        const graphicsApi = TestUtils.getGraphicsApiName();
+        if (t.excludedGraphicsApis && t.excludedGraphicsApis.includes(graphicsApi)) {
+            return "excludedGraphicsApis: " + graphicsApi;
         }
-        if (t.excludedJavaScriptEngines && t.excludedJavaScriptEngines.includes(TestUtils.getJavaScriptEngineName())) {
-            return "excludedJavaScriptEngines: " + TestUtils.getJavaScriptEngineName();
+        const javaScriptEngine = TestUtils.getJavaScriptEngineName();
+        if (t.excludedJavaScriptEngines && t.excludedJavaScriptEngines.includes(javaScriptEngine)) {
+            return "excludedJavaScriptEngines: " + javaScriptEngine;
+        }
+        // Entries are a platform ("Unix") or a platform/engine pair ("Android/JavaScriptCore").
+        const platform = TestUtils.getPlatformName();
+        const platformEngine = platform + "/" + javaScriptEngine;
+        if (t.excludedPlatforms && t.excludedPlatforms.includes(platform)) {
+            return "excludedPlatforms: " + platform;
+        }
+        if (t.excludedPlatforms && t.excludedPlatforms.includes(platformEngine)) {
+            return "excludedPlatforms: " + platformEngine;
+        }
+        // requiredNativeCaps are NativeEngine (bgfx) caps; NativeWebGPU has no _native.Engine.
+        if (t.requiredNativeCaps && !isDawn) {
+            const missingCaps = t.requiredNativeCaps.filter((cap) => !_native.Engine[cap]);
+            if (missingCaps.length > 0) {
+                return "requiredNativeCaps: " + missingCaps.join(", ") + " not supported";
+            }
         }
         return null;
     }
@@ -921,14 +1018,21 @@
         }
     }
 
+    const isDawn = TestUtils.getGraphicsApiName() === "WebGPU";
     let engine;
     let useHighPrecisionMatrices = false;
 
     function createEngine(useLargeWorldRendering) {
-        const nativeEngine = new BABYLON.NativeEngine({
+        const nativeEngine = isDawn ? globalThis._playgroundWebGPUEngine : new BABYLON.NativeEngine({
             useLargeWorldRendering,
             useHighPrecisionMatrix: useHighPrecisionMatrices
         });
+        if (!nativeEngine) {
+            throw new Error("Playground WebGPU bootstrap did not create an engine");
+        }
+        if (isDawn && !!nativeEngine.getCreationOptions().useLargeWorldRendering !== useLargeWorldRendering) {
+            throw new Error("The Playground WebGPU bootstrap does not support changing large-world rendering between tests");
+        }
         const caps = nativeEngine.getCaps();
         caps.parallelShaderCompile = undefined;
         // Reference images come from browsers reporting 16384. GPUParticleSystem draws
@@ -936,8 +1040,15 @@
         // (Vulkan reports up to 32768) changes both the GPU noise and the seeded random stream.
         const referenceMaxTextureSize = 16384;
         caps.maxTextureSize = Math.min(caps.maxTextureSize, referenceMaxTextureSize);
-        nativeEngine.getRenderingCanvas = function () { return window; };
-        nativeEngine.getInputElement = function () { return 0; };
+        if (!isDawn) {
+            nativeEngine.getRenderingCanvas = function () { return window; };
+            nativeEngine.getInputElement = function () { return 0; };
+        }
+        if (BABYLON.SceneLoader) {
+            BABYLON.SceneLoader.ShowLoadingScreen = false;
+        }
+        nativeEngine.displayLoadingUI = function () { };
+        nativeEngine.hideLoadingUI = function () { };
         if (!window.screen) {
             window.screen = {
                 width: nativeEngine.getRenderWidth(),
@@ -1049,7 +1160,14 @@
     const canvas = window;
     globalThis.canvas = canvas;
 
-    // Random replacement
+    // Random replacement. Deterministic so reference images are reproducible.
+    // Reinstalled per-test (see runTest) because some playgrounds overwrite
+    // Math.random with their own closure -- e.g. "Selection outline layer with
+    // instances" (#UR9706#0) does `window.Math.random = ... window.seed ...`,
+    // leaving a global RNG that the harness's `seed = 1` reset can no longer
+    // touch. Left in place, every later test (notably GPU particle systems,
+    // whose random textures are filled from Math.random) gets shifted random
+    // values and drifts across the pixel-diff threshold.
     let seed = 1;
     function seededRandom() {
         const x = Math.sin(seed++) * 10000;
@@ -1075,7 +1193,7 @@
 
             if (differencesCount === 0) {
                 const pixel = index / 4;
-                const width = Math.round(testWidth / engine.getHardwareScalingLevel());
+                const width = Math.round(getScreenshotSize().width);
                 console.log(`First pixel off at ${index} (pixel ${pixel} @ x=${pixel % width}, y=${Math.floor(pixel / width)}): Value: (${renderData[index]}, ${renderData[index + 1]}, ${renderData[index + 2]}) - Expected: (${referenceData[index]}, ${referenceData[index + 1]}, ${referenceData[index + 2]}) `);
             }
 
@@ -1095,8 +1213,7 @@
 
         const error = (differencesCount * 100) / (size / 4) > errorRatio;
 
-        const width = testWidth / engine.getHardwareScalingLevel();
-        const height = testHeight / engine.getHardwareScalingLevel();
+        const { width, height } = getScreenshotSize();
 
         if (error) {
             TestUtils.writePNG(referenceData, width, height, TestUtils.getOutputDirectory() + "/Errors/" + test.referenceImage);
@@ -1108,8 +1225,7 @@
     }
 
     function saveRenderedResult(test, renderData) {
-        const width = testWidth / engine.getHardwareScalingLevel();
-        const height = testHeight / engine.getHardwareScalingLevel();
+        const { width, height } = getScreenshotSize();
         TestUtils.writePNG(renderData, width, height, TestUtils.getOutputDirectory() + "/Results/" + test.referenceImage);
         return false; // no error
     }
@@ -1130,11 +1246,12 @@
             if (alpha === 255) {
                 continue;
             }
-            const src = alpha / 255;
-            const dst = 1 - src;
-            data[index] = Math.round(data[index] * src + background[0] * dst);
-            data[index + 1] = Math.round(data[index + 1] * src + background[1] * dst);
-            data[index + 2] = Math.round(data[index + 2] * src + background[2] * dst);
+            // WebGL canvases default to premultipliedAlpha, so the browser composites
+            // the raw color over the background as premultiplied (source-over).
+            const dst = 1 - alpha / 255;
+            data[index] = Math.min(255, Math.round(data[index] + background[0] * dst));
+            data[index + 1] = Math.min(255, Math.round(data[index + 1] + background[1] * dst));
+            data[index + 2] = Math.min(255, Math.round(data[index + 2] + background[2] * dst));
             data[index + 3] = 255;
         }
         return data;
@@ -1149,8 +1266,65 @@
         return false;
     }
 
+    // Browser screenshots capture the canvas at its CSS size. For 2x supersampling, its downscale
+    // matches a 2x2 box filter; higher factors use different sampling and must keep the old path.
+    function getSupersampleFactor() {
+        const level = engine.getHardwareScalingLevel();
+        return level === 0.5 ? 2 : 1;
+    }
+
+    function getScreenshotSize() {
+        if (getSupersampleFactor() > 1) {
+            return { width: testWidth, height: testHeight };
+        }
+        return {
+            width: testWidth / engine.getHardwareScalingLevel(),
+            height: testHeight / engine.getHardwareScalingLevel(),
+        };
+    }
+
+    function downsampleSupersampled(data) {
+        const factor = getSupersampleFactor();
+        if (factor === 1) {
+            return data;
+        }
+        const srcWidth = testWidth * factor;
+        const expectedLength = srcWidth * testHeight * factor * 4;
+        if (data.length !== expectedLength) {
+            // getScreenshotSize() already reports the downsampled size, so a mismatch can't be compared or saved.
+            throw new Error(`Supersampled readback has ${data.length} bytes, expected ${expectedLength} (${srcWidth}x${testHeight * factor} RGBA)`);
+        }
+        const result = new Uint8Array(testWidth * testHeight * 4);
+        const samples = factor * factor;
+        for (let y = 0; y < testHeight; ++y) {
+            for (let x = 0; x < testWidth; ++x) {
+                const dst = (y * testWidth + x) * 4;
+                for (let c = 0; c < 4; ++c) {
+                    let sum = 0;
+                    for (let sy = 0; sy < factor; ++sy) {
+                        let src = ((y * factor + sy) * srcWidth + x * factor) * 4 + c;
+                        for (let sx = 0; sx < factor; ++sx, src += 4) {
+                            sum += data[src];
+                        }
+                    }
+                    result[dst + c] = Math.round(sum / samples);
+                }
+            }
+        }
+        return result;
+    }
+
     function evaluateScreenshot(test, screenshot, referenceImage, done, compareFunction) {
         let testRes = true;
+
+        // Readback is premultiplied, so averaging before compositing matches the browser.
+        try {
+            screenshot = downsampleSupersampled(screenshot);
+        } catch (e) {
+            console.error("Test '" + (test.title || "(unnamed)") + "': " + e.message);
+            failTest(done);
+            return;
+        }
 
         // opaque-clear-alpha: the browser always composites; skip it when the scene clears opaque
         // (FrameGraph may copy transparent attachments regardless of scene.clearColor).
@@ -1173,6 +1347,8 @@
                 testRes = false;
                 console.log("Test '" + (test.title || "(unnamed)") + "' failed (pixel comparison)");
                 logFailureDiagnostics(test);
+            } else if (getUncapturedErrorCount() > uncapturedErrorsAtTestStart) {
+                testRes = false;
             } else {
                 testRes = true;
                 console.log("Test '" + (test.title || "(unnamed)") + "' validated");
@@ -1408,7 +1584,7 @@
                             evaluated = true;
                             stopped = true;
                             pendingScreenshot = null;
-                            if (/cancel/i.test(String(error && error.message))) {
+                            if (/cancel|lost/i.test(String(error && error.message))) {
                                 readbackCanceled = true;
                             }
                             console.error(error);
@@ -1467,6 +1643,16 @@
 
                 for (let i = 0; i < newScenes.length; i++) {
                     const scene = newScenes[i];
+                    if (engine.isWebGPU && BABYLON.DynamicTexture) {
+                        for (let j = 0; j < scene.textures.length; j++) {
+                            const texture = scene.textures[j];
+                            // WebGPU canvas textures need an actual initial upload before
+                            // material readiness can succeed and start GUI rendering.
+                            if (texture instanceof BABYLON.DynamicTexture && !texture.isReady()) {
+                                texture.update();
+                            }
+                        }
+                    }
                     // Scene.executeWhenReady drops its callbacks on timeout or disposal.
                     // Keep a runner-owned deadline and reconcile virtual-scene membership
                     // independently so removed scenes cannot strand this wait.
@@ -1667,6 +1853,9 @@
                                     if (hasWorkaround(test, "global-self")) {
                                         installGlobalSelf(test);
                                     }
+                                    if (hasWorkaround(test, "dom-controls")) {
+                                        installDomControls(test);
+                                    }
                                     if (hasWorkaround(test, "basis-worker")) {
                                         installBasisWorker(test);
                                     }
@@ -1746,13 +1935,28 @@
             const request = new XMLHttpRequest();
             request.open('GET', config.root + test.scriptToRun, true);
 
-            request.onreadystatechange = function () {
+            // Babylon Native's XMLHttpRequest polyfill only dispatches to
+            // addEventListener; assigning the DOM on<event> properties silently
+            // does nothing and the load hangs forever.
+            let handled = false;
+            request.addEventListener('readystatechange', function () {
                 if (request.readyState === 4) {
                     if (finished) {
                         return;
                     }
                     try {
-                        request.onreadystatechange = null;
+                        if (handled) {
+                            return;
+                        }
+                        handled = true;
+
+                        // The polyfill sets readyState=4 before raising 'error',
+                        // so a failed fetch reaches here first.
+                        if (request.status < 200 || request.status >= 300) {
+                            console.error("Failed to load " + test.scriptToRun + ": status " + request.status);
+                            failTest(done);
+                            return;
+                        }
 
                         let scriptToRun = request.responseText.replace(/..\/..\/assets\//g, config.root + "/Assets/");
                         scriptToRun = scriptToRun.replace(/..\/..\/Assets\//g, config.root + "/Assets/");
@@ -1797,17 +2001,22 @@
                         failTest(done);
                     }
                 }
-            };
-            request.onerror = function () {
+            });
+            request.addEventListener('error', function () {
+                if (handled) {
+                    return;
+                }
+                handled = true;
                 console.error("Network error during test load.");
                 failTest(done);
-            }
+            });
 
             request.send(null);
         }
     }
     function runTest(index, outerDone) {
         const test = config.tests[index];
+        uncapturedErrorsAtTestStart = getUncapturedErrorCount();
         const done = makeTestDone(outerDone, test);
         appliedWorkarounds = [];
         if (index >= config.tests.length) {
@@ -1822,7 +2031,7 @@
         try {
             const useLargeWorldRendering = !!test.useLargeWorldRendering;
             if (!engine || !!engine.getCreationOptions().useLargeWorldRendering !== useLargeWorldRendering) {
-                if (engine) {
+                if (engine && !isDawn) {
                     engine.dispose();
                     engine = undefined;
                     globalThis.engine = undefined;
@@ -1838,6 +2047,71 @@
 
         seed = 1;
         Math.random = seededRandom;
+
+        // Restore per-test isolation for global Babylon loader state. Some
+        // playgrounds add a BABYLON.SceneLoader.OnPluginActivatedObservable
+        // observer and never remove it -- e.g. "Yeti" (#QATUCH#32) forces the
+        // glTF loader's animationStartMode to ALL. Left in place, every later
+        // glTF scene auto-plays EVERY animation group instead of just the first,
+        // blending all animations and rendering the wrong animated pose (this is
+        // why "GLTF Serializer Skinning and Animation" failed only when a prior
+        // test leaked such an observer). Clearing here drops leaked observers; a
+        // test's own observer is (re)added later in its own createScene.
+        if (BABYLON.SceneLoader && BABYLON.SceneLoader.OnPluginActivatedObservable) {
+            BABYLON.SceneLoader.OnPluginActivatedObservable.clear();
+        }
+
+        // Reset global engine flags that some playgrounds set and never restore.
+        // e.g. "Reverse depth buffer and shadows" (#WL4Q8J#20) and the CSM variant
+        // set engine.useReverseDepthBuffer = true; left on, every later test renders
+        // with a reversed depth test and depth-sensitive tests fail (e.g. "Sample
+        // depth texture" rendered black). A test that needs it re-enables it in its
+        // own createScene.
+        if (typeof engine.useReverseDepthBuffer !== "undefined") {
+            engine.useReverseDepthBuffer = false;
+        }
+
+        // Reset snapshot rendering. "FAST snapshot CPU particles" (#AW6Q7E#0)
+        // uses BABYLON.SnapshotRenderingHelper.enableSnapshotRendering(), which
+        // sets engine.snapshotRendering = true. Snapshot mode caches the render
+        // command buffer, so every later test replays the snapshot's draws
+        // instead of its own -- GPU particle systems in particular then render
+        // stale/shifted output and drift across the pixel-diff threshold. A test
+        // that needs snapshot mode re-enables it in its own createScene.
+        if (typeof engine.snapshotRendering !== "undefined") {
+            engine.snapshotRendering = false;
+        }
+
+        // Reset the per-class ForceGLSL statics. "Test code inlining" (#YG3BBF#51)
+        // sets BABYLON.PBRBaseMaterial.ForceGLSL = true and never restores it. On
+        // bgfx that is a no-op (GLSL is the only path), but on WebGPU it pushes
+        // every later PBR material onto the GLSL transpiler, which then rejects
+        // shader includes that rely on the WGSL path -- the Atmosphere scenes fail
+        // to compile ("unexpected SAMPLER2D") and never become ready. Collect the
+        // classes once, then restore the default before each test; a test that
+        // wants GLSL sets it again in its own createScene.
+        if (forceGlslOwners === undefined) {
+            forceGlslOwners = [];
+            for (const key of Object.keys(BABYLON)) {
+                let value;
+                try {
+                    value = BABYLON[key];
+                } catch (e) {
+                    continue;
+                }
+                if ((typeof value === "function" || (value && typeof value === "object")) &&
+                    Object.getOwnPropertyDescriptor(value, "ForceGLSL")) {
+                    forceGlslOwners.push(value);
+                }
+            }
+        }
+        for (const owner of forceGlslOwners) {
+            try {
+                owner.ForceGLSL = false;
+            } catch (e) {
+                // Read-only on some classes; nothing to restore in that case.
+            }
+        }
 
         if (generateReferences) {
             loadPlayground(test, done, undefined, saveRenderedResult);
@@ -1876,18 +2150,24 @@
         }
     }
 
-    OffscreenCanvas = function (width, height) {
-        return {
-            width: width
-            , height: height
-            , getContext: function (type) {
-                return {
-                    fillRect: function (x, y, w, h) { }
-                    , measureText: function (text) { return 8; }
-                    , fillText: function (text, x, y) { }
-                };
-            }
-        };
+    // Only define no-op DOM stubs if the host hasn't already provided functional
+    // ones. The NativeWebGPU (WebGPU) backend installs a real 2D canvas + document
+    // (needed for WebGPU texture upload); the bgfx backend provides neither, so
+    // these fallbacks apply there.
+    if (typeof OffscreenCanvas === "undefined") {
+        OffscreenCanvas = function (width, height) {
+            return {
+                width: width
+                , height: height
+                , getContext: function (type) {
+                    return {
+                        fillRect: function (x, y, w, h) { }
+                        , measureText: function (text) { return 8; }
+                        , fillText: function (text, x, y) { }
+                    };
+                }
+            };
+        }
     }
 
     // Expose the native Canvas Image under its DOM name.
@@ -1940,15 +2220,16 @@
         };
     }
 
-    document = {
-        createElement: function (type) {
-            if (type === "canvas") {
-                // Image-processing snippets need a real 2D drawing/readback context.
-                return engine.createCanvas(64, 64);
-            }
-            return {};
-        },
-        removeEventListener: function () { }
+    if (typeof document === "undefined") {
+        document = {
+            createElement: function (type) {
+                if (type === "canvas") {
+                    return engine.createCanvas(64, 64);
+                }
+                return {};
+            },
+            removeEventListener: function () { }
+        };
     }
 
     const xhr = new XMLHttpRequest();
@@ -2055,6 +2336,31 @@
     }, false);
 
 
+    function startValidation() {
+        console.log("Starting");
+        TestUtils.setTitle("Starting Native Validation Tests");
+        TestUtils.updateSize(testWidth, testHeight);
+        xhr.send();
+    }
+
+    // The WebGPU engine loads its GLSL -> SPIR-V -> WGSL transpilers (the glslang
+    // and twgsl WASM modules) lazily, on the first effect that is authored in
+    // GLSL: _preparePipelineContextAsync awaits prepareGlslangAndTintAsync()
+    // whenever shaderLanguage is GLSL and _glslangAndTintAreFullyLoaded is false.
+    // That await makes the *first* GLSL effect compile asynchronously no matter
+    // what, even with disableParallelShaderCompilation, so a scene that probes
+    // effect.isReady() right after createEffect sees false and takes its "not
+    // ready" branch. Whether it sees true then depends purely on whether some
+    // earlier test already warmed the modules, which makes results depend on test
+    // ordering (a test can pass in a full run and fail in isolation). Warm the
+    // transpilers once up front so every test starts from the same state.
+    const warmShaderTranspilersAsync = function (engine) {
+        if (typeof engine.prepareGlslangAndTintAsync !== "function") {
+            return Promise.resolve();
+        }
+        return engine.prepareGlslangAndTintAsync();
+    };
+
     function loadFontAssetAsync(url) {
         return BABYLON.Tools.LoadFileAsync(url, true).then(function (data) {
             if (!(data instanceof ArrayBuffer) || data.byteLength === 0) {
@@ -2064,23 +2370,25 @@
         });
     }
 
-    Promise.all([
-        loadFontAssetAsync("app:///Scripts/DroidSans.ttf"),
-        loadFontAssetAsync("app:///Scripts/Arimo-Regular.ttf"),
-        loadFontAssetAsync("app:///Scripts/Tinos-Regular.ttf")
-    ]).then(function (fonts) {
+    const initializeEngine = isDawn ? globalThis._playgroundWebGPUReady.then(function (engine) {
+        return warmShaderTranspilersAsync(engine);
+    }) : Promise.resolve();
+    initializeEngine.then(function () {
+        return Promise.all([
+            loadFontAssetAsync("app:///Scripts/DroidSans.ttf"),
+            loadFontAssetAsync("app:///Scripts/Arimo-Regular.ttf"),
+            loadFontAssetAsync("app:///Scripts/Tinos-Regular.ttf")
+        ]);
+    }).then(function (fonts) {
         _native.Canvas.loadTTF("droidsans", fonts[0]);
         _native.Canvas.loadTTF("monospace", fonts[0]);
         _native.Canvas.loadTTF("Times New Roman", fonts[2]);
         return _native.Canvas.loadTTFAsync("Arial", fonts[1]);
     }).then(function () {
         _native.RootUrl = "https://playground.babylonjs.com";
-        console.log("Starting");
-        TestUtils.setTitle("Starting Native Validation Tests");
-        TestUtils.updateSize(testWidth, testHeight);
-        xhr.send();
+        startValidation();
     }).catch(function (error) {
-        console.error("Failed to initialize validation fonts: " + error);
+        console.error("Failed to initialize validation resources: " + (error.stack || error));
         TestUtils.exit(1);
     });
 })();
