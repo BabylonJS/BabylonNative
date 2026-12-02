@@ -122,10 +122,12 @@ if(CMAKE_HOST_APPLE
    AND NOT CMAKE_TOOLCHAIN_FILE
    AND NOT IOS
    AND NOT VISIONOS
-   AND NOT CMAKE_OSX_SYSROOT)
+   AND NOT CMAKE_OSX_SYSROOT
+   AND "$ENV{SDKROOT}" STREQUAL "")
     # Use one coherent Xcode SDK for headers and frameworks. Leaving this empty
     # can mix Command Line Tools headers with frameworks from the selected
     # Xcode, which turns SDK-only diagnostics into warnings-as-errors.
+    # An SDKROOT from the environment is left for CMake to select as usual.
     set(CMAKE_OSX_SYSROOT macosx CACHE STRING "macOS SDK" FORCE)
 endif()
 
