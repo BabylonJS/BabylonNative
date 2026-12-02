@@ -7,7 +7,9 @@
 #include <chrono>
 #include <future>
 #include <iostream>
+#include <string>
 #include <thread>
+#include <utility>
 
 extern Babylon::Graphics::Configuration g_deviceConfig;
 
@@ -82,3 +84,92 @@ TEST(NativeEngineTeardown, DisposeDrainsInFlightAsyncTask)
 
     device.FinishRenderingCurrentFrame();
 }
+
+#ifdef HAS_SHADER_COMPILER
+// A program deleted (and submitted) in the same JS turn as createProgramAsync must not be compiled
+// or reported: Babylon.js has disposed the effect, so onSuccess would initialize a deleted program
+// and onError would be logged as a compile failure. A second, undeleted program compiles the same
+// sources after it; once it settles, extra frames give the deleted program's continuation time to run.
+TEST(NativeEngineTeardown, DeletedAsyncProgramDoesNotSettle)
+{
+    Babylon::Graphics::Device device{g_deviceConfig};
+    device.StartRenderingCurrentFrame();
+
+    Babylon::AppRuntime::Options options{};
+    options.UnhandledExceptionHandler = [](const Napi::Error& error) {
+        std::cerr << "[Uncaught Error] " << Napi::GetErrorString(error) << std::endl;
+        std::quick_exit(1);
+    };
+
+    {
+        Babylon::AppRuntime runtime{options};
+        runtime.Dispatch([&device](Napi::Env env) {
+            device.AddToJavaScript(env);
+            Babylon::Plugins::NativeEngine::Initialize(env);
+
+            auto engine = env.Global().Get("_native").As<Napi::Object>().Get("Engine").As<Napi::Function>().New({});
+            auto state = Napi::Eval(env, R"(
+                (function(engine) {
+                    const vertexSource = "#version 300 es\nprecision highp float;\nin vec3 position;\n" +
+                        "void main() { gl_Position = vec4(position, 1.0); }\n";
+                    const fragmentSource = "#version 300 es\nprecision highp float;\nout vec4 color;\n" +
+                        "void main() { color = vec4(1.0); }\n";
+                    const state = { deleted: "", control: "" };
+                    const stream = new _native.NativeDataStream(function() {});
+                    engine.setCommandDataStream({_nativeDataStream: stream});
+
+                    const deleted = engine.createProgramAsync(vertexSource, fragmentSource,
+                        () => { state.deleted = "onSuccess"; },
+                        (error) => { state.deleted = "onError: " + error; });
+                    const words = new Uint32Array([..._native.Engine.COMMAND_DELETEPROGRAM, ...deleted]);
+                    stream.writeBuffer(words.buffer, words.length);
+                    engine.submitCommands();
+
+                    engine.createProgramAsync(vertexSource, fragmentSource,
+                        () => { state.control = "onSuccess"; },
+                        (error) => { state.control = "onError: " + error; });
+                    return state;
+                })
+            )", "deleted-async-program.js").As<Napi::Function>().Call({engine});
+            env.Global().Set("_testEngine", engine);
+            env.Global().Set("_testState", state);
+        });
+
+        const auto readState = [&runtime, &device]() {
+            std::promise<std::pair<std::string, std::string>> promise;
+            runtime.Dispatch([&promise](Napi::Env env) {
+                auto state = env.Global().Get("_testState").As<Napi::Object>();
+                promise.set_value({state.Get("deleted").As<Napi::String>().Utf8Value(), state.Get("control").As<Napi::String>().Utf8Value()});
+            });
+            auto future = promise.get_future();
+            while (future.wait_for(std::chrono::milliseconds{1}) != std::future_status::ready)
+            {
+                device.FinishRenderingCurrentFrame();
+                device.StartRenderingCurrentFrame();
+            }
+            return future.get();
+        };
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
+        auto state = readState();
+        while (state.second.empty() && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+            state = readState();
+        }
+        EXPECT_EQ(state.second, "onSuccess") << "the undeleted program did not compile";
+        if (state.second == "onSuccess")
+        {
+            const auto settleDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{500};
+            while (std::chrono::steady_clock::now() < settleDeadline)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds{5});
+                state = readState();
+            }
+            EXPECT_EQ(state.first, "") << "a program deleted before its async compilation completed was reported";
+        }
+    }
+
+    device.FinishRenderingCurrentFrame();
+}
+#endif
