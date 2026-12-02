@@ -151,6 +151,10 @@ export function registerCanvasImageTests(
                 const pixel = (x: number, y: number) => Array.from(pixels.subarray((y * 10 + x) * 4, (y * 10 + x + 1) * 4));
                 expect(pixel(4, 3), "inside copied ImageBitmap").to.deep.equal([255, 128, 0, 255]);
                 expect(pixel(2, 3), "left of copied ImageBitmap").to.deep.equal([0, 0, 0, 0]);
+
+                bitmap.close();
+                expect(bitmap.width, "width after close()").to.equal(0);
+                expect(bitmap.height, "height after close()").to.equal(0);
             } finally {
                 scene.dispose();
                 engine.dispose();

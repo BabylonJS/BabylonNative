@@ -4,6 +4,7 @@ declare const hostEngine: string;
 declare const loopbackHttpOrigin: string;
 // The same shape, for a port that refuses connections.
 declare const loopbackClosedPortOrigin: string;
+declare const utf8BomHttpUrl: string;
 declare const throwPendingAfterCallback: (callback: () => void) => void;
 declare const napiGetPropertyNames: (object: any) => string[];
 declare const napiGetPropertyNamesRaw: (object: any) => string[];

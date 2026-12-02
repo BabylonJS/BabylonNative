@@ -27,6 +27,70 @@ namespace Babylon::ShaderCompilerTraversers
     /// and Metal.
     namespace
     {
+        // glslang exposes getters but no setters for a loop's test/terminal or a switch's
+        // condition. A pointer to a protected member formed through a derived class may be
+        // applied to any base-class object, so these accessors never instantiate the derived types.
+        struct LoopChildAccess final : TIntermLoop
+        {
+            using Member = TIntermTyped* TIntermLoop::*;
+            static Member Test() { return &LoopChildAccess::test; }
+            static Member Terminal() { return &LoopChildAccess::terminal; }
+        };
+
+        struct SwitchChildAccess final : TIntermSwitch
+        {
+            using Member = TIntermTyped* TIntermSwitch::*;
+            static Member Condition() { return &SwitchChildAccess::condition; }
+        };
+
+        /// Replaces node with replacement when node is the test or terminal expression of a loop
+        /// parent, or the condition of a switch parent.
+        /// @returns True if a replacement was made, false otherwise.
+        bool ReplaceLoopOrSwitchChild(TIntermNode* parent, TIntermTyped* node, TIntermTyped* replacement)
+        {
+            if (auto* loop = parent->getAsLoopNode())
+            {
+                if (loop->getTest() == node)
+                {
+                    loop->*LoopChildAccess::Test() = replacement;
+                    return true;
+                }
+                if (loop->getTerminal() == node)
+                {
+                    loop->*LoopChildAccess::Terminal() = replacement;
+                    return true;
+                }
+            }
+            else if (auto* switchNode = parent->getAsSwitchNode())
+            {
+                if (switchNode->getCondition() == node)
+                {
+                    switchNode->*SwitchChildAccess::Condition() = replacement;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// Builds the error thrown when a symbol's parent node has no replacement handler.
+        std::runtime_error UnsupportedParentError(const TIntermSymbol& symbol, TIntermNode* parent)
+        {
+            const char* use = "under an unhandled node type";
+            if (parent->getAsLoopNode())
+            {
+                use = "as a loop body";
+            }
+            else if (parent->getAsSwitchNode())
+            {
+                use = "as a switch body";
+            }
+            else if (parent->getAsMethodNode())
+            {
+                use = "in a method call";
+            }
+            return std::runtime_error{std::string{"Cannot replace symbol '"} + symbol.getName().c_str() + "': unsupported use " + use};
+        }
+
         /// Helper method to replace symbols in a glslang AST. This operation is done
         /// by several of the traversers in this file.
         /// @param nameToReplacement Map from symbol names to the node which should replace that symbol.
@@ -96,9 +160,13 @@ namespace Babylon::ShaderCompilerTraversers
                     RemoveAllTreeNodes(flow->getExpression());
                     flow->setExpression(replacement);
                 }
+                else if (ReplaceLoopOrSwitchChild(parent, symbol, replacement))
+                {
+                    RemoveAllTreeNodes(symbol);
+                }
                 else
                 {
-                    throw std::runtime_error{"Cannot replace symbol: node type handler unimplemented"};
+                    throw UnsupportedParentError(*symbol, parent);
                 }
             }
         }
@@ -371,7 +439,7 @@ namespace Babylon::ShaderCompilerTraversers
 
                     // Helper function to correctly insert the shape conversion into the AST.
                     // More about shape conversion below.
-                    constexpr auto injectShapeConversion = [](TIntermTyped* node, TIntermNode* parent, TIntermTyped* shapeConversion) {
+                    const auto injectShapeConversion = [symbol](TIntermTyped* node, TIntermNode* parent, TIntermTyped* shapeConversion) {
                         if (auto* aggregate = parent->getAsAggregate())
                         {
                             auto& sequence = aggregate->getSequence();
@@ -419,9 +487,9 @@ namespace Babylon::ShaderCompilerTraversers
                             // expression, so the conversion replaces that expression in place.
                             branch->setExpression(shapeConversion);
                         }
-                        else
+                        else if (!ReplaceLoopOrSwitchChild(parent, node, shapeConversion))
                         {
-                            throw std::runtime_error{"Cannot replace symbol: node type handler unimplemented"};
+                            throw UnsupportedParentError(*symbol, parent);
                         }
                     };
 
@@ -2745,6 +2813,24 @@ namespace Babylon::ShaderCompilerTraversers
                     {
                         vsOnlyNameToType[name] = &symbol->getType();
                     }
+                }
+
+                // Demote vertex-only outputs to private globals. Nothing reads them, and in the VS output they sit between the shared
+                // varyings and SV_Position, so a fragment shader reading gl_FragCoord fails D3D12 PSO signature linkage.
+                for (TIntermSymbol* symbol : vsCollector.m_symbols)
+                {
+                    if (symbol->getType().getBasicType() != EbtBlock && vsOnlyNameToType.count(InterfaceName(*symbol).c_str()) != 0)
+                    {
+                        auto& qualifier = symbol->getWritableType().getQualifier();
+                        qualifier.storage = EvqGlobal;
+                        qualifier.invariant = false;
+                        qualifier.clearInterstage();
+                        qualifier.clearLayout();
+                    }
+                }
+                for (auto it = vsOnlyNameToType.begin(); it != vsOnlyNameToType.end();)
+                {
+                    it = it->second->getBasicType() == EbtBlock ? std::next(it) : vsOnlyNameToType.erase(it);
                 }
 
                 if (sharedNameToType.empty() && vsOnlyNameToType.empty())

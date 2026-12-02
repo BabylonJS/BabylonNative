@@ -32,6 +32,11 @@ namespace Babylon::Plugins::Internal
         return Napi::Value::From(info.Env(), STRINGIZE(NAPI_JAVASCRIPT_ENGINE));
     }
 
+    Napi::Value TestUtils::GetPlatformName(const Napi::CallbackInfo& info)
+    {
+        return Napi::Value::From(info.Env(), STRINGIZE(BABYLON_NATIVE_PLATFORM));
+    }
+
     void TestUtils::SetMSAASamples(const Napi::CallbackInfo& info)
     {
         if (info.Length() == 0 || !info[0].IsNumber())
@@ -182,6 +187,15 @@ namespace Babylon::Plugins::TestUtils
     {
         ExitCallbackStorage() = std::move(callback);
     }
+
+    void BABYLON_API NotifyExit(int exitCode)
+    {
+        auto& cb = ExitCallbackStorage();
+        if (cb)
+        {
+            cb(exitCode);
+        }
+    }
 }
 
 namespace Babylon::Plugins::Internal
@@ -189,10 +203,6 @@ namespace Babylon::Plugins::Internal
     // Bridges per-platform TestUtils::Exit() to the host-registered callback.
     void InvokeExitCallback(int exitCode)
     {
-        auto& cb = ExitCallbackStorage();
-        if (cb)
-        {
-            cb(exitCode);
-        }
+        Babylon::Plugins::TestUtils::NotifyExit(exitCode);
     }
 }

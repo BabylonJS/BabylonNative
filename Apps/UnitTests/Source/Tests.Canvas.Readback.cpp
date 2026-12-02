@@ -11,6 +11,7 @@
 #include <bx/error.h>
 #include "../../../Polyfills/Canvas/Source/Canvas.h"
 #include "../../../Polyfills/Canvas/Source/Context.h"
+#include "../../../Polyfills/Canvas/Source/Colors.h"
 #include "../../../Polyfills/Canvas/Source/Gradient.h"
 #include "../../../Polyfills/Canvas/Source/Image.h"
 #include "../../../Polyfills/Canvas/Source/NativeInstanceRegistry.h"
@@ -28,6 +29,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -262,7 +264,7 @@ TEST(CanvasGradients, InterpolatesStraightColorAndAlpha)
     std::array<uint32_t, 256> ramp{};
     gradientSpan(ramp.data(), red, transparentBlue, 0, 1);
     EXPECT_EQ(ramp[0], 0xff0000ffu);
-    EXPECT_EQ(ramp[128], 0x7f7f007fu);
+    EXPECT_EQ(ramp[128], 0x80800080u);
     const auto midpoint = lerpColor(red, transparentBlue, 0, 1, 0.5f);
     EXPECT_FLOAT_EQ(midpoint.r, 0.5f);
     EXPECT_FLOAT_EQ(midpoint.g, 0.0f);
@@ -270,9 +272,9 @@ TEST(CanvasGradients, InterpolatesStraightColorAndAlpha)
     EXPECT_FLOAT_EQ(midpoint.a, 0.5f);
 
     gradientSpan(ramp.data(), nvgRGBAf(1, 0, 0, 0), transparentBlue, 0, 1);
-    EXPECT_EQ(ramp[128], 0x007f007fu);
+    EXPECT_EQ(ramp[128], 0x00800080u);
     gradientSpan(ramp.data(), nvgRGBAf(0, 1, 0, 1), nvgRGBAf(0, 0, 1, 1), 0, 1);
-    EXPECT_EQ(ramp[128], 0xff7f7f00u);
+    EXPECT_EQ(ramp[128], 0xff808000u);
     const auto previous = ramp;
     gradientSpan(ramp.data(), red, transparentBlue, 0.5f, 0.5f);
     EXPECT_EQ(ramp, previous);
@@ -372,6 +374,38 @@ TEST(CanvasReadback, GaussianBlurPadsUniformUploads)
             [frameBuffer] { return frameBuffer; },
             [](Babylon::Graphics::FrameBuffer*) {});
         EXPECT_EQ(uploads, 2u);
+    });
+}
+
+TEST(CanvasReadback, BlurReleasesIntermediateBuffersOnFailure)
+{
+    RunCanvasTest([](Napi::Env env) {
+        const auto constructor = Babylon::JsRuntime::NativeObject::GetFromJavaScript(env).Get("Canvas").As<Napi::Function>();
+        auto canvas = constructor.New({});
+        canvas.Get("getContext").As<Napi::Function>().Call(canvas, {Napi::String::New(env, "2d")});
+        auto* nativeCanvas = Babylon::Polyfills::Internal::NativeCanvas::Unwrap(canvas);
+        nativeCanvas->UpdateRenderTarget();
+        auto* frameBuffer = &nativeCanvas->GetFrameBuffer();
+        nanovg_filterstack filters;
+        filters.ParseString("blur(1px)");
+        size_t acquired{};
+        size_t released{};
+        EXPECT_THROW(filters.Render(BGFX_INVALID_HANDLE,
+            [](bgfx::UniformHandle, const void*, uint16_t) {},
+            [](bgfx::ProgramHandle, Babylon::Graphics::FrameBuffer*) {},
+            [](bgfx::ProgramHandle, Babylon::Graphics::FrameBuffer*, Babylon::Graphics::FrameBuffer*) {
+                throw std::runtime_error{"allocation failure"};
+            },
+            [](bgfx::ProgramHandle, Babylon::Graphics::FrameBuffer*, Babylon::Graphics::FrameBuffer*) {},
+            frameBuffer,
+            [&] {
+                ++acquired;
+                return frameBuffer;
+            },
+            [&](Babylon::Graphics::FrameBuffer*) { ++released; }),
+            std::runtime_error);
+        EXPECT_EQ(acquired, 2u);
+        EXPECT_EQ(released, acquired);
     });
 }
 
@@ -565,6 +599,32 @@ TEST(CanvasReadback, DrawImageRejectsArityAndNoOpGeometryBeforeReadbackOrUpload)
     });
 }
 
+TEST(CanvasColors, HslRoundsCssComponentsBeforeGpuRasterization)
+{
+    RunCanvasTest([](Napi::Env env) {
+        const std::array<std::array<unsigned char, 3>, 16> expected{{
+            {122, 31, 31}, {122, 65, 31}, {122, 99, 31}, {111, 122, 31},
+            {77, 122, 31}, {42, 122, 31}, {31, 122, 54}, {31, 122, 88},
+            {31, 122, 122}, {31, 88, 122}, {31, 54, 122}, {42, 31, 122},
+            {77, 31, 122}, {111, 31, 122}, {122, 31, 99}, {122, 31, 65},
+        }};
+        for (size_t i = 0; i < expected.size(); ++i)
+        {
+            const auto color = Babylon::Polyfills::Internal::StringToColor(env,
+                "hsl(" + std::to_string(i * 22.5) + ",60%,30%)");
+            EXPECT_FLOAT_EQ(color.r, expected[i][0] / 255.f);
+            EXPECT_FLOAT_EQ(color.g, expected[i][1] / 255.f);
+            EXPECT_FLOAT_EQ(color.b, expected[i][2] / 255.f);
+            EXPECT_FLOAT_EQ(color.a, 1.f);
+        }
+        const auto wrapped = Babylon::Polyfills::Internal::StringToColor(env, "hsla(-90,60%,30%,0.5)");
+        EXPECT_FLOAT_EQ(wrapped.r, 77.f / 255.f);
+        EXPECT_FLOAT_EQ(wrapped.g, 31.f / 255.f);
+        EXPECT_FLOAT_EQ(wrapped.b, 122.f / 255.f);
+        EXPECT_FLOAT_EQ(wrapped.a, 128.f / 255.f);
+    });
+}
+
 TEST(CanvasReadback, UntouchedCanvasReadbackCreatesRenderTarget)
 {
     RunCanvasTest([](Napi::Env env) {
@@ -703,6 +763,122 @@ TEST(CanvasReadback, QueuedRepresentationsPreservePixelsAndMips)
                     EXPECT_NEAR((*pixels)[offset + 1], premultiplied ? 50 : 100, 2);
                     EXPECT_NEAR((*pixels)[offset + 2], premultiplied ? 25 : 50, 2);
                     EXPECT_NEAR((*pixels)[offset + 3], 128, 1);
+                }
+            }
+        }
+    });
+#endif
+}
+
+TEST(CanvasReadback, CanvasTextureHonorsInvertY)
+{
+#if defined(USE_NOOP_METAL_DEVICE) || defined(SKIP_RENDER_TESTS)
+    GTEST_SKIP();
+#else
+    RunCanvasTest([](Napi::Env env) {
+        auto canvas = Babylon::JsRuntime::NativeObject::GetFromJavaScript(env).Get("Canvas").As<Napi::Function>().New({});
+        canvas.Set("width", 4);
+        canvas.Set("height", 4);
+        auto context = canvas.Get("getContext").As<Napi::Function>().Call(canvas, {Napi::String::New(env, "2d")}).As<Napi::Object>();
+        // Semi-transparent, so premultiplied and straight-alpha representations differ.
+        context.Set("fillStyle", "rgba(255, 0, 0, 0.5)");
+        context.Get("fillRect").As<Napi::Function>().Call(context, {
+            Napi::Number::New(env, 0), Napi::Number::New(env, 0), Napi::Number::New(env, 4), Napi::Number::New(env, 1)});
+        context.Get("flush").As<Napi::Function>().Call(context, {});
+        auto* nativeCanvas = Babylon::Polyfills::Internal::NativeCanvas::Unwrap(canvas);
+        const auto source = bgfx::getTexture(nativeCanvas->GetFrameBuffer().Handle());
+        auto& graphics = Babylon::Graphics::DeviceContext::GetFromJavaScript(env);
+
+        struct Representation
+        {
+            bool PremulAlpha;
+            bool InvertY;
+        };
+        constexpr std::array<Representation, 4> representations{{{true, true}, {true, false}, {false, true}, {false, false}}};
+        constexpr uint16_t readbackWidth = 4 * representations.size();
+        auto pixels = std::make_shared<std::array<uint8_t, readbackWidth * 4 * 4>>();
+        auto completed = std::make_shared<std::promise<void>>();
+        auto future = completed->get_future();
+        {
+            // Every representation is requested and copied within one frame, so their queued
+            // conversions are only correct if each has its own target.
+            auto frameScope = graphics.AcquireFrameCompletionScope();
+            const auto getTexture = canvas.Get("getCanvasTexture").As<Napi::Function>();
+            std::array<Babylon::Graphics::Texture*, representations.size()> textures{};
+            for (size_t i = 0; i < representations.size(); ++i)
+            {
+                textures[i] = getTexture.Call(canvas, {Napi::Boolean::New(env, representations[i].PremulAlpha), Napi::Boolean::New(env, false),
+                                                          Napi::Boolean::New(env, representations[i].InvertY)})
+                                  .As<Napi::Pointer<Babylon::Graphics::Texture>>().Get();
+                if (i == 0)
+                {
+                    EXPECT_EQ(textures[i]->Handle().idx, source.idx);
+                }
+                else
+                {
+                    EXPECT_NE(textures[i]->Handle().idx, source.idx);
+                }
+            }
+            auto readback = std::make_shared<Babylon::Graphics::Texture>(graphics);
+            readback->Create2D(readbackWidth, 4, false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
+            for (uint16_t i = 0; i < textures.size(); ++i)
+            {
+                bgfx::TextureRegion sourceRegion{};
+                sourceRegion.init(textures[i]->Handle(), 0, 0, 4, 4);
+                bgfx::TextureRegion destination{};
+                destination.init(readback->Handle(), i * 4, 0, 4, 4);
+                graphics.GetActiveEncoder()->blit(graphics.AcquireNewViewId(), destination, sourceRegion);
+            }
+            graphics.ReadTextureAsync(readback->Handle(), gsl::make_span(*pixels))
+                .then(arcana::inline_scheduler, arcana::cancellation::none(),
+                    [readback, pixels, completed](arcana::expected<void, std::exception_ptr> result) {
+                        readback->Dispose();
+                        if (result.has_error())
+                        {
+                            completed->set_exception(result.error());
+                        }
+                        else
+                        {
+                            completed->set_value();
+                        }
+                    });
+        }
+        ASSERT_EQ(future.wait_for(std::chrono::seconds{30}), std::future_status::ready);
+        ASSERT_NO_THROW(future.get());
+
+        // The raw texture's filled row is the reference for invertY=true; invertY=false mirrors it.
+        size_t uprightRow = 4;
+        for (size_t y = 0; y < 4; ++y)
+        {
+            if ((*pixels)[(y * readbackWidth) * 4 + 3] > 64)
+            {
+                EXPECT_EQ(uprightRow, 4u) << "more than one filled row";
+                uprightRow = y;
+            }
+        }
+        ASSERT_LT(uprightRow, 4u);
+        for (size_t i = 0; i < representations.size(); ++i)
+        {
+            SCOPED_TRACE(i);
+            const size_t filledRow = representations[i].InvertY ? uprightRow : 3 - uprightRow;
+            for (size_t y = 0; y < 4; ++y)
+            {
+                SCOPED_TRACE(y);
+                for (size_t x = 0; x < 4; ++x)
+                {
+                    const size_t offset = (y * readbackWidth + i * 4 + x) * 4;
+                    if (y == filledRow)
+                    {
+                        const int alpha = (*pixels)[(uprightRow * readbackWidth + x) * 4 + 3];
+                        ASSERT_LT(alpha, 255);
+                        // Straight alpha restores full red; premultiplied red equals the coverage alpha.
+                        EXPECT_NEAR((*pixels)[offset + 3], alpha, 1);
+                        EXPECT_NEAR((*pixels)[offset], representations[i].PremulAlpha ? alpha : 255, 2);
+                    }
+                    else
+                    {
+                        EXPECT_EQ((*pixels)[offset + 3], 0);
+                    }
                 }
             }
         }

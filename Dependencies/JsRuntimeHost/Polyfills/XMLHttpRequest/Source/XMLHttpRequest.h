@@ -82,6 +82,7 @@ namespace Babylon::Polyfills::Internal
 
         std::string m_url{};
         UrlLib::UrlRequest m_request{};
+        UrlLib::UrlResponseType m_responseType{UrlLib::UrlResponseType::String};
         JsRuntimeScheduler m_runtimeScheduler;
         ReadyState m_readyState{ReadyState::Unsent};
 
