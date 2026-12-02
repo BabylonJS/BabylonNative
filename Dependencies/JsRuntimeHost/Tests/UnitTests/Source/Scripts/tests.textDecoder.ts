@@ -37,6 +37,13 @@ describe("TextDecoder", function () {
         expect(result.length).to.equal(3);
     });
 
+    it("should strip one leading UTF-8 byte order mark", function () {
+        const decoder = new TextDecoder();
+        expect(decoder.decode(new Uint8Array([0xef, 0xbb, 0xbf, 72, 105]))).to.equal("Hi");
+        expect(decoder.decode(new Uint8Array([0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf, 72]))).to.equal("\uFEFFH");
+        expect(decoder.decode(new Uint8Array([72, 0xef, 0xbb, 0xbf]))).to.equal("H\uFEFF");
+    });
+
     it("throwing from the constructor repeatedly does not corrupt native state", function () {
         // Regression for a Chakra N-API ObjectWrap bug: when a wrapped
         // constructor throws, the native instance is destroyed during stack
