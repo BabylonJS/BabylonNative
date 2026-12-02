@@ -1129,7 +1129,8 @@
             "title": "BoundingInfo Helper",
             "playgroundId": "#UNQ5CK#0",
             "renderCount": 2,
-            "referenceImage": "bbhelper.png"
+            "referenceImage": "bbhelper.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "NMEGLTF",
@@ -2508,40 +2509,46 @@
             "title": "Fluid rendering GPU particle system per-particle size",
             "playgroundId": "#M9FSIH#5",
             "renderCount": 60,
-            "referenceImage": "fluidGpuParticleSystemPerParticleSize.png"
+            "referenceImage": "fluidGpuParticleSystemPerParticleSize.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "Fluid rendering GPU particle system uniform size",
             "playgroundId": "#M9FSIH#5",
             "renderCount": 60,
             "replace": "UsePerParticleSizeAttribute = true;, UsePerParticleSizeAttribute = false;",
-            "referenceImage": "fluidGpuParticleSystemUniformSize.png"
+            "referenceImage": "fluidGpuParticleSystemUniformSize.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "Fluid rendering GPU particle system per-particle size with asymmetric scale",
             "playgroundId": "#M9FSIH#6",
             "renderCount": 60,
-            "referenceImage": "fluidGpuParticleSystemPerParticleSizeAsymmetricScale.png"
+            "referenceImage": "fluidGpuParticleSystemPerParticleSizeAsymmetricScale.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "Fluid rendering GPU particle system uniform size with asymmetric scale",
             "playgroundId": "#M9FSIH#6",
             "renderCount": 60,
             "replace": "UsePerParticleSizeAttribute = true;, UsePerParticleSizeAttribute = false;",
-            "referenceImage": "fluidGpuParticleSystemUniformSizeAsymmetricScale.png"
+            "referenceImage": "fluidGpuParticleSystemUniformSizeAsymmetricScale.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "Fluid rendering GPU particle system without diffuse texture",
             "playgroundId": "#NAW8JS#0",
             "renderCount": 60,
-            "referenceImage": "fluidGpuParticleSystemWithoutDiffuseTexture.png"
+            "referenceImage": "fluidGpuParticleSystemWithoutDiffuseTexture.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "Fluid rendering GPU particle system with diffuse texture",
             "playgroundId": "#NAW8JS#0",
             "renderCount": 60,
             "replace": "var generateDiffuseTexture = false;, var generateDiffuseTexture = true;",
-            "referenceImage": "fluidGpuParticleSystemWithDiffuseTexture.png"
+            "referenceImage": "fluidGpuParticleSystemWithDiffuseTexture.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "Export GLTF Extension KHR_texture_transform",
@@ -3282,34 +3289,35 @@
             "playgroundId": "#PVK3RV#2",
             "errorRatio": 0.5,
             "referenceImage": "framegraph-geometry-renderers-beauty.png",
-            "requiredNativeCaps": ["CAPS_INTEGER_COLOR_ATTACHMENTS"]
+            "requiredNativeCaps": ["CAPS_INTEGER_COLOR_ATTACHMENTS", "COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "FrameGraph object renderer - Beauty reference",
             "playgroundId": "#1OC90Y#1",
             "errorRatio": 0.5,
-            "referenceImage": "framegraph-geometry-renderers-beauty.png"
+            "referenceImage": "framegraph-geometry-renderers-beauty.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "FrameGraph geometry renderer - Normals",
             "playgroundId": "#Z6QI9V#2",
             "errorRatio": 0.5,
             "referenceImage": "framegraph-geometry-renderers-normals.png",
-            "requiredNativeCaps": ["CAPS_INTEGER_COLOR_ATTACHMENTS"]
+            "requiredNativeCaps": ["CAPS_INTEGER_COLOR_ATTACHMENTS", "COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "FrameGraph geometry renderer - Geometry only",
             "playgroundId": "#RT0TA2#2",
             "errorRatio": 0.5,
             "referenceImage": "framegraph-geometry-renderers-geometry-only.png",
-            "requiredNativeCaps": ["CAPS_INTEGER_COLOR_ATTACHMENTS"]
+            "requiredNativeCaps": ["CAPS_INTEGER_COLOR_ATTACHMENTS", "COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "FrameGraph geometry renderer - NRGE",
             "playgroundId": "#NIXFAQ#2",
             "errorRatio": 0.5,
             "referenceImage": "framegraph-geometry-renderers-nrge.png",
-            "requiredNativeCaps": ["CAPS_INTEGER_COLOR_ATTACHMENTS"]
+            "requiredNativeCaps": ["CAPS_INTEGER_COLOR_ATTACHMENTS", "COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "FrameGraph geometry renderer - Gaussian mesh",
@@ -4423,7 +4431,8 @@
             "title": "Particles - Emitters - Directed Cylinder",
             "playgroundId": "#WLX2I2#14",
             "renderCount": 120,
-            "referenceImage": "particles-emitters-directed-cylinder.png"
+            "referenceImage": "particles-emitters-directed-cylinder.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "Particles - Emitters - Cone",
@@ -4595,292 +4604,349 @@
         {
             "title": "GPU Particles - Basic Properties - Size",
             "playgroundId": "#3HLS3D#2",
-            "referenceImage": "gpu-particles-basic-size.png"
+            "referenceImage": "gpu-particles-basic-size.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Scale",
             "playgroundId": "#52KBLI#0",
-            "referenceImage": "gpu-particles-basic-scale.png"
+            "referenceImage": "gpu-particles-basic-scale.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Color",
             "playgroundId": "#30PAK9#0",
-            "referenceImage": "gpu-particles-basic-color.png"
+            "referenceImage": "gpu-particles-basic-color.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Speed",
             "playgroundId": "#KU4I4J#0",
-            "referenceImage": "gpu-particles-basic-speed.png"
+            "referenceImage": "gpu-particles-basic-speed.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Angular Speed",
             "playgroundId": "#9MOFU4#0",
-            "referenceImage": "gpu-particles-basic-angular-speed.png"
+            "referenceImage": "gpu-particles-basic-angular-speed.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Rotation",
             "playgroundId": "#DEVC42#0",
-            "referenceImage": "gpu-particles-basic-rotation.png"
+            "referenceImage": "gpu-particles-basic-rotation.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Translation Pivot",
             "playgroundId": "#QC8XA2#0",
-            "referenceImage": "gpu-particles-basic-translation-pivot.png"
+            "referenceImage": "gpu-particles-basic-translation-pivot.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Direction",
             "playgroundId": "#M6QEUB#0",
-            "referenceImage": "gpu-particles-basic-direction.png"
+            "referenceImage": "gpu-particles-basic-direction.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Gravity",
             "playgroundId": "#9AGK0W#0",
-            "referenceImage": "gpu-particles-basic-gravity.png"
+            "referenceImage": "gpu-particles-basic-gravity.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Emit Rate",
             "playgroundId": "#IBWI36#0",
-            "referenceImage": "gpu-particles-basic-emit-rate.png"
+            "referenceImage": "gpu-particles-basic-emit-rate.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Lifetime",
             "playgroundId": "#RL6BAK#0",
-            "referenceImage": "gpu-particles-basic-lifetime.png"
+            "referenceImage": "gpu-particles-basic-lifetime.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Target Stop Duration",
             "playgroundId": "#4AJC72#0",
-            "referenceImage": "gpu-particles-basic-target-stop.png"
+            "referenceImage": "gpu-particles-basic-target-stop.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Size",
             "playgroundId": "#KF9X69#0",
-            "referenceImage": "gpu-particles-change-size.png"
+            "referenceImage": "gpu-particles-change-size.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Color",
             "playgroundId": "#UWRCY4#0",
-            "referenceImage": "gpu-particles-change-color.png"
+            "referenceImage": "gpu-particles-change-color.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Speed",
             "playgroundId": "#KBHNCB#0",
-            "referenceImage": "gpu-particles-change-speed.png"
+            "referenceImage": "gpu-particles-change-speed.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Speed Limit",
             "playgroundId": "#CTNM3R#0",
-            "referenceImage": "gpu-particles-change-speed-limit.png"
+            "referenceImage": "gpu-particles-change-speed-limit.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Angular Speed",
             "playgroundId": "#1NLEIC#0",
-            "referenceImage": "gpu-particles-change-angular-speed.png"
+            "referenceImage": "gpu-particles-change-angular-speed.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Drag",
             "playgroundId": "#02KAQL#0",
-            "referenceImage": "gpu-particles-change-drag.png"
+            "referenceImage": "gpu-particles-change-drag.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Size Range",
             "playgroundId": "#HWD2PR#0",
-            "referenceImage": "gpu-particles-change-size-range.png"
+            "referenceImage": "gpu-particles-change-size-range.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Color Range",
             "playgroundId": "#3M1JEJ#0",
-            "referenceImage": "gpu-particles-change-color-range.png"
+            "referenceImage": "gpu-particles-change-color-range.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Color Gradient With Color2",
             "playgroundId": "#3PCCJ0#0",
-            "referenceImage": "gpu-particles-change-color-gradient-with-color2.png"
+            "referenceImage": "gpu-particles-change-color-gradient-with-color2.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Speed Range",
             "playgroundId": "#JPPZGY#0",
-            "referenceImage": "gpu-particles-change-speed-range.png"
+            "referenceImage": "gpu-particles-change-speed-range.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Speed Limit Range",
             "playgroundId": "#UQ1RMS#0",
-            "referenceImage": "gpu-particles-change-speed-limit-range.png"
+            "referenceImage": "gpu-particles-change-speed-limit-range.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Angular Speed Range",
             "playgroundId": "#MSX6FE#0",
-            "referenceImage": "gpu-particles-change-angular-speed-range.png"
+            "referenceImage": "gpu-particles-change-angular-speed-range.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Drag Range",
             "playgroundId": "#Q1JW04#0",
-            "referenceImage": "gpu-particles-change-drag-range.png"
+            "referenceImage": "gpu-particles-change-drag-range.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Emit Rate Gradient",
             "playgroundId": "#SV62YO#1",
-            "referenceImage": "gpu-particles-change-emit-rate-gradient.png"
+            "referenceImage": "gpu-particles-change-emit-rate-gradient.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Emit Rate Gradient 2",
             "playgroundId": "#RBK6TJ#1",
-            "referenceImage": "gpu-particles-change-emit-rate-gradient-2.png"
+            "referenceImage": "gpu-particles-change-emit-rate-gradient-2.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Emit Rate Gradient Range",
             "playgroundId": "#9KLZH0#1",
-            "referenceImage": "gpu-particles-change-emit-rate-gradient-range.png"
+            "referenceImage": "gpu-particles-change-emit-rate-gradient-range.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Start Size Gradient",
             "playgroundId": "#HF5UQ7#0",
-            "referenceImage": "gpu-particles-change-start-size-gradient.png"
+            "referenceImage": "gpu-particles-change-start-size-gradient.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Start Size Gradient Range",
             "playgroundId": "#9QAHDL#0",
-            "referenceImage": "gpu-particles-change-start-size-gradient-range.png"
+            "referenceImage": "gpu-particles-change-start-size-gradient-range.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Lifetime Gradient",
             "playgroundId": "#ZEQD5L#0",
-            "referenceImage": "gpu-particles-change-lifetime-gradient.png"
+            "referenceImage": "gpu-particles-change-lifetime-gradient.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Lifetime Gradient 2",
             "playgroundId": "#E980M9#0",
-            "referenceImage": "gpu-particles-change-lifetime-gradient-2.png"
+            "referenceImage": "gpu-particles-change-lifetime-gradient-2.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Lifetime Gradient Range",
             "playgroundId": "#716Y0L#0",
-            "referenceImage": "gpu-particles-change-lifetime-gradient-range.png"
+            "referenceImage": "gpu-particles-change-lifetime-gradient-range.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Emitters - Point",
             "playgroundId": "#PS8GQ3#0",
-            "referenceImage": "gpu-particles-emitters-point.png"
+            "referenceImage": "gpu-particles-emitters-point.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Emitters - Box",
             "playgroundId": "#2XD9BC#0",
-            "referenceImage": "gpu-particles-emitters-box.png"
+            "referenceImage": "gpu-particles-emitters-box.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Emitters - Sphere",
             "playgroundId": "#H7XR87#0",
-            "referenceImage": "gpu-particles-emitters-sphere.png"
+            "referenceImage": "gpu-particles-emitters-sphere.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Emitters - Directed Sphere",
             "playgroundId": "#0H1ATM#0",
-            "referenceImage": "gpu-particles-emitters-directed-sphere.png"
+            "referenceImage": "gpu-particles-emitters-directed-sphere.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Emitters - Hemisphere",
             "playgroundId": "#MRQTX7#0",
             "referenceImage": "gpu-particles-emitters-hemisphere.png",
-            "errorRatio": 4
+            "errorRatio": 4,
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Emitters - Cylinder",
             "playgroundId": "#FGRJM1#0",
-            "referenceImage": "gpu-particles-emitters-cylinder.png"
+            "referenceImage": "gpu-particles-emitters-cylinder.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Emitters - Directed Cylinder",
             "playgroundId": "#40T8G0#0",
-            "referenceImage": "gpu-particles-emitters-directed-cylinder.png"
+            "referenceImage": "gpu-particles-emitters-directed-cylinder.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Emitters - Cone",
             "playgroundId": "#W73H92#0",
-            "referenceImage": "gpu-particles-emitters-cone.png"
+            "referenceImage": "gpu-particles-emitters-cone.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Emitters - Directed Cone",
             "playgroundId": "#GSYICK#0",
-            "referenceImage": "gpu-particles-emitters-directed-cone.png"
+            "referenceImage": "gpu-particles-emitters-directed-cone.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Emitters - Mesh",
             "playgroundId": "#7XBJVF#0",
-            "referenceImage": "gpu-particles-emitters-mesh.png"
+            "referenceImage": "gpu-particles-emitters-mesh.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Billboard Y",
             "playgroundId": "#8QHGVT#0",
-            "referenceImage": "gpu-particles-billboard-y.png"
+            "referenceImage": "gpu-particles-billboard-y.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Billboard Stretched",
             "playgroundId": "#0612KX#0",
-            "referenceImage": "gpu-particles-billboard-stretched.png"
+            "referenceImage": "gpu-particles-billboard-stretched.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Billboard Stretched Local",
             "playgroundId": "#HLL4B1#0",
-            "referenceImage": "gpu-particles-billboard-stretched-local.png"
+            "referenceImage": "gpu-particles-billboard-stretched-local.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Multiply Blend",
             "playgroundId": "#D7LQAZ#0",
-            "referenceImage": "gpu-particles-multiply-blend.png"
+            "referenceImage": "gpu-particles-multiply-blend.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Animations",
             "playgroundId": "#B0EJQY#0",
-            "referenceImage": "gpu-particles-animations.png"
+            "referenceImage": "gpu-particles-animations.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Noise",
             "playgroundId": "#P6JQIP#0",
-            "referenceImage": "gpu-particles-noise.png"
+            "referenceImage": "gpu-particles-noise.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Flowmaps",
             "playgroundId": "#SGAEHS#0",
-            "referenceImage": "gpu-particles-flowmaps.png"
+            "referenceImage": "gpu-particles-flowmaps.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Local Space",
             "playgroundId": "#NK19TU#0",
-            "referenceImage": "gpu-particles-local-space.png"
+            "referenceImage": "gpu-particles-local-space.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Attractors Single",
             "playgroundId": "#2GCFP9#0",
             "errorRatio": 2.5,
-            "referenceImage": "gpu-particles-attractors-single.png"
+            "referenceImage": "gpu-particles-attractors-single.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Attractors Multiple",
             "playgroundId": "#S02QKE#0",
             "errorRatio": 2.5,
-            "referenceImage": "gpu-particles-attractors-multiple.png"
+            "referenceImage": "gpu-particles-attractors-multiple.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Attractors Ring",
             "playgroundId": "#D08NSG#0",
             "errorRatio": 2.5,
-            "referenceImage": "gpu-particles-attractors-ring.png"
+            "referenceImage": "gpu-particles-attractors-ring.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Attractors Local",
             "playgroundId": "#UK6P4V#0",
             "errorRatio": 2.5,
-            "referenceImage": "gpu-particles-attractors-local.png"
+            "referenceImage": "gpu-particles-attractors-local.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - From Particle System",
             "playgroundId": "#7JQ28N#0",
-            "referenceImage": "gpu-particles-from-particle-system.png"
+            "referenceImage": "gpu-particles-from-particle-system.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - From Particle System - Flow Map",
             "playgroundId": "#9H7NNG#0",
-            "referenceImage": "gpu-particles-from-particle-system-flow-map.png"
+            "referenceImage": "gpu-particles-from-particle-system-flow-map.png",
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "ArcRotate legacy inertia comparison",
