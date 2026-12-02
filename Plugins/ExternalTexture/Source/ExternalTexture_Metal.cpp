@@ -274,6 +274,23 @@ namespace Babylon::Plugins
         }
 
     private:
+        uint64_t GetTextureFlags(bgfx::TextureFormat::Enum format, uint64_t flags) const override
+        {
+            // Format caps are only available once rendering starts. Validate when creating
+            // a bgfx wrapper, including replacements, rather than when retaining the native texture.
+            if ((flags & BGFX_TEXTURE_RT) != 0 &&
+                (format == bgfx::TextureFormat::Unknown ||
+                    (bgfx::getCaps()->formats[format] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER) == 0))
+            {
+                if ((flags & BGFX_TEXTURE_RT_WRITE_ONLY) != 0)
+                {
+                    throw std::runtime_error{"Render-target-only external textures require framebuffer format support"};
+                }
+                flags &= ~BGFX_TEXTURE_RT;
+            }
+            return flags;
+        }
+
         static void GetInfo(Graphics::TextureT ptr, std::optional<Graphics::TextureFormatT> overrideFormat, Info& info)
         {
             if (ptr->textureType() != MTL::TextureType2D && ptr->textureType() != MTL::TextureType2DMultisample)
@@ -312,14 +329,12 @@ namespace Babylon::Plugins
             }
 
             // Metal can expand Unknown usage to include RenderTarget even for sampled-only formats.
-            const bool renderTarget = (unrestricted || (usage & MTL::TextureUsageRenderTarget) != 0) &&
-                                      info.Format != bgfx::TextureFormat::Unknown &&
-                                      (bgfx::getCaps()->formats[info.Format] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER) != 0;
+            const bool renderTarget = unrestricted || (usage & MTL::TextureUsageRenderTarget) != 0;
             if (!sampled)
             {
                 if (!renderTarget)
                 {
-                    throw std::runtime_error{"Render-target-only external textures require render-target usage and framebuffer format support"};
+                    throw std::runtime_error{"Render-target-only external textures require render-target usage"};
                 }
                 info.Flags |= BGFX_TEXTURE_RT_WRITE_ONLY;
             }

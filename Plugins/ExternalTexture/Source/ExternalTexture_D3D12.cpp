@@ -200,14 +200,9 @@ namespace Babylon::Plugins
                 throw std::runtime_error{"Unsupported texture type"};
             }
 
-            const bool sampled = (desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) == 0;
-            if (!sampled)
+            if ((desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) != 0)
             {
-                if ((desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) == 0)
-                {
-                    throw std::runtime_error{"Render-target-only external textures require D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET"};
-                }
-                info.Flags |= BGFX_TEXTURE_RT_WRITE_ONLY;
+                throw std::runtime_error{"Direct3D 12 resources with D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE are not supported"};
             }
 
             info.Width = static_cast<uint16_t>(desc.Width);
@@ -219,7 +214,7 @@ namespace Babylon::Plugins
             {
                 info.Flags |= RenderTargetSamplesToBgfxRtFlag(desc.SampleDesc.Count);
 
-                if (desc.SampleDesc.Count > 1 && sampled)
+                if (desc.SampleDesc.Count > 1)
                 {
                     info.Flags |= BGFX_TEXTURE_MSAA_SAMPLE;
                 }

@@ -78,6 +78,8 @@ Call construction, accessors, and `Update` on the graphics thread. Call `CreateF
 
 Capability checks can reject a texture before any wrapper is created. Wrapper creation can fail separately. `Update` does not roll back a failure while recreating registered wrappers: some wrappers may already be updated or disposed, so do not continue using them as if replacement succeeded.
 
+Native imports can be constructed or updated before rendering is enabled. Metal framebuffer-format checks run when creating or replacing a JavaScript wrapper, after rendering is enabled.
+
 This class assumes that the native texture was created using the same graphics device used to create the Babylon::Device. See [Properly Initialize `Babylon::Graphics::Device`](#properly-initialize-babylongraphicsdevice).
 
 `ExternalTexture::CreateForJavaScript` synchronously returns a `Napi::Value` wrapping a Babylon Native texture that is backed directly by the native texture. The returned value can be passed to `engine.wrapNativeTexture` on the JS side.
