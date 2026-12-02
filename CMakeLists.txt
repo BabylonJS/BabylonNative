@@ -26,15 +26,15 @@ FetchContent_Declare(base-n
     EXCLUDE_FROM_ALL)
 FetchContent_Declare(bx
     GIT_REPOSITORY https://github.com/bkaradzic/bx.git
-    GIT_TAG 6ab26b7382aff3314d9110aee32b28fabd63ccc0
+    GIT_TAG b8ee10a606ae41db9fdd1dbb2bb4d1e565f9a7b7
     EXCLUDE_FROM_ALL)
 FetchContent_Declare(bimg
     GIT_REPOSITORY https://github.com/bkaradzic/bimg.git
-    GIT_TAG be5ba1e82a6176d57335c4b589beff5be8d1d4b9
+    GIT_TAG 38ceda5c7778228f976f75900623fb5923b49107
     EXCLUDE_FROM_ALL)
 FetchContent_Declare(bgfx
-    GIT_REPOSITORY https://github.com/BabylonJS/bgfx.git
-    GIT_TAG e9d12ca26bcdff32b60dd48e83ad4af224f4325d
+    GIT_REPOSITORY https://github.com/bkaradzic/bgfx.git
+    GIT_TAG 645ca442b0da7b1b31c433ef318d79c265c4c3cc
     EXCLUDE_FROM_ALL)
 # Dawn (WebGPU) — only populated + built when BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU is
 # ON (see the guarded FetchContent_MakeAvailable below). Declaring it here is
