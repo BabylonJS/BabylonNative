@@ -42,7 +42,7 @@ TEST(ExternalTexture, RenderTargetImportDetectsCapabilities)
     EXPECT_EQ(externalTexture.Height(), 16u);
 
     const bool outputOnly = bgfx::getRendererType() == bgfx::RendererType::Direct3D11 ||
-        bgfx::getRendererType() == bgfx::RendererType::Metal;
+                            bgfx::getRendererType() == bgfx::RendererType::Metal;
 
     Babylon::AppRuntime runtime{};
     auto dispatchAndWait = [&runtime](auto callback) {

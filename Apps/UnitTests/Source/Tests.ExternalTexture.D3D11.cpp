@@ -143,7 +143,10 @@ namespace
                     engine.submitCommands();
                     return "ok";
                 })
-            )", "external-output-single-mip.js").As<Napi::Function>().Call({engine, env.Global().Get("_externalUsageA")});
+            )",
+                "external-output-single-mip.js")
+                                    .As<Napi::Function>()
+                                    .Call({engine, env.Global().Get("_externalUsageA")});
             EXPECT_EQ(result.As<Napi::String>().Utf8Value(), "ok");
         });
 
@@ -170,8 +173,11 @@ namespace
                         return error.message;
                     }
                 })
-            )", "external-output-auto-mips.js").As<Napi::Function>().Call(
-                {env.Global().Get("_externalUsageEngine"), env.Global().Get("_externalUsageA")});
+            )",
+                "external-output-auto-mips.js")
+                                     .As<Napi::Function>()
+                                     .Call(
+                                         {env.Global().Get("_externalUsageEngine"), env.Global().Get("_externalUsageA")});
             EXPECT_EQ(message.As<Napi::String>().Utf8Value(), "Cannot generate mipmaps for a render-target-only texture");
 
             const auto multiMessage = Napi::Eval(env, R"(
@@ -183,15 +189,14 @@ namespace
                         return error.message;
                     }
                 })
-            )", "external-output-multi-auto-mips.js").As<Napi::Function>().Call(
-                {env.Global().Get("_externalUsageEngine"), env.Global().Get("_externalUsageA")});
+            )",
+                "external-output-multi-auto-mips.js")
+                                          .As<Napi::Function>()
+                                          .Call(
+                                              {env.Global().Get("_externalUsageEngine"), env.Global().Get("_externalUsageA")});
             EXPECT_EQ(multiMessage.As<Napi::String>().Utf8Value(), "Cannot generate mipmaps for a render-target-only texture");
 
-            const auto framebuffer = env.Global().Get("_externalUsageEngine").As<Napi::Object>()
-                .Get("createFrameBuffer").As<Napi::Function>().Call(env.Global().Get("_externalUsageEngine"), {
-                    env.Global().Get("_externalUsageA"), Napi::Number::New(env, 16), Napi::Number::New(env, 16),
-                    Napi::Boolean::New(env, false), Napi::Boolean::New(env, false), Napi::Number::New(env, 1),
-                    Napi::Number::New(env, 0), Napi::Number::New(env, 0), Napi::Boolean::New(env, false)});
+            const auto framebuffer = env.Global().Get("_externalUsageEngine").As<Napi::Object>().Get("createFrameBuffer").As<Napi::Function>().Call(env.Global().Get("_externalUsageEngine"), {env.Global().Get("_externalUsageA"), Napi::Number::New(env, 16), Napi::Number::New(env, 16), Napi::Boolean::New(env, false), Napi::Boolean::New(env, false), Napi::Number::New(env, 1), Napi::Number::New(env, 0), Napi::Number::New(env, 0), Napi::Boolean::New(env, false)});
             framebuffer.As<Napi::Pointer<Babylon::Graphics::FrameBuffer>>().Get()->Dispose();
         });
 
@@ -344,11 +349,11 @@ TEST(ExternalTextureD3D11, OutputOnlySwapChainRenderResizeAndPresent)
         const uint16_t width = iteration == 0 ? 32 : 48;
         const uint16_t height = iteration == 0 ? 24 : 36;
         const std::array<float, 4> color = iteration == 0
-            ? std::array<float, 4>{1.0f, 0.0f, 0.0f, 1.0f}
-            : std::array<float, 4>{0.0f, 1.0f, 0.0f, 1.0f};
+                                               ? std::array<float, 4>{1.0f, 0.0f, 0.0f, 1.0f}
+                                               : std::array<float, 4>{0.0f, 1.0f, 0.0f, 1.0f};
         const std::array<uint8_t, 4> expected = iteration == 0
-            ? std::array<uint8_t, 4>{0, 0, 255, 255}
-            : std::array<uint8_t, 4>{0, 255, 0, 255};
+                                                    ? std::array<uint8_t, 4>{0, 0, 255, 255}
+                                                    : std::array<uint8_t, 4>{0, 255, 0, 255};
         {
             winrt::com_ptr<ID3D11Texture2D> backBuffer;
             ASSERT_HRESULT_SUCCEEDED(swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), backBuffer.put_void()));
@@ -394,8 +399,7 @@ TEST(ExternalTextureD3D11, BabylonJsWrapsOutputOnlyRenderTarget)
     GTEST_SKIP();
 #else
     constexpr uint32_t size = 64;
-    constexpr std::array<Helpers::Color, 3> colors{{
-        {255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}}};
+    constexpr std::array<Helpers::Color, 3> colors{{{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}}};
 
     Babylon::Graphics::Device device{g_deviceConfig};
     device.StartRenderingCurrentFrame();
@@ -425,8 +429,7 @@ TEST(ExternalTextureD3D11, BabylonJsWrapsOutputOnlyRenderTarget)
     loader.LoadScript("app:///Assets/babylon.es5.js");
     loader.LoadScript("app:///Assets/tests.externalTexture.render.js");
     DispatchAndWait(loader, [&](Napi::Env env) {
-        env.Global().Get("startup").As<Napi::Function>().Call({
-            inputExternal.CreateForJavaScript(env), outputExternal.CreateForJavaScript(env),
+        env.Global().Get("startup").As<Napi::Function>().Call({inputExternal.CreateForJavaScript(env), outputExternal.CreateForJavaScript(env),
             Napi::Number::New(env, size), Napi::Number::New(env, size)});
     });
     device.FinishRenderingCurrentFrame();
@@ -437,8 +440,7 @@ TEST(ExternalTextureD3D11, BabylonJsWrapsOutputOnlyRenderTarget)
     loader.Dispatch([&](Napi::Env env) {
         try
         {
-            const auto promise = env.Global().Get("renderSlice").As<Napi::Function>()
-                .Call({Napi::Number::New(env, 1)}).As<Napi::Promise>();
+            const auto promise = env.Global().Get("renderSlice").As<Napi::Function>().Call({Napi::Number::New(env, 1)}).As<Napi::Promise>();
             const auto fulfilled = Napi::Function::New(env, [&](const Napi::CallbackInfo&) {
                 rendered.set_value();
             });
@@ -542,15 +544,17 @@ TEST(ExternalTextureD3D11, BabylonJsReplacementAndResize)
                     }
                 };
             })
-        )", "external-output-replacement.js").As<Napi::Function>().Call({external.CreateForJavaScript(env)});
+        )",
+            "external-output-replacement.js")
+            .As<Napi::Function>()
+            .Call({external.CreateForJavaScript(env)});
     });
     device.FinishRenderingCurrentFrame();
 
     const std::array<ID3D11Texture2D*, 3> outputs{first.get(), second.get(), resized.get()};
     constexpr std::array<uint16_t, 3> widths{8, 8, 12};
     constexpr std::array<uint16_t, 3> heights{8, 8, 10};
-    constexpr std::array<std::array<uint8_t, 4>, 3> colors{{
-        {255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}}};
+    constexpr std::array<std::array<uint8_t, 4>, 3> colors{{{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}}};
 
     for (size_t index = 0; index < outputs.size(); ++index)
     {
@@ -563,15 +567,13 @@ TEST(ExternalTextureD3D11, BabylonJsReplacementAndResize)
             const auto test = env.Global().Get("_outputReplacement").As<Napi::Object>();
             if (index != 0)
             {
-                const auto result = test.Get("replace").As<Napi::Function>().Call(test, {
-                    external.CreateForJavaScript(env),
-                    Napi::Number::New(env, widths[index]), Napi::Number::New(env, heights[index])});
+                const auto result = test.Get("replace").As<Napi::Function>().Call(test, {external.CreateForJavaScript(env),
+                                                                                            Napi::Number::New(env, widths[index]), Napi::Number::New(env, heights[index])});
                 EXPECT_EQ(result.As<Napi::String>().Utf8Value(), index == 1 ? "updated" : "rewrapped");
             }
-            test.Get("clear").As<Napi::Function>().Call(test, {
-                Napi::Number::New(env, index == 0 ? 1 : 0),
-                Napi::Number::New(env, index == 1 ? 1 : 0),
-                Napi::Number::New(env, index == 2 ? 1 : 0)});
+            test.Get("clear").As<Napi::Function>().Call(test, {Napi::Number::New(env, index == 0 ? 1 : 0),
+                                                                  Napi::Number::New(env, index == 1 ? 1 : 0),
+                                                                  Napi::Number::New(env, index == 2 ? 1 : 0)});
         });
         device.FinishRenderingCurrentFrame();
 
@@ -693,9 +695,11 @@ TEST(ExternalTextureD3D11, SamplingTracksUpdatesAndRejectsOutputOnly)
                     },
                 };
             })
-        )", "external-sampling-updates.js").As<Napi::Function>().Call({
-            engine, source.CreateForJavaScript(env), target.CreateForJavaScript(env),
-            Napi::Number::New(env, static_cast<double>(bgfx::AttribType::Float))});
+        )",
+            "external-sampling-updates.js")
+                               .As<Napi::Function>()
+                               .Call({engine, source.CreateForJavaScript(env), target.CreateForJavaScript(env),
+                                   Napi::Number::New(env, static_cast<double>(bgfx::AttribType::Float))});
         env.Global().Set("_externalSamplingProbe", probe);
         const auto object = probe.As<Napi::Object>();
         EXPECT_EQ(object.Get("draw").As<Napi::Function>().Call(object, {}).As<Napi::String>().Utf8Value(), "");

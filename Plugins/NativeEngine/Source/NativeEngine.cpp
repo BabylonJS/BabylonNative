@@ -111,7 +111,9 @@ namespace Babylon
         {
             const auto filters = samplerFlags & (BGFX_SAMPLER_MIN_MASK | BGFX_SAMPLER_MAG_MASK);
             return filters == (BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT) &&
-                (!texture.HasMips() || samplerMaxLod == 0) ? static_cast<float>(texture.Height()) : 0.0f;
+                           (!texture.HasMips() || samplerMaxLod == 0)
+                       ? static_cast<float>(texture.Height())
+                       : 0.0f;
         }
 
         uint32_t ReadUnsignedInteger(const Napi::Value& value, const char* name, uint32_t maximum, uint32_t minimum = 0, bool truncate = false)
@@ -3071,7 +3073,8 @@ void main() {
             const auto& bound = it->second;
             const auto* current = bound.ExternalBinding ? bound.ExternalBinding->Value : nullptr;
             const auto handle = bound.ExternalBinding
-                ? (current != nullptr ? current->Handle() : bgfx::TextureHandle{bgfx::kInvalidHandle}) : bound.Texture;
+                                    ? (current != nullptr ? current->Handle() : bgfx::TextureHandle{bgfx::kInvalidHandle})
+                                    : bound.Texture;
             const bool sameExternal = bound.ExternalBinding && bound.ExternalBinding == texture->GetExternalBinding();
             const bool sameHandle = bgfx::isValid(handle) && handle.idx == texture->Handle().idx;
             it = sameExternal || sameHandle ? m_boundTextures.erase(it) : std::next(it);
@@ -3508,8 +3511,8 @@ void main() {
             // Auto-generation requires format support and a base-mip attachment.
             // Never regenerate explicitly authored chains: resolving mip 0 would overwrite higher levels.
             const bool autoGenMips = (mip == 0) && autoGenerateMips &&
-                (texture->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY) == 0 &&
-                (0 != (caps->formats[texture->Format()] & BGFX_CAPS_FORMAT_TEXTURE_MIP_AUTOGEN));
+                                     (texture->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY) == 0 &&
+                                     (0 != (caps->formats[texture->Format()] & BGFX_CAPS_FORMAT_TEXTURE_MIP_AUTOGEN));
             attachments[numAttachments++].init(texture->Handle(), bgfx::Access::Write, attachmentLayer, 1, mip
                 , autoGenMips ? BGFX_ATTACHMENT_AUTO_GEN_MIPS : BGFX_ATTACHMENT_NONE
                 );

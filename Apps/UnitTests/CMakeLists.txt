@@ -106,6 +106,11 @@ if(GRAPHICS_API STREQUAL "D3D12")
         "Source/Tests.ExternalTexture.BlitFormat.D3D12.cpp")
 endif()
 
+if(GRAPHICS_API STREQUAL "Metal")
+    set(SOURCES ${SOURCES}
+        "Source/Tests.ExternalTexture.Metal.cpp")
+endif()
+
 if(APPLE)
     set(SOURCES ${SOURCES} "Source/App.Apple.mm")
     if(BABYLON_NATIVE_TESTS_USE_NOOP_METAL_DEVICE)
