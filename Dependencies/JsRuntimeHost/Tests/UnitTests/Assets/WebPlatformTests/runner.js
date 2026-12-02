@@ -59,7 +59,21 @@
       runCloseCases();
     };
 
-    worker.postMessage({ operation: "find-edges", input, threshold: 0.6 }, [input]);
+    const message = { operation: "find-edges", input, threshold: 0.6 };
+    try {
+      worker.postMessage(message, [input]);
+    } catch (error) {
+      // Engines without a public detach operation (jsc-android predates
+      // ArrayBuffer.prototype.transfer) cannot honor a transfer list. They
+      // must reject it without detaching or sending anything; the payload is
+      // then still checked as a structured-clone copy.
+      if (!error || error.code !== "ENOTSUP") throw error;
+      if (input.detached === true || input.byteLength !== 20) {
+        fail(name, "a rejected transfer detached the sender ArrayBuffer");
+      }
+      worker.postMessage(message);
+      return;
+    }
     // Current WebKitGTK exposes the standards-track detached getter before
     // its plain ArrayBuffer byteLength reflection catches up. Either signal
     // confirms the sender backing store is detached; the Node-API adapter
