@@ -514,15 +514,11 @@ void NodeLiteRuntime::OnUncaughtException(napi_value error) {
   bool shouldExit = true;
   for (NodeApiRef& callback_ref : on_uncaughtException_callbacks_) {
     napi_value callback = NodeApi::GetReferenceValue(env_, callback_ref.get());
-    napi_value result = NodeApi::CallFunction(
+    NodeApi::CallFunction(
         env_,
         callback,
         {error, NodeApi::CreateString(env_, "uncaughtException")});
-    // If at least one callback returns false, we do not exit.
-    // TODO: (vmoroz) Investigate the Node.js behavior in that case
-    // if (shouldExit && NodeApi::TypeOf(env_, result) == napi_boolean) {
-    //  shouldExit = NodeApi::GetBoolean(env_, result);
-    //}
+    // As in Node.js, a listener handles the error whatever it returns.
     shouldExit = false;
   }
 
@@ -714,7 +710,7 @@ void NodeLiteRuntime::DefineGlobalFunctions() {
 #ifdef WIN32
     NodeApi::SetPropertyString(env_, process_obj, "platform", "win32");
 #else
-    // TODO: (vmoroz) Add support for other platforms.
+    // The tests only distinguish Windows from other platforms.
     NodeApi::SetPropertyString(env_, process_obj, "platform", "other");
 #endif
 
@@ -1036,7 +1032,6 @@ NodeLiteErrorHandler::GetHandler() noexcept {
 
 /*static*/ [[noreturn]] void NodeLiteErrorHandler::ExitWithJSError(
     napi_env env, napi_value error) {
-  // TODO: protect from stack overflow
   napi_valuetype error_value_type = NodeApi::TypeOf(env, error);
   if (error_value_type == napi_object) {
     std::string name = NodeApi::GetPropertyString(env, error, "name");
@@ -1385,7 +1380,8 @@ NodeLiteErrorHandler::GetHandler() noexcept {
         });
         return result;
       },
-      // TODO: (vmoroz) Find a way to delete it on close.
+      // TODO: #2127, #2128 Free this with napi_add_finalizer once Chakra and
+      // QuickJS implement it.
       new NodeApiCallback(std::move(cb)),
       &result));
   return result;
