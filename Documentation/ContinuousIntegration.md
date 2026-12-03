@@ -17,6 +17,8 @@ and precompiled headers are disabled, because ccache can't cache `/Zi` or PCH co
 The Hermes and Android jobs in `nightly.yml` also use ccache, kept with the Azure
 `Cache@2` task and restored from the job's previous run.
 
+GitHub Actions Android jobs also cache Gradle dependencies and wrapper distributions.
+
 Hermes jobs free disk space before building by removing unused hosted-runner
 toolchains through `.github/scripts/free-disk-space.ps1`. This applies to
 the nightly jobs and reusable GitHub workflows, including macOS-hosted Android
