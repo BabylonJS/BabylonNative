@@ -272,7 +272,7 @@ namespace Babylon
 
         Napi::Promise XRSession::CreateAsync(const Napi::CallbackInfo& info, std::shared_ptr<Plugins::NativeXr::Impl> nativeXr)
         {
-            auto deferred{ Napi::Promise::Deferred::New(info.Env()) };
+            auto deferred{Napi::Promise::Deferred::New(info.Env())};
             // Every failure before the session starts rejects the returned promise, as requestSession()
             // does in a browser, including conversion errors that are not Napi::Error on every backend.
             RejectOnException(deferred, [&]() {
@@ -558,10 +558,9 @@ namespace Babylon
         {
             Napi::Function callback{ info[0].As<Napi::Function>() };
 
-            m_xr->ScheduleFrame([
-                this,
-                callbackPtr{ std::make_shared<Napi::FunctionReference>(Napi::Persistent(callback)) },
-                sessionPtr{ std::make_shared<Napi::ObjectReference>(Napi::Persistent(info.This().As<Napi::Object>())) }](const std::shared_ptr<const xr::System::Session::Frame>& frame) {
+            m_xr->ScheduleFrame([this,
+                                    callbackPtr{std::make_shared<Napi::FunctionReference>(Napi::Persistent(callback))},
+                                    sessionPtr{std::make_shared<Napi::ObjectReference>(Napi::Persistent(info.This().As<Napi::Object>()))}](const std::shared_ptr<const xr::System::Session::Frame>& frame) {
                 (void)sessionPtr;
                 ProcessEyeInputSource(*frame.get(), Env());
                 ProcessControllerInputSources(*frame.get(), Env());

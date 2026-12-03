@@ -111,7 +111,9 @@ namespace
                         report("rejected", typeof reason, isObject ? String(reason.name) : "",
                             isObject ? String(reason.message) : "", isObject && reason.marker ? reason.marker : 0);
                     });
-                }))", "observe.js").As<Napi::Function>()};
+                }))",
+                    "observe.js")
+                        .As<Napi::Function>()};
                 if (settlement->completed)
                 {
                     deferred.Resolve(env.Undefined());
@@ -223,7 +225,7 @@ TEST(NativeXrImageTracking, RejectsInvalidDimensionsAndPhysicalWidth)
         for (const char* dimension : {"width", "height", "depth"})
         {
             for (const double value : {0.0, -1.0, 0.5, 2147483648.0, 4294967297.0,
-                std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()})
+                     std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()})
             {
                 auto request{MakeRequest(env, Napi::Uint8Array::New(env, 16))};
                 request.Get("image").As<Napi::Object>().Set(dimension, value);
@@ -316,7 +318,8 @@ TEST(NativeXrImageTracking, ThrowingGettersRejectWithTheThrownValue)
     ExpectRejected(TrackedImage(Image("data: new Uint8Array(16)", "width: { valueOf: function () " + thrower + " }")), "RangeError", 7);
     // An accessor on the sequence itself.
     ExpectRejected("trackedImages: (function () { var images = []; Object.defineProperty(images, 0, { get: function () " +
-        thrower + " }); return images; })()", "RangeError", 7);
+                       thrower + " }); return images; })()",
+        "RangeError", 7);
 
     // A thrown primitive is the rejection reason as it is, not an Error made from it.
     for (const char* members : {"get trackedImages() { throw 5; }", "trackedImages: [{ get image() { throw 5; }, widthInMeters: 0.25 }]"})
@@ -349,7 +352,7 @@ TEST(NativeXrImageTracking, MalformedTrackedImagesReject)
         ExpectRejected(std::string{"trackedImages: "} + trackedImages, "TypeError");
     }
     for (const char* entry : {"undefined", "null", "5", "Symbol()", "{}", "{ image: 5, widthInMeters: 0.25 }",
-        "{ image: null, widthInMeters: 0.25 }", "{ image: Symbol(), widthInMeters: 0.25 }"})
+             "{ image: null, widthInMeters: 0.25 }", "{ image: Symbol(), widthInMeters: 0.25 }"})
     {
         ExpectRejected(std::string{"trackedImages: ["} + entry + "]", "TypeError");
     }
@@ -375,7 +378,7 @@ TEST(NativeXrImageTracking, PixelBufferDetachedDuringValidationRejects)
 {
     // The width getter runs after the data check and detaches the buffer, where the engine can.
     const std::string width{"get width() { if (this.data.buffer.transfer) { this.data.buffer.transfer(); return 2; } "
-        "throw new RangeError('detach unavailable'); }"};
+                            "throw new RangeError('detach unavailable'); }"};
     for (const auto& settlement : SettleOptions(TrackedImage(Image("data: new Uint8Array(16)", width))))
     {
         EXPECT_FALSE(settlement.escaped);
@@ -390,7 +393,7 @@ TEST(NativeXrImageTracking, PixelBufferDetachedBeforeTheRequestRejects)
 {
     // A detached buffer holds no bytes. Where the engine cannot detach, an empty array stands in.
     const std::string data{"data: (function () { var bytes = new Uint8Array(16); if (bytes.buffer.transfer) { bytes.buffer.transfer(); "
-        "return bytes; } return new Uint8Array(0); })()"};
+                           "return bytes; } return new Uint8Array(0); })()"};
     ExpectRejected(TrackedImage(Image(data)), "RangeError");
 }
 
@@ -412,7 +415,7 @@ TEST(NativeXrImageTracking, TypedArrayPropertiesAreNeverRead)
     }
     shadows.push_back(everyAccessor + "[Symbol.toStringTag]: { get: function () " + thrower + " }");
     shadows.push_back("length: { value: 4294967295 }, byteOffset: { value: 4294967295 }, byteLength: { value: 4294967295 }, "
-        "buffer: { value: new ArrayBuffer(1) }, constructor: { value: Float64Array }");
+                      "buffer: { value: new ArrayBuffer(1) }, constructor: { value: Float64Array }");
     shadows.push_back("buffer: { value: null }, constructor: { value: { name: 5 } }");
     for (const auto& shadow : shadows)
     {
@@ -427,8 +430,8 @@ TEST(NativeXrImageTracking, TypedArrayPropertiesAreNeverRead)
     }
     // A subclass instance, and an array whose prototype was replaced, are still typed arrays.
     for (const char* data : {"data: new (function () { class Pixels extends Uint8Array {} return Pixels; }())(16)",
-        "data: Object.setPrototypeOf(new Uint8Array(16), null)",
-        "data: Object.setPrototypeOf(new Uint8Array(16), { get length() { throw 5; }, get buffer() { throw 5; } })"})
+             "data: Object.setPrototypeOf(new Uint8Array(16), null)",
+             "data: Object.setPrototypeOf(new Uint8Array(16), { get length() { throw 5; }, get buffer() { throw 5; } })"})
     {
         for (const auto& settlement : SettleOptions(TrackedImage(Image(data))))
         {
@@ -450,7 +453,8 @@ TEST(NativeXrImageTracking, TypedArrayPropertiesAreNeverRead)
                 buffer: { value: new Uint8Array(24).buffer }
             });
             return { image: { data: view, width: 2, height: 2, depth: 1 }, widthInMeters: 0.25 };
-        })())", "request.js")};
+        })())",
+            "request.js")};
         snapshot = Babylon::Plugins::CreateImageTrackingRequest(request);
     });
     ASSERT_EQ(snapshot.data->size(), 16u);
@@ -461,24 +465,93 @@ TEST(NativeXrImageTracking, TypedArrayPropertiesAreNeverRead)
     }
 }
 
+TEST(NativeXrImageTracking, ReplacedTypedArrayGettersCannotMoveTheCopyOutsideTheBuffer)
+{
+    // The page replaces %TypedArray%.prototype getters before requestSession(), so a reader made
+    // then captures the replacements. Node-API reads the view from the array's slots and never calls
+    // them. JSI has to call them, and each view they report here lies outside the 16-byte buffer or
+    // is not a view of an ArrayBuffer, so the request is rejected before anything is copied.
+    const auto replaced = [](const char* name, const char* value) {
+        return "trackedImages: (function () { Object.defineProperty(Object.getPrototypeOf(Uint8Array.prototype), '" + std::string{name} +
+               "', { get: function () { return " + value + "; } }); return [{ image: { data: new Uint8Array(16), width: 2, height: 2, depth: 1 }, "
+                                                           "widthInMeters: 0.25 }]; })()";
+    };
+    const struct
+    {
+        std::string members;
+        const char* jsiError;
+    } cases[]{
+        {replaced("byteLength", "1 << 30"), "RangeError"},
+        {replaced("byteLength", "17"), "RangeError"},
+        {replaced("byteOffset", "8"), "RangeError"},
+        {replaced("byteOffset", "4096"), "RangeError"},
+        {replaced("byteOffset", "-1"), "RangeError"},
+        {replaced("byteOffset", "0.5"), "RangeError"},
+        {replaced("byteLength", "'16'"), "RangeError"},
+        {replaced("byteLength", "typeof BigInt === 'function' ? BigInt(16) : '16'"), "RangeError"},
+        {replaced("buffer", "new Uint8Array(16)"), "TypeError"},
+        {replaced("buffer", "null"), "TypeError"},
+    };
+    for (const auto& testCase : cases)
+    {
+#if defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+        ExpectRejected(testCase.members, testCase.jsiError);
+#else
+        for (const auto& settlement : SettleOptions(testCase.members))
+        {
+            EXPECT_TRUE(settlement.completed) << testCase.members;
+            EXPECT_EQ(settlement.requestCount, 1u) << testCase.members;
+            EXPECT_EQ(settlement.state, "resolved") << testCase.members;
+        }
+#endif
+    }
+
+    // A subarray whose replaced byteLength reaches past its buffer: JSI rejects it, and Node-API
+    // copies exactly the 16 bytes the array views.
+    std::shared_ptr<const std::vector<uint8_t>> pixels;
+    RunImageTest([&](Napi::Env env) {
+        const auto request{Napi::Eval(env, R"((function () {
+            var bytes = new Uint8Array(24);
+            for (var i = 0; i < bytes.length; i++) { bytes[i] = i; }
+            var view = new Uint8Array(bytes.buffer, 4, 16);
+            Object.defineProperty(Object.getPrototypeOf(Uint8Array.prototype), 'byteLength', { get: function () { return 21; } });
+            return { image: { data: view, width: 2, height: 2, depth: 1 }, widthInMeters: 0.25 };
+        })())",
+            "request.js")};
+#if defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+        EXPECT_THROW(Babylon::Plugins::CreateImageTrackingRequest(request), Napi::Error);
+#else
+        pixels = Babylon::Plugins::CreateImageTrackingRequest(request).data;
+#endif
+    });
+#if !defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+    ASSERT_TRUE(pixels);
+    ASSERT_EQ(pixels->size(), 16u);
+    for (size_t i = 0; i < pixels->size(); ++i)
+    {
+        EXPECT_EQ((*pixels)[i], i + 4);
+    }
+#endif
+}
+
 TEST(NativeXrImageTracking, ObjectsPosingAsTypedArraysReject)
 {
     const std::string thrower{THROW_MARKED};
     for (const std::string data : {
-        // A Proxy has no typed array slots, whatever its target is and whatever its traps answer.
-        std::string{"new Proxy(new Uint8Array(16), {})"},
-        "new Proxy(new Uint8Array(16), { get: function () " + thrower + " })",
-        "new Proxy(new Uint8Array(16), { get: function () " + thrower + ", getPrototypeOf: function () " + thrower +
-            ", getOwnPropertyDescriptor: function () " + thrower + ", has: function () " + thrower + " })",
-        // Objects that only look like one to a check made through properties.
-        std::string{"{ constructor: Uint8Array, length: 16, byteOffset: 0, byteLength: 16, buffer: new ArrayBuffer(16) }"},
-        std::string{"{ constructor: { name: 'Uint8Array' }, length: 16, byteOffset: 0, buffer: new ArrayBuffer(16) }"},
-        std::string{"Object.create(Uint8Array.prototype)"},
-        std::string{"Object.create(new Uint8Array(16))"},
-        "{ get constructor() " + thrower + " }",
-        std::string{"new DataView(new ArrayBuffer(16))"},
-        // A buffer source must not be shared unless the interface allows it.
-        std::string{"typeof SharedArrayBuffer === 'function' ? new Uint8Array(new SharedArrayBuffer(16)) : null"}})
+             // A Proxy has no typed array slots, whatever its target is and whatever its traps answer.
+             std::string{"new Proxy(new Uint8Array(16), {})"},
+             "new Proxy(new Uint8Array(16), { get: function () " + thrower + " })",
+             "new Proxy(new Uint8Array(16), { get: function () " + thrower + ", getPrototypeOf: function () " + thrower +
+                 ", getOwnPropertyDescriptor: function () " + thrower + ", has: function () " + thrower + " })",
+             // Objects that only look like one to a check made through properties.
+             std::string{"{ constructor: Uint8Array, length: 16, byteOffset: 0, byteLength: 16, buffer: new ArrayBuffer(16) }"},
+             std::string{"{ constructor: { name: 'Uint8Array' }, length: 16, byteOffset: 0, buffer: new ArrayBuffer(16) }"},
+             std::string{"Object.create(Uint8Array.prototype)"},
+             std::string{"Object.create(new Uint8Array(16))"},
+             "{ get constructor() " + thrower + " }",
+             std::string{"new DataView(new ArrayBuffer(16))"},
+             // A buffer source must not be shared unless the interface allows it.
+             std::string{"typeof SharedArrayBuffer === 'function' ? new Uint8Array(new SharedArrayBuffer(16)) : null"}})
     {
         ExpectRejected(TrackedImage(Image("data: " + data)), "TypeError");
     }
@@ -517,8 +590,7 @@ TEST(NativeXrImageTracking, PublishesScoresOnlyAfterAllValidationsIncludingUntra
     {
         tasks.emplace_back(completion.as_task());
     }
-    arcana::when_all(gsl::make_span(tasks)).then(arcana::inline_scheduler, arcana::cancellation::none(),
-        [state](std::vector<int>) { state->Complete([] {}); });
+    arcana::when_all(gsl::make_span(tasks)).then(arcana::inline_scheduler, arcana::cancellation::none(), [state](std::vector<int>) { state->Complete([] {}); });
 
     std::thread first{[state, completion{completions[0]}]() mutable {
         state->Scores[0] = xr::ImageTrackingScore::UNTRACKABLE;

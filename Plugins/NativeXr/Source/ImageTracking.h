@@ -45,12 +45,14 @@ namespace Babylon::Plugins
     // and reports a failed conversion as a new Error that has lost the original object.
     //
     // A typed array is read the way WebIDL reads a buffer source: from its internal slots, never
-    // from its properties (https://webidl.spec.whatwg.org/#js-buffer-source-types). The Node-API
-    // layer over JSI has no access to those slots and reads "constructor", "length", "byteOffset" and
-    // "buffer" as ordinary properties, which the page can shadow on the array with accessors that
-    // throw or with values that lie. The script functions call the %TypedArray%.prototype getters
-    // instead, captured when the reader is made and bound so that a call looks nothing up, and hand
-    // native code the ArrayBuffer itself with the view's offset and length as numbers.
+    // from its properties (https://webidl.spec.whatwg.org/#js-buffer-source-types). Node-API reads
+    // them with napi_get_typedarray_info(), so no page code runs. The Node-API layer over JSI has no
+    // access to those slots and reads "constructor", "length", "byteOffset" and "buffer" as ordinary
+    // properties, which the page can shadow on the array. On JSI, script functions call the
+    // %TypedArray%.prototype getters instead, captured when the reader is made. The reader is made
+    // on each requestSession(), after page script has run, so the page may have replaced those
+    // getters, and the view they report is only trusted once it is checked against the length of the
+    // ArrayBuffer itself, which JSI does read from the engine.
     class DictionaryReader final
     {
     public:
@@ -62,11 +64,13 @@ namespace Babylon::Plugins
 
         explicit DictionaryReader(Napi::Env env)
             : m_env{env}
+            , m_read{Napi::Eval(env, READ_SOURCE, "NativeXr.readDictionaryMember.js").As<Napi::Function>()}
         {
-            const auto functions{Napi::Eval(env, SOURCE, "NativeXr.readDictionaryMember.js").As<Napi::Array>()};
-            m_read = functions.Get(uint32_t{0}).As<Napi::Function>();
-            m_typedArrayName = functions.Get(uint32_t{1}).As<Napi::Function>();
-            m_viewedBytes = functions.Get(uint32_t{2}).As<Napi::Function>();
+#if defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+            const auto functions{Napi::Eval(env, TYPED_ARRAY_SOURCE, "NativeXr.readTypedArray.js").As<Napi::Array>()};
+            m_typedArrayName = functions.Get(uint32_t{0}).As<Napi::Function>();
+            m_viewedBytes = functions.Get(uint32_t{1}).As<Napi::Function>();
+#endif
         }
 
         Napi::Value Get(const Napi::Object& dictionary, const char* name) const
@@ -85,34 +89,75 @@ namespace Babylon::Plugins
         }
 
         // The name of the typed array type of value, "Uint8Array" for example, or an empty string if
-        // value is not a typed array. A Proxy around a typed array is not one. Runs no page code.
+        // value is not a typed array. A Proxy around a typed array is not one.
         std::string TypedArrayName(const Napi::Value& value) const
         {
+#if defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
             const auto name{m_typedArrayName.Call({value})};
             return name.IsString() ? name.As<Napi::String>().Utf8Value() : std::string{};
-        }
-
-        // The bytes that a typed array views, valid until JavaScript runs again. Size is zero if the
-        // buffer is detached. Throws the engine's TypeError if view is not a typed array or its
-        // buffer is shared. Runs no page code.
-        Bytes ViewedBytes(const Napi::Value& view) const
-        {
-            const auto result{Unwrap(m_viewedBytes.Call({view}))};
-            const auto size{static_cast<size_t>(result.Get(uint32_t{3}).As<Napi::Number>().DoubleValue())};
-            if (size == 0)
+#else
+            if (!value.IsTypedArray())
             {
                 return {};
             }
-            const auto offset{static_cast<size_t>(result.Get(uint32_t{2}).As<Napi::Number>().DoubleValue())};
-            const auto buffer{result.Get(uint32_t{1}).As<Napi::ArrayBuffer>()};
-            return {static_cast<const uint8_t*>(buffer.Data()) + offset, size};
+            napi_typedarray_type type{};
+            if (napi_get_typedarray_info(m_env, value, &type, nullptr, nullptr, nullptr, nullptr) != napi_ok)
+            {
+                // A type this backend cannot name, BigInt64Array on JavaScriptCore for example, is
+                // still a typed array, just not a byte array.
+                return "TypedArray";
+            }
+            switch (type)
+            {
+                case napi_int8_array:
+                    return "Int8Array";
+                case napi_uint8_array:
+                    return "Uint8Array";
+                case napi_uint8_clamped_array:
+                    return "Uint8ClampedArray";
+                default:
+                    return "TypedArray";
+            }
+#endif
+        }
+
+        // The bytes that a byte typed array views, valid until JavaScript runs again. Size is zero if
+        // the buffer is detached. Throws a TypeError if the view is not over an ArrayBuffer (a
+        // SharedArrayBuffer is not one), and a RangeError if the offset and length of the view are not
+        // integers that lie within that buffer. Both are checked before either is used.
+        Bytes ViewedBytes(const Napi::Value& view) const
+        {
+#if defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+            const auto result{Unwrap(m_viewedBytes.Call({view}))};
+            return CheckedBytes(result.Get(uint32_t{1}), result.Get(uint32_t{2}), result.Get(uint32_t{3}));
+#else
+            // One element is one byte: the caller has checked that view is a byte typed array.
+            napi_value buffer{};
+            size_t length{};
+            size_t byteOffset{};
+            if (napi_get_typedarray_info(m_env, view, nullptr, &length, nullptr, &buffer, &byteOffset) != napi_ok)
+            {
+                throw Napi::TypeError::New(m_env, "Tracked image data must be a byte typed array.");
+            }
+            return CheckedBytes(Napi::Value{m_env, buffer}, Napi::Number::New(m_env, static_cast<double>(byteOffset)),
+                Napi::Number::New(m_env, static_cast<double>(length)));
+#endif
         }
 
     private:
-        // Each function returns what it caught as [false, thrown]. Unary plus is ToNumber(): it throws
-        // a TypeError for a Symbol or a BigInt, as WebIDL requires. The ArrayBuffer byteLength getter
-        // throws a TypeError for a SharedArrayBuffer, which a buffer source must not be.
-        static constexpr const char* SOURCE{
+        // Unary plus is ToNumber(): it throws a TypeError for a Symbol or a BigInt, as WebIDL requires.
+        // What was thrown is returned as [false, thrown].
+        static constexpr const char* READ_SOURCE{
+            "(function (object, key, toNumber) {"
+            " try { var value = object[key]; return [true, toNumber ? +value : value]; }"
+            " catch (thrown) { return [false, thrown]; }"
+            " })"};
+
+#if defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+        // The %TypedArray%.prototype getters, bound so that a call looks nothing up. Whatever they
+        // return reaches native code only if it is an object or a number: a BigInt aborts the JSI
+        // runtime pinned for Windows when it crosses into native code.
+        static constexpr const char* TYPED_ARRAY_SOURCE{
             "(function () {"
             " var uncurryThis = Function.prototype.bind.bind(Function.prototype.call);"
             " var getter = function (prototype, name) {"
@@ -122,19 +167,54 @@ namespace Babylon::Plugins
             " var viewedBuffer = getter(typedArrayPrototype, 'buffer');"
             " var byteOffset = getter(typedArrayPrototype, 'byteOffset');"
             " var byteLength = getter(typedArrayPrototype, 'byteLength');"
-            " var bufferByteLength = getter(ArrayBuffer.prototype, 'byteLength');"
+            " var object = function (value) { return typeof value === 'object' ? value : null; };"
+            " var number = function (value) { return typeof value === 'number' ? value : NaN; };"
             " return ["
-            "  function (object, key, toNumber) {"
-            "   try { var value = object[key]; return [true, toNumber ? +value : value]; }"
-            "   catch (thrown) { return [false, thrown]; } },"
             "  function (value) {"
-            "   try { return typedArrayName(value); } catch (thrown) { return undefined; } },"
+            "   try { var name = typedArrayName(value); return typeof name === 'string' ? name : undefined; }"
+            "   catch (thrown) { return undefined; } },"
             "  function (view) {"
-            "   try { var buffer = viewedBuffer(view); bufferByteLength(buffer);"
-            "    return [true, buffer, byteOffset(view), byteLength(view)]; }"
+            "   try { return [true, object(viewedBuffer(view)), number(byteOffset(view)), number(byteLength(view))]; }"
             "   catch (thrown) { return [false, thrown]; } }"
             " ];"
             " })()"};
+#endif
+
+        // offset and size come from the engine on Node-API, but from getters the page may have
+        // replaced on JSI, so neither is converted to an index or used to make a pointer until it is
+        // known to describe bytes inside buffer.
+        Bytes CheckedBytes(const Napi::Value& buffer, const Napi::Value& offset, const Napi::Value& size) const
+        {
+            if (!buffer.IsArrayBuffer())
+            {
+                throw Napi::TypeError::New(m_env, "Tracked image data must view an ArrayBuffer.");
+            }
+            const auto arrayBuffer{buffer.As<Napi::ArrayBuffer>()};
+            const auto bufferLength{static_cast<double>(arrayBuffer.ByteLength())};
+            const auto isIndex = [](const Napi::Value& value) {
+                if (!value.IsNumber())
+                {
+                    return false;
+                }
+                const double number{value.As<Napi::Number>().DoubleValue()};
+                return std::isfinite(number) && number >= 0 && std::floor(number) == number;
+            };
+            if (!isIndex(offset) || !isIndex(size))
+            {
+                throw Napi::RangeError::New(m_env, "Tracked image data must have an integer offset and length.");
+            }
+            const double offsetValue{offset.As<Napi::Number>().DoubleValue()};
+            const double sizeValue{size.As<Napi::Number>().DoubleValue()};
+            if (offsetValue > bufferLength || sizeValue > bufferLength - offsetValue)
+            {
+                throw Napi::RangeError::New(m_env, "Tracked image data must lie within its ArrayBuffer.");
+            }
+            if (sizeValue == 0)
+            {
+                return {};
+            }
+            return {static_cast<const uint8_t*>(arrayBuffer.Data()) + static_cast<size_t>(offsetValue), static_cast<size_t>(sizeValue)};
+        }
 
         // result is [true, ...] or [false, thrown]; what was thrown is rethrown for RejectOnException.
         static Napi::Object Unwrap(const Napi::Value& result)
@@ -154,8 +234,10 @@ namespace Babylon::Plugins
 
         Napi::Env m_env;
         Napi::Function m_read;
+#if defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
         Napi::Function m_typedArrayName;
         Napi::Function m_viewedBytes;
+#endif
     };
 
     // Runs callable and returns true if it completes. Any failure rejects the promise instead of
@@ -237,12 +319,16 @@ namespace Babylon::Plugins
             throw Napi::RangeError::New(env, "Tracked image widthInMeters must not be negative.");
         }
 
+        const bool isByteArray{dataType == "Uint8Array" || dataType == "Uint8ClampedArray" || dataType == "Int8Array"};
+        if (!isByteArray)
+        {
+            throw Napi::RangeError::New(env, "Tracked image data must be a non-empty byte typed array smaller than 4 GiB.");
+        }
         // Property access above may run getters that detach the pixel buffer, so the view is read
         // only now. No JavaScript runs between this and the copy below.
         const auto bytes{reader.ViewedBytes(data)};
         const auto size{bytes.Size};
-        const bool isByteArray{dataType == "Uint8Array" || dataType == "Uint8ClampedArray" || dataType == "Int8Array"};
-        if (!isByteArray || size == 0 || size > std::numeric_limits<uint32_t>::max())
+        if (size == 0 || size > std::numeric_limits<uint32_t>::max())
         {
             throw Napi::RangeError::New(env, "Tracked image data must be a non-empty byte typed array smaller than 4 GiB.");
         }
