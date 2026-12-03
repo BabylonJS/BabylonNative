@@ -461,6 +461,74 @@ TEST(NativeXrImageTracking, TypedArrayPropertiesAreNeverRead)
     }
 }
 
+TEST(NativeXrImageTracking, ReplacedTypedArrayGettersCannotMoveTheCopyOutsideTheBuffer)
+{
+    // The page replaces %TypedArray%.prototype getters before requestSession(), so a reader made
+    // then captures the replacements. Node-API reads the view from the array's slots and never calls
+    // them. JSI has to call them, and each view they report here lies outside the 16-byte buffer or
+    // is not a view of an ArrayBuffer, so the request is rejected before anything is copied.
+    const auto replaced = [](const char* name, const char* value) {
+        return "trackedImages: (function () { Object.defineProperty(Object.getPrototypeOf(Uint8Array.prototype), '" + std::string{name} +
+            "', { get: function () { return " + value + "; } }); return [{ image: { data: new Uint8Array(16), width: 2, height: 2, depth: 1 }, "
+            "widthInMeters: 0.25 }]; })()";
+    };
+    const struct
+    {
+        std::string members;
+        const char* jsiError;
+    } cases[]{
+        {replaced("byteLength", "1 << 30"), "RangeError"},
+        {replaced("byteLength", "17"), "RangeError"},
+        {replaced("byteOffset", "8"), "RangeError"},
+        {replaced("byteOffset", "4096"), "RangeError"},
+        {replaced("byteOffset", "-1"), "RangeError"},
+        {replaced("byteOffset", "0.5"), "RangeError"},
+        {replaced("byteLength", "'16'"), "RangeError"},
+        {replaced("byteLength", "typeof BigInt === 'function' ? BigInt(16) : '16'"), "RangeError"},
+        {replaced("buffer", "new Uint8Array(16)"), "TypeError"},
+        {replaced("buffer", "null"), "TypeError"},
+    };
+    for (const auto& testCase : cases)
+    {
+#if defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+        ExpectRejected(testCase.members, testCase.jsiError);
+#else
+        for (const auto& settlement : SettleOptions(testCase.members))
+        {
+            EXPECT_TRUE(settlement.completed) << testCase.members;
+            EXPECT_EQ(settlement.requestCount, 1u) << testCase.members;
+            EXPECT_EQ(settlement.state, "resolved") << testCase.members;
+        }
+#endif
+    }
+
+    // A subarray whose replaced byteLength reaches past its buffer: JSI rejects it, and Node-API
+    // copies exactly the 16 bytes the array views.
+    std::shared_ptr<const std::vector<uint8_t>> pixels;
+    RunImageTest([&](Napi::Env env) {
+        const auto request{Napi::Eval(env, R"((function () {
+            var bytes = new Uint8Array(24);
+            for (var i = 0; i < bytes.length; i++) { bytes[i] = i; }
+            var view = new Uint8Array(bytes.buffer, 4, 16);
+            Object.defineProperty(Object.getPrototypeOf(Uint8Array.prototype), 'byteLength', { get: function () { return 21; } });
+            return { image: { data: view, width: 2, height: 2, depth: 1 }, widthInMeters: 0.25 };
+        })())", "request.js")};
+#if defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+        EXPECT_THROW(Babylon::Plugins::CreateImageTrackingRequest(request), Napi::Error);
+#else
+        pixels = Babylon::Plugins::CreateImageTrackingRequest(request).data;
+#endif
+    });
+#if !defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+    ASSERT_TRUE(pixels);
+    ASSERT_EQ(pixels->size(), 16u);
+    for (size_t i = 0; i < pixels->size(); ++i)
+    {
+        EXPECT_EQ((*pixels)[i], i + 4);
+    }
+#endif
+}
+
 TEST(NativeXrImageTracking, ObjectsPosingAsTypedArraysReject)
 {
     const std::string thrower{THROW_MARKED};
