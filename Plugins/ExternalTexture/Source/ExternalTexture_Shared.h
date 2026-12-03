@@ -36,6 +36,7 @@ namespace Babylon::Plugins
         // reader currently in CreateTexture.
         {
             std::scoped_lock lock{m_mutex};
+            ValidateReplacement(info);
             m_info = info;
             Set(ptr);
             UpdateTextures(ptr, layerIndex);

@@ -115,6 +115,17 @@ namespace Babylon::Plugins
             bgfx::TextureFormat::Enum ImportedFormat{bgfx::TextureFormat::Unknown};
         };
 
+        void ValidateReplacement(const Info& info) const
+        {
+            // Registered wrappers require initialized bgfx capabilities. Reject before
+            // releasing the retained resource that still backs those wrappers.
+            if (!m_textures.empty())
+            {
+                GetTextureFlags(info.Format, info.Flags);
+                GetTextureFlags(info.BlitFormat, info.BlitFlags);
+            }
+        }
+
         Info m_info{};
         mutable std::mutex m_mutex{};
 

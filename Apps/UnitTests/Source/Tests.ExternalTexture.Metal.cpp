@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <future>
+#include <stdexcept>
 #include <tuple>
 
 extern Babylon::Graphics::Configuration g_deviceConfig;
@@ -96,9 +97,23 @@ TEST_P(ExternalTextureMetalUsage, ImportAndReplace)
     device.StartRenderingCurrentFrame();
 
     ASSERT_NO_THROW(replacementTexture.Update(nativeTexture.get()));
+    if (outputOnly)
+    {
+        auto* rejectedDescriptor = MTL::TextureDescriptor::texture2DDescriptor(MTL::PixelFormatBGR10A2Unorm, 4, 4, false);
+        rejectedDescriptor->setUsage(MTL::TextureUsageRenderTarget);
+        auto rejectedTexture = NS::TransferPtr(g_deviceConfig.Device->newTexture(rejectedDescriptor));
+        ASSERT_NE(rejectedTexture.get(), nullptr);
+        EXPECT_THROW(replacementTexture.Update(rejectedTexture.get()), std::runtime_error);
+        EXPECT_EQ(replacementTexture.Get(), nativeTexture.get());
+        EXPECT_EQ(replacementTexture.Width(), 8u);
+        EXPECT_EQ(replacementTexture.Height(), 8u);
+    }
     ASSERT_NO_THROW(dispatchAndWait([&](Napi::Env env) {
         auto value = env.Global().Get("_metalReplacementTexture");
         checkTexture(value);
+        auto rewrapped = replacementTexture.CreateForJavaScript(env);
+        checkTexture(rewrapped);
+        rewrapped.As<Napi::Pointer<Babylon::Graphics::Texture>>().Get()->Dispose();
         value.As<Napi::Pointer<Babylon::Graphics::Texture>>().Get()->Dispose();
         env.Global().Set("_metalReplacementTexture", env.Undefined());
     }));

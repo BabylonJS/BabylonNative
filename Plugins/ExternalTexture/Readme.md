@@ -76,7 +76,7 @@ The native texture remains caller-owned. A retained native reference does not sy
 
 Call construction, accessors, and `Update` on the graphics thread. Call `CreateForJavaScript` on the JavaScript thread, serialized against other operations on the `ExternalTexture`. Also serialize `Update` against JavaScript use and disposal of its returned wrappers.
 
-Capability checks can reject a texture before any wrapper is created. Wrapper creation can fail separately. `Update` does not roll back a failure while recreating registered wrappers: some wrappers may already be updated or disposed, so do not continue using them as if replacement succeeded.
+Capability checks can reject a texture before any wrapper is created. When wrappers already exist, a capability rejection during `Update` preserves the retained native texture, metadata, and wrappers. Wrapper creation can fail separately. `Update` does not roll back a failure while recreating registered wrappers: some wrappers may already be updated or disposed, so do not continue using them as if replacement succeeded.
 
 Native imports can be constructed or updated before rendering is enabled. Metal framebuffer-format checks run when creating or replacing a JavaScript wrapper, after rendering is enabled.
 
