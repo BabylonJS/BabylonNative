@@ -4,6 +4,7 @@
 #include "VertexBuffer.h"
 
 #include <Babylon/AppRuntime.h>
+#include <Babylon/Graphics/BgfxShaderInfo.h>
 #include <Babylon/Graphics/Device.h>
 #include <Babylon/Graphics/DeviceContext.h>
 #include <Babylon/Plugins/NativeEngine.h>
@@ -19,11 +20,14 @@ extern Babylon::Graphics::Configuration g_deviceConfig;
 
 namespace
 {
-    bool RendererSupportsCompute()
+    // Mirrors NativeEngine: transform feedback needs compute with a storage binding per input buffer plus the output.
+    bool TransformFeedbackSupported()
     {
         Babylon::Graphics::Device device{g_deviceConfig};
         device.StartRenderingCurrentFrame();
-        const bool supported = (bgfx::getCaps()->supported & BGFX_CAPS_COMPUTE) != 0;
+        const bgfx::Caps* caps = bgfx::getCaps();
+        const bool supported = (caps->supported & BGFX_CAPS_COMPUTE) != 0 &&
+                               caps->limits.maxComputeBindings >= Babylon::Graphics::TRANSFORM_FEEDBACK_MAX_INPUT_BUFFERS + 1;
         device.FinishRenderingCurrentFrame();
         return supported;
     }
@@ -36,9 +40,9 @@ TEST(NativeEngineTransformFeedback, ReadTransformFeedbackBufferIsSynchronous)
 #if defined(USE_NOOP_METAL_DEVICE) || defined(SKIP_RENDER_TESTS)
     GTEST_SKIP();
 #else
-    if (!RendererSupportsCompute())
+    if (!TransformFeedbackSupported())
     {
-        GTEST_SKIP() << "Renderer does not support compute";
+        GTEST_SKIP() << "Renderer does not support transform feedback";
     }
     constexpr uint32_t kCount = 300;
     Babylon::Graphics::Device device{g_deviceConfig};
@@ -108,9 +112,9 @@ TEST(NativeEngineTransformFeedback, CapturesVaryingsFromVertexInputs)
 #if defined(USE_NOOP_METAL_DEVICE) || defined(SKIP_RENDER_TESTS)
     GTEST_SKIP();
 #else
-    if (!RendererSupportsCompute())
+    if (!TransformFeedbackSupported())
     {
-        GTEST_SKIP() << "Renderer does not support compute";
+        GTEST_SKIP() << "Renderer does not support transform feedback";
     }
     constexpr uint32_t kCount = 100;
     Babylon::Graphics::Device device{g_deviceConfig};
@@ -199,9 +203,9 @@ TEST(NativeEngineTransformFeedback, DrawsInputWithDifferentStride)
 #if defined(USE_NOOP_METAL_DEVICE) || defined(SKIP_RENDER_TESTS)
     GTEST_SKIP();
 #else
-    if (!RendererSupportsCompute())
+    if (!TransformFeedbackSupported())
     {
-        GTEST_SKIP() << "Renderer does not support compute";
+        GTEST_SKIP() << "Renderer does not support transform feedback";
     }
     constexpr uint32_t kCount = 12;
     Babylon::Graphics::Device device{g_deviceConfig};
