@@ -33,6 +33,12 @@ namespace Babylon::Graphics
             device.m_frameSyncCV.notify_all();
         }
 
+        static int WaitingFrameScopes(DeviceImpl& device)
+        {
+            std::scoped_lock lock{device.m_frameSyncMutex};
+            return device.m_waitingFrameScopes;
+        }
+
         static size_t CachedVertexLayouts(DeviceImpl& device)
         {
             std::scoped_lock lock{device.m_frameVertexLayoutsMutex};
