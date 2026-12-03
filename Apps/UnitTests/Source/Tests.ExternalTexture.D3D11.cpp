@@ -336,12 +336,6 @@ TEST(ExternalTextureD3D11, OutputOnlySwapChainRenderResizeAndPresent)
 #if defined(SKIP_EXTERNAL_TEXTURE_TESTS) || defined(SKIP_RENDER_TESTS) || defined(SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS)
     GTEST_SKIP();
 #else
-    std::unique_ptr<std::remove_pointer_t<HWND>, decltype(&DestroyWindow)> window{
-        CreateWindowExW(0, L"STATIC", L"External texture", WS_OVERLAPPEDWINDOW,
-            0, 0, 64, 48, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr),
-        &DestroyWindow};
-    ASSERT_NE(window, nullptr);
-
     Babylon::Graphics::Device device{g_deviceConfig};
     Babylon::AppRuntime runtime{};
     device.StartRenderingCurrentFrame();
@@ -458,6 +452,11 @@ TEST(ExternalTextureD3D11, OutputOnlySwapChainRenderResizeAndPresent)
     for (const bool waitable : {false, true})
     {
         SCOPED_TRACE(waitable ? "waitable swap chain" : "non-waitable swap chain");
+        std::unique_ptr<std::remove_pointer_t<HWND>, decltype(&DestroyWindow)> window{
+            CreateWindowExW(0, L"STATIC", L"External texture", WS_OVERLAPPEDWINDOW,
+                0, 0, 64, 48, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr),
+            &DestroyWindow};
+        ASSERT_NE(window, nullptr);
         auto swapChain = CreateOutputSwapChain(device.GetPlatformInfo().Device, window.get(), waitable);
         std::unique_ptr<ExternalTexture> externalTexture;
         for (uint32_t iteration = 0; iteration < colors.size(); ++iteration)
