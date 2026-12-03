@@ -89,6 +89,16 @@ namespace Babylon
             return std::min<uint32_t>(bgfx::getCaps()->limits.maxTextureSize, 1u << 15);
         }
 
+        // Transform feedback is emulated with a compute shader that binds every input buffer and the
+        // output buffer as storage blocks. OpenGL ES 3.1 only guarantees 4 of them, so check the limit
+        // too; without it Babylon.js falls back to CPU particles.
+        bool TransformFeedbackSupported()
+        {
+            const bgfx::Caps* caps = bgfx::getCaps();
+            return (caps->supported & BGFX_CAPS_COMPUTE) != 0 &&
+                   caps->limits.maxComputeBindings >= Graphics::TRANSFORM_FEEDBACK_MAX_INPUT_BUFFERS + 1;
+        }
+
         enum class TextureComparisonFunction : uint32_t
         {
             Disabled = 0,
@@ -1557,10 +1567,7 @@ namespace Babylon
                 StaticValue("COMMAND_DRAWINDEXEDINSTANCED", Napi::FunctionPointer::Create(env, &NativeEngine::DrawIndexedInstanced)),
                 StaticValue("COMMAND_DRAW", Napi::FunctionPointer::Create(env, &NativeEngine::Draw)),
                 StaticValue("COMMAND_DRAWINSTANCED", Napi::FunctionPointer::Create(env, &NativeEngine::DrawInstanced)),
-                // Transform feedback is emulated with compute; without it Babylon.js falls back to CPU particles.
-                StaticValue("COMMAND_DRAWTRANSFORMFEEDBACK", 0 != (bgfx::getCaps()->supported & BGFX_CAPS_COMPUTE)
-                    ? Napi::FunctionPointer::Create(env, &NativeEngine::DrawTransformFeedback)
-                    : env.Undefined()),
+                StaticValue("COMMAND_DRAWTRANSFORMFEEDBACK", TransformFeedbackSupported() ? Napi::FunctionPointer::Create(env, &NativeEngine::DrawTransformFeedback) : env.Undefined()),
                 StaticValue("COMMAND_CLEAR", Napi::FunctionPointer::Create(env, &NativeEngine::Clear)),
                 StaticValue("COMMAND_CLEAR2", Napi::FunctionPointer::Create(env, &NativeEngine::Clear2)),
                 // OR into the COMMAND_CLEAR2 attachment mask to clear integer attachments like WebGL clearAttachments().
@@ -1922,9 +1929,9 @@ namespace Babylon
         {
             throw Napi::RangeError::New(info.Env(), "readTransformFeedbackBuffer target range is out of bounds");
         }
-        if ((bgfx::getCaps()->supported & BGFX_CAPS_COMPUTE) == 0)
+        if (!TransformFeedbackSupported())
         {
-            throw Napi::Error::New(info.Env(), "readTransformFeedbackBuffer requires compute support");
+            throw Napi::Error::New(info.Env(), "readTransformFeedbackBuffer requires transform feedback support");
         }
 
         if (m_commandStream)
