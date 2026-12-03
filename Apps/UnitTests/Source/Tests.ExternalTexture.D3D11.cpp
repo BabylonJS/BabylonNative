@@ -16,7 +16,7 @@
 #include "Helpers.h"
 
 #include <Windows.h>
-#include <dxgi1_2.h>
+#include <dxgi1_3.h>
 
 #include <array>
 #include <chrono>
@@ -77,7 +77,7 @@ namespace
         return texture;
     }
 
-    winrt::com_ptr<IDXGISwapChain1> CreateOutputSwapChain(ID3D11Device* device, HWND window)
+    winrt::com_ptr<IDXGISwapChain1> CreateOutputSwapChain(ID3D11Device* device, HWND window, bool waitable)
     {
         winrt::com_ptr<IDXGIDevice> dxgiDevice;
         winrt::check_hresult(device->QueryInterface(__uuidof(IDXGIDevice), dxgiDevice.put_void()));
@@ -96,6 +96,7 @@ namespace
         desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
         desc.Scaling = DXGI_SCALING_STRETCH;
         desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        desc.Flags = waitable ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0;
 
         winrt::com_ptr<IDXGISwapChain1> swapChain;
         winrt::check_hresult(factory->CreateSwapChainForHwnd(device, window, &desc, nullptr, nullptr, swapChain.put()));
@@ -332,6 +333,9 @@ TEST(ExternalTextureD3D11, OutputOnlyMultisampledRenderTarget)
 
 TEST(ExternalTextureD3D11, OutputOnlySwapChainRenderResizeAndPresent)
 {
+#if defined(SKIP_EXTERNAL_TEXTURE_TESTS) || defined(SKIP_RENDER_TESTS) || defined(SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS)
+    GTEST_SKIP();
+#else
     std::unique_ptr<std::remove_pointer_t<HWND>, decltype(&DestroyWindow)> window{
         CreateWindowExW(0, L"STATIC", L"External texture", WS_OVERLAPPEDWINDOW,
             0, 0, 64, 48, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr),
@@ -342,19 +346,128 @@ TEST(ExternalTextureD3D11, OutputOnlySwapChainRenderResizeAndPresent)
     Babylon::AppRuntime runtime{};
     device.StartRenderingCurrentFrame();
     auto& context = InitializeRuntime(device, runtime);
-    auto swapChain = CreateOutputSwapChain(device.GetPlatformInfo().Device, window.get());
+    constexpr std::array<Helpers::Color, 3> colors{{{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}}};
+    winrt::com_ptr<ID3D11Resource> input;
+    input.attach(Helpers::CreateTextureArrayWithData(device.GetPlatformInfo().Device, 4, 4,
+        colors.data(), static_cast<uint32_t>(colors.size())));
+    ExternalTexture inputExternal{input.get()};
 
-    for (uint32_t iteration = 0; iteration < 2; ++iteration)
+    DispatchAndWait(runtime, [&](Napi::Env env) {
+        env.Global().Set("globalThis", env.Global());
+        Babylon::Polyfills::Console::Initialize(env, [](const char* message, auto) {
+            std::cout << message << std::endl;
+        });
+        Babylon::Polyfills::Window::Initialize(env);
+        Babylon::Plugins::NativeEngine::Initialize(env);
+    });
+    Babylon::ScriptLoader loader{runtime};
+    loader.LoadScript("app:///Assets/babylon.es5.js");
+    DispatchAndWait(loader, [&](Napi::Env env) {
+        Napi::Eval(env, R"(
+            (function(nativeInput) {
+                const engine = new BABYLON.NativeEngine();
+                delete engine.getCaps().parallelShaderCompile;
+                const input = new BABYLON.ThinTexture(engine.wrapNativeTexture(nativeInput, false));
+                const renderer = new BABYLON.EffectRenderer(engine);
+                let resolveReady;
+                let rejectReady;
+                const ready = new Promise(function(resolve, reject) {
+                    resolveReady = resolve;
+                    rejectReady = reject;
+                });
+                const effect = new BABYLON.EffectWrapper({
+                    engine: engine,
+                    vertexShader: "attribute vec2 position; varying vec2 uv;\n" +
+                        "void main() { uv = position * 0.5 + 0.5; gl_Position = vec4(position, 0.0, 1.0); }",
+                    fragmentShader: "precision highp float; precision highp sampler2DArray;\n" +
+                        "varying vec2 uv; uniform sampler2DArray source; uniform float slice;\n" +
+                        "void main() { gl_FragColor = texture(source, vec3(uv, slice)); }",
+                    samplers: ["source"],
+                    uniforms: ["slice"],
+                    onCompiled: resolveReady,
+                    onError: function(effect, errors) { rejectReady(new Error(errors)); }
+                });
+                let slice = 0;
+                effect.onApplyObservable.add(function() {
+                    effect.effect.setTexture("source", input);
+                    effect.effect.setFloat("slice", slice);
+                });
+                let internalTexture;
+                let target;
+                function release() {
+                    if (target) {
+                        target.dispose();
+                        target = null;
+                        internalTexture = null;
+                    }
+                }
+                globalThis._outputSwapChain = {
+                    ready: ready,
+                    bind: function(texture, width, height) {
+                        if (target) {
+                            engine.updateWrappedNativeTexture(internalTexture, texture);
+                            return "updated";
+                        }
+                        internalTexture = engine.wrapNativeTexture(texture, false);
+                        target = engine.createRenderTargetTexture(
+                            {width: width, height: height}, {colorAttachment: internalTexture, generateDepthBuffer: false});
+                        target.setTexture(internalTexture);
+                        return "wrapped";
+                    },
+                    render: function(index) {
+                        if (!effect.isReady()) { throw new Error("Shader is not ready"); }
+                        slice = index;
+                        renderer.render(effect, target);
+                    },
+                    release: release,
+                    dispose: function() {
+                        release();
+                        effect.dispose();
+                        renderer.dispose();
+                        input.dispose();
+                        engine.dispose();
+                    }
+                };
+            })
+        )",
+            "external-output-swap-chain.js")
+            .As<Napi::Function>()
+            .Call({inputExternal.CreateForJavaScript(env)});
+    });
+    std::promise<void> compiled;
+    auto compiledFuture = compiled.get_future();
+    DispatchAndWait(loader, [&](Napi::Env env) {
+        const auto ready = env.Global().Get("_outputSwapChain").As<Napi::Object>().Get("ready").As<Napi::Promise>();
+        const auto fulfilled = Napi::Function::New(env, [&](const Napi::CallbackInfo&) {
+            compiled.set_value();
+        });
+        const auto rejected = Napi::Function::New(env, [&](const Napi::CallbackInfo& info) {
+            compiled.set_exception(std::make_exception_ptr(
+                std::runtime_error{Napi::GetErrorString(info[0].As<Napi::Error>())}));
+        });
+        ready.Get("then").As<Napi::Function>().Call(ready, {fulfilled, rejected});
+    });
+    if (compiledFuture.wait_for(std::chrono::seconds{30}) != std::future_status::ready)
     {
-        const uint16_t width = iteration == 0 ? 32 : 48;
-        const uint16_t height = iteration == 0 ? 24 : 36;
-        const std::array<float, 4> color = iteration == 0
-                                               ? std::array<float, 4>{1.0f, 0.0f, 0.0f, 1.0f}
-                                               : std::array<float, 4>{0.0f, 1.0f, 0.0f, 1.0f};
-        const std::array<uint8_t, 4> expected = iteration == 0
-                                                    ? std::array<uint8_t, 4>{0, 0, 255, 255}
-                                                    : std::array<uint8_t, 4>{0, 255, 0, 255};
+        ADD_FAILURE() << "Timed out compiling the swap-chain sampling shader";
+        std::quick_exit(1);
+    }
+    ASSERT_NO_THROW(compiledFuture.get());
+    device.FinishRenderingCurrentFrame();
+
+    for (const bool waitable : {false, true})
+    {
+        SCOPED_TRACE(waitable ? "waitable swap chain" : "non-waitable swap chain");
+        auto swapChain = CreateOutputSwapChain(device.GetPlatformInfo().Device, window.get(), waitable);
+        std::unique_ptr<ExternalTexture> externalTexture;
+        for (uint32_t iteration = 0; iteration < colors.size(); ++iteration)
         {
+            SCOPED_TRACE(iteration);
+            device.StartRenderingCurrentFrame();
+            const uint16_t width = iteration < 2 ? 32 : 48;
+            const uint16_t height = iteration < 2 ? 24 : 36;
+            const auto& color = colors[iteration];
+            const std::array<uint8_t, 4> expected{color.B, color.G, color.R, color.A};
             winrt::com_ptr<ID3D11Texture2D> backBuffer;
             ASSERT_HRESULT_SUCCEEDED(swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), backBuffer.put_void()));
             D3D11_TEXTURE2D_DESC desc{};
@@ -362,8 +475,24 @@ TEST(ExternalTextureD3D11, OutputOnlySwapChainRenderResizeAndPresent)
             ASSERT_NE(desc.BindFlags & D3D11_BIND_RENDER_TARGET, 0u);
             ASSERT_EQ(desc.BindFlags & D3D11_BIND_SHADER_RESOURCE, 0u);
 
-            ExternalTexture externalTexture{backBuffer.get()};
-            ClearWrappedTexture(runtime, externalTexture, width, height, color);
+            if (externalTexture)
+            {
+                externalTexture->Update(backBuffer.get());
+            }
+            else
+            {
+                externalTexture = std::make_unique<ExternalTexture>(backBuffer.get());
+            }
+            DispatchAndWait(loader, [&](Napi::Env env) {
+                const auto test = env.Global().Get("_outputSwapChain").As<Napi::Object>();
+                const auto value = externalTexture->CreateForJavaScript(env);
+                auto* texture = value.As<Napi::Pointer<Babylon::Graphics::Texture>>().Get();
+                EXPECT_NE(texture->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY, 0u);
+                const auto result = test.Get("bind").As<Napi::Function>().Call(test,
+                    {value, Napi::Number::New(env, width), Napi::Number::New(env, height)});
+                EXPECT_EQ(result.As<Napi::String>().Utf8Value(), iteration == 1 ? "updated" : "wrapped");
+                test.Get("render").As<Napi::Function>().Call(test, {Napi::Number::New(env, iteration)});
+            });
             device.FinishRenderingCurrentFrame();
 
             const auto pixels = Helpers::ReadPixels(device.GetPlatformInfo(), backBuffer.get(), width, height);
@@ -377,20 +506,37 @@ TEST(ExternalTextureD3D11, OutputOnlySwapChainRenderResizeAndPresent)
                 }
             }
             EXPECT_EQ(swapChain->Present(0, 0), S_OK);
-        }
 
-        device.StartRenderingCurrentFrame();
-        Babylon::Graphics::FrameBuffer defaultBuffer{context, BGFX_INVALID_HANDLE, 0, 0, true, true, true};
-        defaultBuffer.Clear(*context.GetActiveEncoder(), BGFX_CLEAR_COLOR, 0, 0, 0, 1, 1, 0);
-        device.FinishRenderingCurrentFrame();
-        if (iteration == 0)
-        {
-            ASSERT_HRESULT_SUCCEEDED(swapChain->ResizeBuffers(0, 48, 36, DXGI_FORMAT_UNKNOWN, 0));
             device.StartRenderingCurrentFrame();
+            if (iteration != 0)
+            {
+                DispatchAndWait(loader, [&](Napi::Env env) {
+                    const auto test = env.Global().Get("_outputSwapChain").As<Napi::Object>();
+                    test.Get("release").As<Napi::Function>().Call(test, {});
+                });
+                externalTexture.reset();
+            }
+            backBuffer = nullptr;
+            Babylon::Graphics::FrameBuffer defaultBuffer{context, BGFX_INVALID_HANDLE, 0, 0, true, true, true};
+            defaultBuffer.Clear(*context.GetActiveEncoder(), BGFX_CLEAR_COLOR, 0, 0, 0, 1, 1, 0);
+            device.FinishRenderingCurrentFrame();
+            if (iteration == 1)
+            {
+                const UINT flags = waitable ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0;
+                ASSERT_HRESULT_SUCCEEDED(swapChain->ResizeBuffers(0, 48, 36, DXGI_FORMAT_UNKNOWN, flags));
+            }
         }
+        swapChain = nullptr;
     }
 
-    swapChain = nullptr;
+    device.StartRenderingCurrentFrame();
+    DispatchAndWait(loader, [&](Napi::Env env) {
+        const auto test = env.Global().Get("_outputSwapChain").As<Napi::Object>();
+        test.Get("dispose").As<Napi::Function>().Call(test, {});
+        env.Global().Set("_outputSwapChain", env.Undefined());
+    });
+    device.FinishRenderingCurrentFrame();
+#endif
 }
 
 TEST(ExternalTextureD3D11, BabylonJsWrapsOutputOnlyRenderTarget)
