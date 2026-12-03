@@ -386,6 +386,104 @@ TEST(NativeXrImageTracking, PixelBufferDetachedDuringValidationRejects)
     }
 }
 
+TEST(NativeXrImageTracking, PixelBufferDetachedBeforeTheRequestRejects)
+{
+    // A detached buffer holds no bytes. Where the engine cannot detach, an empty array stands in.
+    const std::string data{"data: (function () { var bytes = new Uint8Array(16); if (bytes.buffer.transfer) { bytes.buffer.transfer(); "
+        "return bytes; } return new Uint8Array(0); })()"};
+    ExpectRejected(TrackedImage(Image(data)), "RangeError");
+}
+
+TEST(NativeXrImageTracking, TypedArrayPropertiesAreNeverRead)
+{
+    // WebIDL reads a buffer source from its internal slots. An own property that shadows a
+    // %TypedArray%.prototype accessor is not consulted, whether it throws or lies.
+    const std::string thrower{THROW_MARKED};
+    const auto shadowed = [](const std::string& descriptors) {
+        return "data: Object.defineProperties(new Uint8Array(16), { " + descriptors + " })";
+    };
+    std::vector<std::string> shadows{};
+    std::string everyAccessor{};
+    for (const char* name : {"length", "byteOffset", "byteLength", "buffer", "constructor", "BYTES_PER_ELEMENT"})
+    {
+        const std::string accessor{std::string{name} + ": { get: function () " + thrower + " }"};
+        shadows.push_back(accessor);
+        everyAccessor += accessor + ", ";
+    }
+    shadows.push_back(everyAccessor + "[Symbol.toStringTag]: { get: function () " + thrower + " }");
+    shadows.push_back("length: { value: 4294967295 }, byteOffset: { value: 4294967295 }, byteLength: { value: 4294967295 }, "
+        "buffer: { value: new ArrayBuffer(1) }, constructor: { value: Float64Array }");
+    shadows.push_back("buffer: { value: null }, constructor: { value: { name: 5 } }");
+    for (const auto& shadow : shadows)
+    {
+        for (const auto& settlement : SettleOptions(TrackedImage(Image(shadowed(shadow)))))
+        {
+            EXPECT_FALSE(settlement.escaped) << shadow;
+            EXPECT_TRUE(settlement.completed) << shadow;
+            EXPECT_FALSE(settlement.exceptionPending) << shadow;
+            EXPECT_EQ(settlement.requestCount, 1u) << shadow;
+            EXPECT_EQ(settlement.state, "resolved") << shadow;
+        }
+    }
+    // A subclass instance, and an array whose prototype was replaced, are still typed arrays.
+    for (const char* data : {"data: new (function () { class Pixels extends Uint8Array {} return Pixels; }())(16)",
+        "data: Object.setPrototypeOf(new Uint8Array(16), null)",
+        "data: Object.setPrototypeOf(new Uint8Array(16), { get length() { throw 5; }, get buffer() { throw 5; } })"})
+    {
+        for (const auto& settlement : SettleOptions(TrackedImage(Image(data))))
+        {
+            EXPECT_TRUE(settlement.completed) << data;
+            EXPECT_EQ(settlement.requestCount, 1u) << data;
+            EXPECT_EQ(settlement.state, "resolved") << data;
+        }
+    }
+
+    // The snapshot is the view the array really has, not the one its properties describe.
+    xr::System::Session::ImageTrackingRequest snapshot;
+    RunImageTest([&](Napi::Env env) {
+        const auto request{Napi::Eval(env, R"((function () {
+            var bytes = new Uint8Array(24);
+            for (var i = 0; i < bytes.length; i++) { bytes[i] = i; }
+            var view = new Uint8Array(bytes.buffer, 4, 16);
+            Object.defineProperties(view, {
+                length: { value: 24 }, byteLength: { value: 24 }, byteOffset: { value: 0 },
+                buffer: { value: new Uint8Array(24).buffer }
+            });
+            return { image: { data: view, width: 2, height: 2, depth: 1 }, widthInMeters: 0.25 };
+        })())", "request.js")};
+        snapshot = Babylon::Plugins::CreateImageTrackingRequest(request);
+    });
+    ASSERT_EQ(snapshot.data->size(), 16u);
+    EXPECT_EQ(snapshot.stride, 8u);
+    for (size_t i = 0; i < snapshot.data->size(); ++i)
+    {
+        EXPECT_EQ((*snapshot.data)[i], i + 4);
+    }
+}
+
+TEST(NativeXrImageTracking, ObjectsPosingAsTypedArraysReject)
+{
+    const std::string thrower{THROW_MARKED};
+    for (const std::string data : {
+        // A Proxy has no typed array slots, whatever its target is and whatever its traps answer.
+        std::string{"new Proxy(new Uint8Array(16), {})"},
+        "new Proxy(new Uint8Array(16), { get: function () " + thrower + " })",
+        "new Proxy(new Uint8Array(16), { get: function () " + thrower + ", getPrototypeOf: function () " + thrower +
+            ", getOwnPropertyDescriptor: function () " + thrower + ", has: function () " + thrower + " })",
+        // Objects that only look like one to a check made through properties.
+        std::string{"{ constructor: Uint8Array, length: 16, byteOffset: 0, byteLength: 16, buffer: new ArrayBuffer(16) }"},
+        std::string{"{ constructor: { name: 'Uint8Array' }, length: 16, byteOffset: 0, buffer: new ArrayBuffer(16) }"},
+        std::string{"Object.create(Uint8Array.prototype)"},
+        std::string{"Object.create(new Uint8Array(16))"},
+        "{ get constructor() " + thrower + " }",
+        std::string{"new DataView(new ArrayBuffer(16))"},
+        // A buffer source must not be shared unless the interface allows it.
+        std::string{"typeof SharedArrayBuffer === 'function' ? new Uint8Array(new SharedArrayBuffer(16)) : null"}})
+    {
+        ExpectRejected(TrackedImage(Image("data: " + data)), "TypeError");
+    }
+}
+
 TEST(NativeXrImageTracking, NativeAndPendingExceptionsReject)
 {
     auto settlement{Settle([](Napi::Env) -> size_t { throw std::runtime_error{"native failure"}; })};
