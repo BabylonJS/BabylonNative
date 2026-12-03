@@ -4,8 +4,8 @@
 #include <napi/js_native_api.h>
 
 #include <algorithm>
-#include <stdexcept>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -40,9 +40,8 @@ namespace {
 #if defined(JSR_NAPI_ENGINE_CHAKRA)
 void ThrowIfChakraFailed(JsErrorCode error) {
   if (error != JsNoError) {
-    throw std::runtime_error(
-        "Chakra call failed with error code " +
-        std::to_string(static_cast<int>(error)));
+    throw std::runtime_error("Chakra call failed with error code " +
+                             std::to_string(static_cast<int>(error)));
   }
 }
 #endif
@@ -82,11 +81,12 @@ class JsRuntimeHostEnvHolder : public IEnvHolder {
     create_params.array_buffer_allocator = allocator_.get();
     isolate_ = v8::Isolate::New(create_params);
 
-    // The host runs its own V8 isolate in this process, so V8 enforces multi-isolate locking.
-    // Hold a Locker + Isolate::Scope for this holder's entire lifetime so all subsequent
-    // Node-API/V8 access on this thread (running the test script, native callbacks, teardown) is
-    // properly locked and scoped to our isolate -- otherwise V8 aborts with "Entering the V8 API
-    // without proper locking in place".
+    // The host runs its own V8 isolate in this process, so V8 enforces
+    // multi-isolate locking. Hold a Locker + Isolate::Scope for this holder's
+    // entire lifetime so all subsequent Node-API/V8 access on this thread
+    // (running the test script, native callbacks, teardown) is properly locked
+    // and scoped to our isolate -- otherwise V8 aborts with "Entering the V8
+    // API without proper locking in place".
     locker_ = std::make_unique<v8::Locker>(isolate_);
     isolate_scope_ = std::make_unique<v8::Isolate::Scope>(isolate_);
 
@@ -123,14 +123,12 @@ class JsRuntimeHostEnvHolder : public IEnvHolder {
       ThrowIfChakraFailed(JsSetPromiseContinuationCallback(
           [](JsValueRef task, void* callbackState) {
             ThrowIfChakraFailed(JsAddRef(task, nullptr));
-            static_cast<NodeLiteTaskRunner*>(callbackState)->PostTask(
-                [task]() {
-                  JsValueRef undefined{};
-                  ThrowIfChakraFailed(JsGetUndefinedValue(&undefined));
-                  ThrowIfChakraFailed(
-                      JsCallFunction(task, &undefined, 1, nullptr));
-                  ThrowIfChakraFailed(JsRelease(task, nullptr));
-                });
+            static_cast<NodeLiteTaskRunner*>(callbackState)->PostTask([task]() {
+              JsValueRef undefined{};
+              ThrowIfChakraFailed(JsGetUndefinedValue(&undefined));
+              ThrowIfChakraFailed(JsCallFunction(task, &undefined, 1, nullptr));
+              ThrowIfChakraFailed(JsRelease(task, nullptr));
+            });
           },
           task_runner_.get()));
       env_ = Napi::Attach();
@@ -181,20 +179,23 @@ class JsRuntimeHostEnvHolder : public IEnvHolder {
     }
 #elif defined(JSR_NAPI_ENGINE_V8)
     if (env_ != nullptr && isolate_ != nullptr) {
-      // Still locked + isolate-scoped on this thread via locker_/isolate_scope_ (held members).
+      // Still locked + isolate-scoped on this thread via locker_/isolate_scope_
+      // (held members).
       v8::HandleScope handle_scope(isolate_);
       v8::Local<v8::Context> context = context_.Get(isolate_);
       v8::Context::Scope context_scope(context);
 
       if (onUnhandledError_) {
         bool hasPending = false;
-        if (napi_is_exception_pending(env_, &hasPending) == napi_ok && hasPending) {
+        if (napi_is_exception_pending(env_, &hasPending) == napi_ok &&
+            hasPending) {
           napi_value error{};
           if (napi_get_and_clear_last_exception(env_, &error) == napi_ok) {
-            // onUnhandledError_ may invoke the in-process fatal handler, which throws
-            // NodeLiteFatalError. A destructor must not let that escape (std::terminate). Real
-            // test errors are reported synchronously via ExitOnException; this is a best-effort
-            // fallback for anything still pending at teardown.
+            // onUnhandledError_ may invoke the in-process fatal handler, which
+            // throws NodeLiteFatalError. A destructor must not let that escape
+            // (std::terminate). Real test errors are reported synchronously via
+            // ExitOnException; this is a best-effort fallback for anything
+            // still pending at teardown.
             try {
               onUnhandledError_(env_, error);
             } catch (...) {
@@ -327,12 +328,15 @@ class JsRuntimeHostEnvHolder : public IEnvHolder {
     if (quickjs_rejections_.empty()) {
       return false;
     }
-    // There is no public JSValue-to-napi_value conversion, so hand the reason over through a
-    // temporary global property.
+    // There is no public JSValue-to-napi_value conversion, so hand the reason
+    // over through a temporary global property.
     constexpr const char* kReasonProperty = "__nodeLiteUnhandledRejection";
     JSValue global = JS_GetGlobalObject(context_);
-    JS_SetPropertyStr(context_, global, kReasonProperty,
-                      JS_DupValue(context_, quickjs_rejections_.front().reason));
+    JS_SetPropertyStr(
+        context_,
+        global,
+        kReasonProperty,
+        JS_DupValue(context_, quickjs_rejections_.front().reason));
     JS_FreeValue(context_, global);
     FreeQuickJsRejections();
     napi_value napiGlobal = NodeApi::GetGlobal(env_);
@@ -351,8 +355,9 @@ class JsRuntimeHostEnvHolder : public IEnvHolder {
     NODE_LITE_CALL(napi_get_element(env, rejections, 0, reason));
     return true;
 #else
-    // The in-box Chakra (chakra.dll) has no promise rejection tracking API, and JavaScriptCore
-    // only has private SPI for it, so unhandled rejections are not detected on these engines.
+    // The in-box Chakra (chakra.dll) has no promise rejection tracking API, and
+    // JavaScriptCore only has private SPI for it, so unhandled rejections are
+    // not detected on these engines.
     (void)reason;
     return false;
 #endif
@@ -368,10 +373,9 @@ class JsRuntimeHostEnvHolder : public IEnvHolder {
     v8::Local<v8::Promise> promise = message.GetPromise();
     switch (message.GetEvent()) {
       case v8::kPromiseRejectWithNoHandler:
-        holder->v8_rejections_.push_back(
-            V8Rejection{v8::Global<v8::Promise>(holder->isolate_, promise),
-                        v8::Global<v8::Value>(holder->isolate_,
-                                              message.GetValue())});
+        holder->v8_rejections_.push_back(V8Rejection{
+            v8::Global<v8::Promise>(holder->isolate_, promise),
+            v8::Global<v8::Value>(holder->isolate_, message.GetValue())});
         break;
       case v8::kPromiseHandlerAddedAfterReject:
         holder->v8_rejections_.erase(
@@ -395,15 +399,16 @@ class JsRuntimeHostEnvHolder : public IEnvHolder {
     auto& rejections =
         static_cast<JsRuntimeHostEnvHolder*>(opaque)->quickjs_rejections_;
     if (!is_handled) {
-      rejections.push_back(
-          QuickJsRejection{JS_DupValue(ctx, promise), JS_DupValue(ctx, reason)});
+      rejections.push_back(QuickJsRejection{JS_DupValue(ctx, promise),
+                                            JS_DupValue(ctx, reason)});
       return;
     }
-    auto it = std::find_if(
-        rejections.begin(), rejections.end(),
-        [&promise](const QuickJsRejection& rejection) {
-          return JS_VALUE_GET_PTR(rejection.promise) == JS_VALUE_GET_PTR(promise);
-        });
+    auto it = std::find_if(rejections.begin(),
+                           rejections.end(),
+                           [&promise](const QuickJsRejection& rejection) {
+                             return JS_VALUE_GET_PTR(rejection.promise) ==
+                                    JS_VALUE_GET_PTR(promise);
+                           });
     if (it != rejections.end()) {
       JS_FreeValue(ctx, it->promise);
       JS_FreeValue(ctx, it->reason);
@@ -420,9 +425,10 @@ class JsRuntimeHostEnvHolder : public IEnvHolder {
   }
 #elif defined(JSR_NAPI_ENGINE_HERMES)
   void InstallHermesRejectionTracker() {
-    // The tracker reports a rejection as unhandled from a setTimeout callback, and reports it as
-    // handled again if a handler is attached later. allRejections is needed because by default
-    // it only tracks ReferenceError and TypeError.
+    // The tracker reports a rejection as unhandled from a setTimeout callback,
+    // and reports it as handled again if a handler is attached later.
+    // allRejections is needed because by default it only tracks ReferenceError
+    // and TypeError.
     constexpr const char* kInstallTracker = R"(
 (function () {
   const pending = new Map();
@@ -440,11 +446,13 @@ class JsRuntimeHostEnvHolder : public IEnvHolder {
     NodeApiEnvScope env_scope{env_};
     NodeApiHandleScope handle_scope{env_};
     napi_env env = env_;
-    // Pass a source URL so this uses jsr_run_script: Hermes exports the 3-argument
-    // napi_run_script, not the 4-argument one the shared header declares.
-    napi_value take = NodeApi::RunScript(env, kInstallTracker,
-                                         "node_lite_rejection_tracker.js");
-    NODE_LITE_CALL(napi_create_reference(env, take, 1, &hermes_take_rejections_));
+    // Pass a source URL so this uses jsr_run_script: Hermes exports the
+    // 3-argument napi_run_script, not the 4-argument one the shared header
+    // declares.
+    napi_value take = NodeApi::RunScript(
+        env, kInstallTracker, "node_lite_rejection_tracker.js");
+    NODE_LITE_CALL(
+        napi_create_reference(env, take, 1, &hermes_take_rejections_));
   }
 #endif
 
@@ -464,7 +472,8 @@ class JsRuntimeHostEnvHolder : public IEnvHolder {
     v8::Global<v8::Value> reason;
   };
   std::vector<V8Rejection> v8_rejections_{};
-  // SetPromiseRejectCallback takes no user data, so the callback finds its holder through this.
+  // SetPromiseRejectCallback takes no user data, so the callback finds its
+  // holder through this.
   static inline thread_local JsRuntimeHostEnvHolder* v8_rejection_holder_{};
 #elif defined(JSR_NAPI_ENGINE_QUICKJS)
   JSRuntime* runtime_{};
@@ -492,9 +501,7 @@ std::unique_ptr<IEnvHolder> CreateEnvHolder(
     std::function<void(napi_env, napi_value)> onUnhandledError,
     std::string executablePath) {
   return std::make_unique<JsRuntimeHostEnvHolder>(
-      std::move(taskRunner),
-      std::move(onUnhandledError),
-      executablePath);
+      std::move(taskRunner), std::move(onUnhandledError), executablePath);
 }
 
 }  // namespace node_api_tests

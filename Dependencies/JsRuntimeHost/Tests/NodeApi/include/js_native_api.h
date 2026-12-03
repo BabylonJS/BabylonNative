@@ -15,7 +15,7 @@ typedef node_api_nogc_finalize node_api_basic_finalize;
 // The shared header replaces the standard three-argument napi_run_script with
 // a four-argument variant that adds source_url, which Chakra and V8
 // dereference unconditionally.
-#define napi_run_script(env, script, result) \
+#define napi_run_script(env, script, result)                                   \
   napi_run_script((env), (script), "", (result))
 
 #endif  // NODE_API_TESTS_JS_NATIVE_API_H_

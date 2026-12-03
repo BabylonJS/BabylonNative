@@ -17,11 +17,12 @@ namespace {
 
 fs::path GetExecutablePath(const char* argv0) {
 #if defined(_WIN32)
-  // argv[0] is the command as typed, which omits ".exe" when launched by bare name.
+  // argv[0] is the command as typed, which omits ".exe" when launched by bare
+  // name.
   std::wstring path(MAX_PATH, L'\0');
   for (;;) {
-    DWORD length = ::GetModuleFileNameW(nullptr, path.data(),
-                                        static_cast<DWORD>(path.size()));
+    DWORD length = ::GetModuleFileNameW(
+        nullptr, path.data(), static_cast<DWORD>(path.size()));
     if (length == 0) {
       return {};
     }
@@ -71,22 +72,21 @@ int main(int argc, char** argv) {
 
   fs::path node_lite_path = ResolveNodeLitePath(exe_path);
   if (!fs::exists(node_lite_path)) {
-    std::cerr << "Error: Cannot find node_lite executable at "
-              << node_lite_path << std::endl;
+    std::cerr << "Error: Cannot find node_lite executable at " << node_lite_path
+              << std::endl;
     return EXIT_FAILURE;
   }
 
   node_api_tests::NodeApiTestConfig config{};
   config.js_root = js_root;
   config.run_script =
-      [node_lite_path](const fs::path& script_path)
-          -> node_api_tests::ProcessResult {
-    // Scripts finish in well under a second; this only stops a hung one from holding CI until
-    // the job's own timeout.
+      [node_lite_path](
+          const fs::path& script_path) -> node_api_tests::ProcessResult {
+    // Scripts finish in well under a second; this only stops a hung one from
+    // holding CI until the job's own timeout.
     constexpr std::chrono::seconds kScriptTimeout{60};
-    return node_api_tests::SpawnSync(node_lite_path.string(),
-                                     {script_path.string()},
-                                     kScriptTimeout);
+    return node_api_tests::SpawnSync(
+        node_lite_path.string(), {script_path.string()}, kScriptTimeout);
   };
   config.enabled_native_suites =
       node_api_tests::ParseNativeSuites(NODE_API_AVAILABLE_NATIVE_TESTS);

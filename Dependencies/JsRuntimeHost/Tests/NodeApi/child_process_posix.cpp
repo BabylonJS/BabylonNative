@@ -1,8 +1,5 @@
 #include "child_process.h"
 
-#include <cerrno>
-#include <climits>
-#include <cstdlib>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -10,7 +7,10 @@
 #include <unistd.h>
 #include <algorithm>
 #include <cassert>
+#include <cerrno>
+#include <climits>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -52,7 +52,8 @@ ProcessResult SpawnSync(std::string_view /*command*/,
                         std::optional<std::chrono::milliseconds> /*timeout*/) {
   ProcessResult result{};
   result.status = -1;
-  result.std_error = "child_process.spawnSync is not supported on this platform.";
+  result.std_error =
+      "child_process.spawnSync is not supported on this platform.";
   result.std_output.clear();
   return result;
 }
@@ -69,7 +70,11 @@ namespace {
 
 using Deadline = std::optional<std::chrono::steady_clock::time_point>;
 
-bool DrainPipes(int out_fd, int err_fd, std::string* out, std::string* err, Deadline deadline);
+bool DrainPipes(int out_fd,
+                int err_fd,
+                std::string* out,
+                std::string* err,
+                Deadline deadline);
 void ExitOnError(const char* message, posix_spawn_file_actions_t* actions);
 
 }  // namespace
@@ -108,14 +113,16 @@ ProcessResult SpawnSync(std::string_view command,
   }
   argv.push_back(nullptr);
 
-  // Descendants inherit the pipe write ends, so a timeout has to end the whole process tree or
-  // DrainPipes never sees EOF. A process group of its own lets one kill() reach all of them.
+  // Descendants inherit the pipe write ends, so a timeout has to end the whole
+  // process tree or DrainPipes never sees EOF. A process group of its own lets
+  // one kill() reach all of them.
   posix_spawnattr_t attr;
   VerifyElseExitWithCleanup(posix_spawnattr_init(&attr) == 0, &actions);
   if (timeout) {
-    VerifyElseExitWithCleanup(posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP) == 0,
+    VerifyElseExitWithCleanup(
+        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP) == 0, &actions);
+    VerifyElseExitWithCleanup(posix_spawnattr_setpgroup(&attr, 0) == 0,
                               &actions);
-    VerifyElseExitWithCleanup(posix_spawnattr_setpgroup(&attr, 0) == 0, &actions);
   }
 
   pid_t pid;
@@ -126,20 +133,28 @@ ProcessResult SpawnSync(std::string_view command,
   posix_spawnattr_destroy(&attr);
   posix_spawn_file_actions_destroy(&actions);
 
-  // Close the write ends of the pipes, then drain both read ends concurrently while the child
-  // runs. Waiting first deadlocks as soon as the child writes more than a pipe buffer (16 KiB on
-  // macOS, 64 KiB on Linux): it blocks on write while the parent blocks in waitpid.
+  // Close the write ends of the pipes, then drain both read ends concurrently
+  // while the child runs. Waiting first deadlocks as soon as the child writes
+  // more than a pipe buffer (16 KiB on macOS, 64 KiB on Linux): it blocks on
+  // write while the parent blocks in waitpid.
   close(stdout_pipe[1]);
   close(stderr_pipe[1]);
   Deadline deadline;
   if (timeout) {
     deadline = std::chrono::steady_clock::now() + *timeout;
   }
-  const bool timed_out =
-      !DrainPipes(stdout_pipe[0], stderr_pipe[0], &result.std_output, &result.std_error, deadline);
+  const bool timed_out = !DrainPipes(stdout_pipe[0],
+                                     stderr_pipe[0],
+                                     &result.std_output,
+                                     &result.std_error,
+                                     deadline);
   if (timed_out) {
     kill(-pid, SIGKILL);
-    DrainPipes(stdout_pipe[0], stderr_pipe[0], &result.std_output, &result.std_error, {});
+    DrainPipes(stdout_pipe[0],
+               stderr_pipe[0],
+               &result.std_output,
+               &result.std_error,
+               {});
   }
 
   int wait_status;
@@ -180,10 +195,14 @@ ProcessResult SpawnSync(std::string_view command,
 
 namespace {
 
-// Reads out_fd and err_fd to EOF, servicing whichever has data, so neither side can fill its
-// pipe buffer and stall the child while the other is idle. Returns false if `deadline` passes
-// first.
-bool DrainPipes(int out_fd, int err_fd, std::string* out, std::string* err, Deadline deadline) {
+// Reads out_fd and err_fd to EOF, servicing whichever has data, so neither side
+// can fill its pipe buffer and stall the child while the other is idle. Returns
+// false if `deadline` passes first.
+bool DrainPipes(int out_fd,
+                int err_fd,
+                std::string* out,
+                std::string* err,
+                Deadline deadline) {
   struct Sink {
     int fd;
     std::string* target;
@@ -209,14 +228,16 @@ bool DrainPipes(int out_fd, int err_fd, std::string* out, std::string* err, Dead
       if (remaining.count() <= 0) {
         return false;
       }
-      poll_timeout = static_cast<int>(std::min<long long>(remaining.count(), INT_MAX));
+      poll_timeout =
+          static_cast<int>(std::min<long long>(remaining.count(), INT_MAX));
     }
     if (poll(fds, count, poll_timeout) < 0) {
       if (errno == EINTR) continue;
       ExitOnError("poll", nullptr);
     }
     for (nfds_t i = 0; i < count; ++i) {
-      if (fds[i].revents == 0) continue;  // POLLIN, POLLHUP and POLLERR all mean "read now"
+      if (fds[i].revents == 0)
+        continue;  // POLLIN, POLLHUP and POLLERR all mean "read now"
       ssize_t bytesRead = read(fds[i].fd, buffer, sizeof(buffer));
       if (bytesRead > 0) {
         owners[i]->target->append(buffer, static_cast<size_t>(bytesRead));

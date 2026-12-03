@@ -18,7 +18,8 @@ struct NodeApiTestConfig {
   std::function<ProcessResult(const std::filesystem::path&)> run_script;
   // Addon directories built for this engine.
   std::unordered_set<std::string> enabled_native_suites;
-  // Every addon directory the harness knows, including ones this engine cannot load.
+  // Every addon directory the harness knows, including ones this engine cannot
+  // load.
   std::unordered_set<std::string> all_native_suites;
 };
 

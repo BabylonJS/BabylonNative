@@ -71,13 +71,14 @@ class NodeApiTestFixture : public TestFixtureBase {
     ASSERT_TRUE(static_cast<bool>(config.run_script))
         << "Node-API test runner is not configured.";
 
-    // A script ending in '/' names an addon directory that is not built for the engine, so every
-    // script that loads it is skipped.
+    // A script ending in '/' names an addon directory that is not built for the
+    // engine, so every script that loads it is skipped.
     struct Exclusion {
       const char* script;
       bool applies;
       const char* reason;
-      // nullptr only for limitations of the test runner rather than Node-API defects.
+      // nullptr only for limitations of the test runner rather than Node-API
+      // defects.
       const char* issue;
     };
 #if defined(JSR_NAPI_ENGINE_V8)
@@ -112,15 +113,20 @@ class NodeApiTestFixture : public TestFixtureBase {
 #endif
     // Each engine's known Node-API defects are tracked in one issue.
 #if defined(JSR_NAPI_ENGINE_V8)
-    static constexpr const char* kEngineIssue = "https://github.com/BabylonJS/BabylonNative/issues/2125";
+    static constexpr const char* kEngineIssue =
+        "https://github.com/BabylonJS/BabylonNative/issues/2125";
 #elif defined(JSR_NAPI_ENGINE_HERMES)
-    static constexpr const char* kEngineIssue = "https://github.com/BabylonJS/BabylonNative/issues/2126";
+    static constexpr const char* kEngineIssue =
+        "https://github.com/BabylonJS/BabylonNative/issues/2126";
 #elif defined(JSR_NAPI_ENGINE_CHAKRA)
-    static constexpr const char* kEngineIssue = "https://github.com/BabylonJS/BabylonNative/issues/2127";
+    static constexpr const char* kEngineIssue =
+        "https://github.com/BabylonJS/BabylonNative/issues/2127";
 #elif defined(JSR_NAPI_ENGINE_QUICKJS)
-    static constexpr const char* kEngineIssue = "https://github.com/BabylonJS/BabylonNative/issues/2128";
+    static constexpr const char* kEngineIssue =
+        "https://github.com/BabylonJS/BabylonNative/issues/2128";
 #elif defined(JSR_NAPI_ENGINE_JAVASCRIPTCORE)
-    static constexpr const char* kEngineIssue = "https://github.com/BabylonJS/BabylonNative/issues/2129";
+    static constexpr const char* kEngineIssue =
+        "https://github.com/BabylonJS/BabylonNative/issues/2129";
 #else
 #error "Unknown Node-API engine"
 #endif
@@ -137,145 +143,178 @@ class NodeApiTestFixture : public TestFixtureBase {
         "Hermes runs a napi_wrap finalizer only at env shutdown, not on "
         "garbage collection, when a result reference is requested";
     static constexpr Exclusion kExclusions[] = {
-        {"test_date/", kChakra || kJavaScriptCore,
+        {"test_date/",
+         kChakra || kJavaScriptCore,
          "the engine has no napi_create_date, napi_is_date or "
          "napi_get_date_value",
          kEngineIssue},
-        {"test_general/", kQuickJS,
+        {"test_general/",
+         kQuickJS,
          "QuickJS has no napi_add_finalizer or napi_adjust_external_memory",
          kEngineIssue},
-        {"test_general/test.js", kV8,
+        {"test_general/test.js",
+         kV8,
          "V8 napi_get_version reports 9, and napi_wrap aborts on objects not "
          "created by napi_define_class",
          kEngineIssue},
-        {"test_function/test.js", kV8, kV8WrapAbort,
+        {"test_function/test.js", kV8, kV8WrapAbort, kEngineIssue},
+        {"test_general/testEnvCleanup.js", kV8, kV8WrapAbort, kEngineIssue},
+        {"test_general/testFinalizer.js", kV8, kV8WrapAbort, kEngineIssue},
+        {"test_reference_double_free/test_wrap.js",
+         kV8,
+         kV8WrapAbort,
          kEngineIssue},
-        {"test_general/testEnvCleanup.js", kV8, kV8WrapAbort,
-         kEngineIssue},
-        {"test_general/testFinalizer.js", kV8, kV8WrapAbort,
-         kEngineIssue},
-        {"test_reference_double_free/test_wrap.js", kV8, kV8WrapAbort,
-         kEngineIssue},
-        {"test_general/testNapiRun.js", kV8,
-         "V8 napi_run_script aborts on a non-string script instead of returning "
+        {"test_general/testNapiRun.js",
+         kV8,
+         "V8 napi_run_script aborts on a non-string script instead of "
+         "returning "
          "napi_string_expected",
          kEngineIssue},
-        {"test_general/testNapiRun.js", kHermes,
+        {"test_general/testNapiRun.js",
+         kHermes,
          "Hermes exports the 3-argument napi_run_script, but the shared header "
          "declares the 4-argument variant",
          kEngineIssue},
-        {"7_factory_wrap/test.js", kHermes, kHermesWrapFinalizer,
+        {"7_factory_wrap/test.js", kHermes, kHermesWrapFinalizer, kEngineIssue},
+        {"8_passing_wrapped/test.js",
+         kHermes,
+         kHermesWrapFinalizer,
          kEngineIssue},
-        {"8_passing_wrapped/test.js", kHermes, kHermesWrapFinalizer,
-         kEngineIssue},
-        {"test_constructor/test.js", kHermes,
+        {"test_constructor/test.js",
+         kHermes,
          "read-only and getter-only assignment errors use non-V8 message text",
          kEngineIssue},
-        {"test_constructor/test.js", kChakra || kQuickJS,
+        {"test_constructor/test.js",
+         kChakra || kQuickJS,
          "napi_define_class dereferences a NULL properties array (crash); "
          "read-only assignment errors also use non-V8 message text",
          kEngineIssue},
-        {"test_constructor/test_null.js", kChakra || kQuickJS || kJavaScriptCore,
+        {"test_constructor/test_null.js",
+         kChakra || kQuickJS || kJavaScriptCore,
          kDefineClassNullProperties,
          kEngineIssue},
-        {"test_number/test.js", kChakra || kQuickJS, kInt64Overflow,
+        {"test_number/test.js",
+         kChakra || kQuickJS,
+         kInt64Overflow,
          kEngineIssue},
-        {"test_conversions/test.js", kChakra,
+        {"test_conversions/test.js",
+         kChakra,
          "Chakra does not clear the last error on success, and string getters "
          "check the length pointer before the value type",
          kEngineIssue},
-        {"test_dataview/test.js", kChakra,
+        {"test_dataview/test.js",
+         kChakra,
          "Chakra napi_get_dataview_info only accepts DataViews created by "
          "napi_create_dataview",
          kEngineIssue},
-        {"test_function/test.js", kChakra,
+        {"test_function/test.js",
+         kChakra,
          "Chakra napi_create_function accepts a NULL callback, and returning "
          "from a callback with an exception pending crashes",
          kEngineIssue},
-        {"test_general/testFinalizer.js", kChakra,
+        {"test_general/testFinalizer.js",
+         kChakra,
          "Chakra napi_add_finalizer is not implemented",
          kEngineIssue},
-        {"test_general/testInstanceOf.js", kChakra,
+        {"test_general/testInstanceOf.js",
+         kChakra,
          "Chakra napi_instanceof ignores Symbol.hasInstance",
          kEngineIssue},
-        {"test_general/testNapiRun.js", kChakra,
+        {"test_general/testNapiRun.js",
+         kChakra,
          "Chakra napi_run_script returns napi_invalid_arg instead of "
          "napi_string_expected for a non-string script",
          kEngineIssue},
-        {"test_conversions/test.js", kQuickJS,
+        {"test_conversions/test.js",
+         kQuickJS,
          "QuickJS number getters coerce non-numbers instead of returning "
          "napi_number_expected, and string getters accept NULL buf and result",
          kEngineIssue},
-        {"test_new_target/test.js", kQuickJS || kJavaScriptCore,
+        {"test_new_target/test.js",
+         kQuickJS || kJavaScriptCore,
          "napi_create_function returns a function that is not a constructor, "
          "so a class cannot extend it",
          kEngineIssue},
-        {"test_array/test.js", kHermes || kJavaScriptCore,
+        {"test_array/test.js",
+         kHermes || kJavaScriptCore,
          "napi_create_array_with_length throws a RangeError for the maximum "
          "array length (2^32-1) instead of returning an array",
          kEngineIssue},
-        {"test_constructor/test.js", kJavaScriptCore,
+        {"test_constructor/test.js",
+         kJavaScriptCore,
          "napi_define_class dereferences a NULL properties array (crash); "
          "napi_define_properties takes enumerable from napi_configurable, and "
          "read-only assignment errors use non-V8 message text",
          kEngineIssue},
-        {"test_constructor/test2.js", kJavaScriptCore,
+        {"test_constructor/test2.js",
+         kJavaScriptCore,
          "JavaScriptCore napi_define_class does not set the constructor's name",
          kEngineIssue},
-        {"test_conversions/test.js", kJavaScriptCore,
+        {"test_conversions/test.js",
+         kJavaScriptCore,
          "JavaScriptCore value getters coerce instead of returning "
          "napi_*_expected, and string getters write through a NULL result "
          "when buf is NULL (crash)",
          kEngineIssue},
-        {"test_exception/testFinalizerException.js", kJavaScriptCore,
+        {"test_exception/testFinalizerException.js",
+         kJavaScriptCore,
          "JavaScriptCore runs the external's finalizer only at context "
          "teardown, where napi_throw_error allocates during garbage "
          "collection and aborts",
          kEngineIssue},
-        {"test_function/test.js", kJavaScriptCore,
+        {"test_function/test.js",
+         kJavaScriptCore,
          "JavaScriptCore napi_create_function ignores the name length and "
          "accepts a NULL callback",
          kEngineIssue},
-        {"test_general/testFinalizer.js", kJavaScriptCore,
+        {"test_general/testFinalizer.js",
+         kJavaScriptCore,
          "JavaScriptCore does not call napi_add_finalizer callbacks before "
          "exit (0 of 2 expected calls)",
          kEngineIssue},
-        {"test_general/testNapiRun.js", kJavaScriptCore,
+        {"test_general/testNapiRun.js",
+         kJavaScriptCore,
          "JavaScriptCore napi_run_script converts a non-string script to a "
          "string instead of returning napi_string_expected",
          kEngineIssue},
-        {"test_general/testNapiStatus.js", kJavaScriptCore,
+        {"test_general/testNapiStatus.js",
+         kJavaScriptCore,
          "JavaScriptCore napi_get_value_double coerces a string instead of "
          "returning napi_number_expected",
          kEngineIssue},
-        {"test_general/testV8Instanceof.js", kJavaScriptCore,
+        {"test_general/testV8Instanceof.js",
+         kJavaScriptCore,
          "JavaScriptCore napi_instanceof passes a non-object constructor to "
          "JSValueIsInstanceOfConstructor (crash)",
          kEngineIssue},
-        {"test_number/test.js", kJavaScriptCore,
+        {"test_number/test.js",
+         kJavaScriptCore,
          "JavaScriptCore integer getters cast out-of-range doubles instead of "
          "wrapping (int32/uint32) or saturating (int64)",
          kEngineIssue},
-        {"test_reference_double_free/test_wrap.js", kJavaScriptCore,
+        {"test_reference_double_free/test_wrap.js",
+         kJavaScriptCore,
          "JavaScriptCore napi_remove_wrap rejects an object wrapped with a "
          "NULL native pointer",
          kEngineIssue},
-        {"test_exception/testFinalizerException.js", kAndroid, kNoSpawnSync,
+        {"test_exception/testFinalizerException.js",
+         kAndroid,
+         kNoSpawnSync,
          nullptr},
-        {"test_general/testEnvCleanup.js", kAndroid, kNoSpawnSync,
-         nullptr},
+        {"test_general/testEnvCleanup.js", kAndroid, kNoSpawnSync, nullptr},
     };
     const std::string path = m_jsFilePath.generic_string();
     for (const Exclusion& exclusion : kExclusions) {
-      if (exclusion.applies && path.find(exclusion.script) != std::string::npos) {
+      if (exclusion.applies &&
+          path.find(exclusion.script) != std::string::npos) {
         if (exclusion.issue != nullptr) {
           GTEST_SKIP() << exclusion.reason << " (" << exclusion.issue << ")";
         }
         GTEST_SKIP() << exclusion.reason;
       }
     }
-    ASSERT_TRUE(m_addonBuilt)
-        << "the addon is not built for this engine and no exclusion gives a reason";
+    ASSERT_TRUE(m_addonBuilt) << "the addon is not built for this engine and "
+                                 "no exclusion gives a reason";
 
     ProcessResult result = config.run_script(m_jsFilePath);
     if (result.status == 0) {
@@ -314,15 +353,17 @@ class NodeApiTestFixture : public TestFixtureBase {
     }
 
     ADD_FAILURE() << "node_lite exited with status " << result.status
-                  << "\nstdout:\n" << result.std_output
-                  << "\nstderr:\n" << result.std_error;
+                  << "\nstdout:\n"
+                  << result.std_output << "\nstderr:\n"
+                  << result.std_error;
   }
 
   static void Register() {
     const auto& config = Config();
     const fs::path& js_root = config.js_root;
     if (js_root.empty()) {
-      std::cerr << "[NodeApiTests] JS root directory not configured." << std::endl;
+      std::cerr << "[NodeApiTests] JS root directory not configured."
+                << std::endl;
       std::abort();
     }
 
@@ -342,7 +383,8 @@ class NodeApiTestFixture : public TestFixtureBase {
       if (suiteFolder == "basics") {
         addonBuilt = true;
       } else if (suiteFolder == "js-native-api") {
-        // A listed addon that is not built still registers, so its exclusion must give a reason.
+        // A listed addon that is not built still registers, so its exclusion
+        // must give a reason.
         if (config.all_native_suites.count(moduleName) == 0) {
           continue;
         }
@@ -355,20 +397,20 @@ class NodeApiTestFixture : public TestFixtureBase {
       }
 
       std::string testSuiteName = SanitizeName(suiteFolder);
-      std::string testName = SanitizeName(
-          jsFilePath.parent_path().filename().string() + "_" +
-          jsFilePath.filename().string());
+      std::string testName =
+          SanitizeName(jsFilePath.parent_path().filename().string() + "_" +
+                       jsFilePath.filename().string());
 
-      ::testing::RegisterTest(
-          testSuiteName.c_str(),
-          testName.c_str(),
-          nullptr,
-          nullptr,
-          jsFilePath.string().c_str(),
-          1,
-          [jsFilePath, addonBuilt]() {
-            return new NodeApiTestFixture(jsFilePath, addonBuilt);
-          });
+      ::testing::RegisterTest(testSuiteName.c_str(),
+                              testName.c_str(),
+                              nullptr,
+                              nullptr,
+                              jsFilePath.string().c_str(),
+                              1,
+                              [jsFilePath, addonBuilt]() {
+                                return new NodeApiTestFixture(jsFilePath,
+                                                              addonBuilt);
+                              });
     }
   }
 
