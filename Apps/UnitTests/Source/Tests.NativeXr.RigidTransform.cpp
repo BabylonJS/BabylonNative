@@ -58,7 +58,53 @@ TEST(NativeXrRigidTransform, ReadsMembersOnceAndConvertsToNumber)
     )"));
 }
 
+// DOMPointInit members are unrestricted double (Geometry Interfaces), converted with ECMAScript ToNumber
+// (Web IDL): valueOf is honored, and NaN converts, so the next member is still read before the
+// constructor's finite check rejects it.
+TEST(NativeXrRigidTransform, ConvertsMembersAsUnrestrictedDouble)
+{
+    EXPECT_TRUE(EvaluateTransform(R"(
+        const reads = [];
+        const t = new XRRigidTransform({x: {valueOf() { reads.push("x"); return 2; }}, get y() { reads.push("y"); return 0; }});
+        let readAfterNaN = false;
+        let nanError;
+        try { new XRRigidTransform({x: NaN, get y() { readAfterNaN = true; return 0; }}); } catch (e) { nanError = e.name; }
+        t.position.x === 2 && reads.join() === "x,y" && readAfterNaN && nanError === "TypeError"
+    )"));
+}
+
+// ToNumber throws a TypeError for a BigInt, and a boxed BigInt reaches one through valueOf. The
+// conversion throws before the next member is read.
+TEST(NativeXrRigidTransform, RejectsBoxedBigIntMembers)
+{
+    if (!EvaluateTransform("typeof BigInt === 'function'"))
+    {
+        GTEST_SKIP() << "This engine has no BigInt.";
+    }
+    EXPECT_TRUE(EvaluateTransform(R"(
+        let readAfterBigInt = false;
+        let caught;
+        try { new XRRigidTransform({x: Object(BigInt(1)), get y() { readAfterBigInt = true; return 0; }}); } catch (e) { caught = e; }
+        caught instanceof TypeError && !readAfterBigInt
+    )"));
+}
+
 #if !defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+// V8JSI 0.64 aborts the process when a BigInt primitive reaches native code (V8Runtime::createValue
+// has no BigInt case), so this cannot run there.
+TEST(NativeXrRigidTransform, RejectsBigIntMembers)
+{
+    if (!EvaluateTransform("typeof BigInt === 'function'"))
+    {
+        GTEST_SKIP() << "This engine has no BigInt.";
+    }
+    EXPECT_TRUE(EvaluateTransform(R"(
+        let caught;
+        try { new XRRigidTransform({}, {w: BigInt(1)}); } catch (e) { caught = e; }
+        caught instanceof TypeError
+    )"));
+}
+
 // V8JSI 0.64 aborts the process when a getter read from native code throws, so this cannot run there.
 TEST(NativeXrRigidTransform, PreservesGetterExceptions)
 {
