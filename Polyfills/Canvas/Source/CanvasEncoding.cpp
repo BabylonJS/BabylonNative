@@ -34,6 +34,11 @@ namespace Babylon::Polyfills::Internal
         const auto* bytes = static_cast<const char*>(memory.more(0));
         std::string result{"data:image/png;base64,"};
         bn::encode_b64(bytes, bytes + size, std::back_inserter(result));
+        // base-n emits unpadded base64; strict data: URL parsers (e.g. CFNetwork) reject it.
+        if (const size_t remainder = size % 3; remainder != 0)
+        {
+            result.append(3 - remainder, '=');
+        }
         return result;
     }
 }
