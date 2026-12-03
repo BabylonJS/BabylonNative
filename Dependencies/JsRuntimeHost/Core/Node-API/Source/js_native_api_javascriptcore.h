@@ -28,6 +28,9 @@ struct napi_env__ {
   JSValueRef reference_info_symbol{};
   JSValueRef wrapper_info_symbol{};
 
+  // (function (value) { return +value; }), made on first use by napi_coerce_to_number.
+  JSObjectRef to_number_function{};
+
   // Escapable scope bookkeeping: token -> whether that scope has escaped. Values
   // are rooted by the engine rather than by a scope here, so this exists only to
   // honour the one-escape-per-scope rule and to reject tokens that are not open.
@@ -53,6 +56,9 @@ struct napi_env__ {
     deinit_symbol(reference_info_symbol);
     deinit_symbol(function_info_symbol);
     deinit_symbol(constructor_info_symbol);
+    if (to_number_function != nullptr) {
+      JSValueUnprotect(context, to_number_function);
+    }
     JSGlobalContextRelease(context);
     napi_envs.erase(context);
   }

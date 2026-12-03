@@ -220,7 +220,9 @@ namespace Babylon
                 throw Napi::TypeError::New(value.Env(), "Expected a DOMPointInit dictionary.");
             }
             const auto object = value.As<Napi::Object>();
-            // Web IDL reads dictionary members once, in lexicographic order.
+            // Web IDL reads dictionary members once, in lexicographic order, converting each before reading the next.
+            // DOMPointInit members are unrestricted double, so the conversion is ECMAScript ToNumber: NaN and the
+            // infinities pass, and a BigInt (or an object whose valueOf returns one) throws a TypeError.
             const auto read = [&](const char* name, size_t index) {
                 const auto member = object.Get(name);
                 if (!member.IsUndefined())

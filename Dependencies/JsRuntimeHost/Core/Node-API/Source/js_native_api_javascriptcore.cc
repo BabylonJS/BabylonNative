@@ -1956,11 +1956,27 @@ napi_status napi_coerce_to_number(napi_env env,
   CHECK_ARG(env, value);
   CHECK_ARG(env, result);
 
+  JSValueRef jsValue{ToJSValue(value)};
+  if (JSValueIsNumber(env->context, jsValue)) {
+    *result = value;
+    return napi_ok;
+  }
+
+  // ToNumber throws a TypeError for a BigInt, including one that an object's valueOf returns, but
+  // JSValueToNumber converts it instead. Unary plus is ToNumber, so let the engine apply that.
   JSValueRef exception{};
-  double number{JSValueToNumber(env->context, ToJSValue(value), &exception)};
+  if (env->to_number_function == nullptr) {
+    JSValueRef function{JSEvaluateScript(env->context, JSString("(function (value) { return +value; })"), nullptr, nullptr, 0, &exception)};
+    CHECK_JSC(env, exception);
+    env->to_number_function = JSValueToObject(env->context, function, &exception);
+    CHECK_JSC(env, exception);
+    JSValueProtect(env->context, env->to_number_function);
+  }
+
+  JSValueRef number{JSObjectCallAsFunction(env->context, env->to_number_function, nullptr, 1, &jsValue, &exception)};
   CHECK_JSC(env, exception);
 
-  *result = ToNapi(JSValueMakeNumber(env->context, number));
+  *result = ToNapi(number);
   return napi_ok;
 }
 

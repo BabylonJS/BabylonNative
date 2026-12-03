@@ -302,7 +302,7 @@ inline Boolean Value::ToBoolean() const {
 }
 
 inline Number Value::ToNumber() const {
-  return {_env, _env->number_func.call(_env->rt, _value)};
+  return {_env, _env->to_number_func.call(_env->rt, _value)};
 }
 
 inline String Value::ToString() const {
