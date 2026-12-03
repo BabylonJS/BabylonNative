@@ -33,6 +33,8 @@ The enabled native directories are listed in `JSR_NODE_API_NATIVE_TEST_DIRS` in 
 
 An addon that imports an API an engine does not implement cannot load, so `CMakeLists.txt` does not build that directory for that engine. Its scripts are still registered, and each must match an entry in `kExclusions` in `test_main.cpp`. Every script that fails because of an engine defect or a runner limitation has an entry there and is reported as skipped with the reason. An engine defect's entry links that engine's tracking issue; remove the entry when the defect is fixed, so the test guards the fix.
 
+On Chakra and JavaScriptCore the host cannot detect an unhandled promise rejection: the in-box Chakra has no API for tracking rejections, and JavaScriptCore offers one only as a private interface. A test that fails only through a rejected promise, such as an assertion in a promise chain or a `gcUntil` call in `test/common/gc.js` that runs out of retries, therefore passes on those engines ([#2127](https://github.com/BabylonJS/BabylonNative/issues/2127), [#2129](https://github.com/BabylonJS/BabylonNative/issues/2129)).
+
 ## Android
 
 On Android, the existing runtime test app embeds the harness for V8 and JavaScriptCore. Scripts run in-process with independent runtimes; addons remain separate shared libraries packaged with the app. The runner cannot spawn child processes, so the scripts that do are skipped there. Other Android engines and iOS are not enabled.

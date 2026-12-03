@@ -33,9 +33,11 @@ set(JSR_NODE_API_ALL_NATIVE_TEST_DIRS ${JSR_NODE_API_NATIVE_TEST_DIRS})
 # An addon cannot load on an engine that lacks an API it imports.
 if(NAPI_JAVASCRIPT_ENGINE STREQUAL "Chakra" OR NAPI_JAVASCRIPT_ENGINE STREQUAL "JavaScriptCore")
     # No napi_create_date, napi_is_date or napi_get_date_value.
+    # #2127 (Chakra), #2129 (JavaScriptCore)
     list(REMOVE_ITEM JSR_NODE_API_NATIVE_TEST_DIRS test_date)
 elseif(NAPI_JAVASCRIPT_ENGINE STREQUAL "QuickJS")
     # No napi_add_finalizer or napi_adjust_external_memory.
+    # #2128
     list(REMOVE_ITEM JSR_NODE_API_NATIVE_TEST_DIRS test_general)
 endif()
 
