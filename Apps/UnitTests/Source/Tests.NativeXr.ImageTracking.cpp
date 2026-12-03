@@ -313,6 +313,23 @@ TEST(NativeXrImageTracking, ThrowingGettersRejectWithTheThrownValue)
     ExpectRejected(TrackedImage(Image(), "get widthInMeters() " + thrower), "RangeError", 7);
     // The conversion calls back into JavaScript too.
     ExpectRejected(TrackedImage(Image(), "widthInMeters: { valueOf: function () " + thrower + " }"), "RangeError", 7);
+    ExpectRejected(TrackedImage(Image("data: new Uint8Array(16)", "width: { valueOf: function () " + thrower + " }")), "RangeError", 7);
+    // An accessor on the sequence itself.
+    ExpectRejected("trackedImages: (function () { var images = []; Object.defineProperty(images, 0, { get: function () " +
+        thrower + " }); return images; })()", "RangeError", 7);
+
+    // A thrown primitive is the rejection reason as it is, not an Error made from it.
+    for (const char* members : {"get trackedImages() { throw 5; }", "trackedImages: [{ get image() { throw 5; }, widthInMeters: 0.25 }]"})
+    {
+        for (const auto& settlement : SettleOptions(members))
+        {
+            EXPECT_FALSE(settlement.escaped) << members;
+            EXPECT_FALSE(settlement.completed) << members;
+            EXPECT_FALSE(settlement.exceptionPending) << members;
+            EXPECT_EQ(settlement.state, "rejected") << members;
+            EXPECT_EQ(settlement.reasonType, "number") << members;
+        }
+    }
 }
 
 TEST(NativeXrImageTracking, FailedConversionsRejectInsteadOfThrowing)
@@ -321,6 +338,8 @@ TEST(NativeXrImageTracking, FailedConversionsRejectInsteadOfThrowing)
     ExpectRejected(TrackedImage(Image(), "widthInMeters: Symbol()"), "TypeError");
     ExpectRejected(TrackedImage(Image("data: new Uint8Array(16)", "width: Symbol()")), "TypeError");
     ExpectRejected(TrackedImage(Image(), "widthInMeters: 'wide'"), "TypeError");
+    // ToNumber() of a BigInt is a TypeError as well, where the engine has BigInt.
+    ExpectRejected(TrackedImage(Image(), "widthInMeters: typeof BigInt === 'function' ? BigInt(1) : Symbol()"), "TypeError");
 }
 
 TEST(NativeXrImageTracking, MalformedTrackedImagesReject)
