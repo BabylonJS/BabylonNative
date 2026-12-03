@@ -59,7 +59,7 @@
             "errorRatio": 3,
             "referenceImage": "gltfExtensionKhrMaterialsVolumeAttenuation.png",
             "renderCount": 10,
-            "workarounds": ["wait-for-readiness"]
+            "workarounds": ["wait-for-readiness", "wait-for-transmission-helper"]
         },
         {
             "title": "GLTF ClearCoat",
@@ -967,7 +967,8 @@
         {
             "title": "PBR in mirror",
             "playgroundId": "#Q7DP2M",
-            "referenceImage": "pbr-mirror.png"
+            "referenceImage": "pbr-mirror.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Base Weight",
@@ -1691,13 +1692,15 @@
             "title": "GLTF Extension KHR_materials_volume",
             "playgroundId": "#YG3BBF#16",
             "renderCount": 5,
-            "referenceImage": "gltfExtensionKhrMaterialsVolume.png"
+            "referenceImage": "gltfExtensionKhrMaterialsVolume.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "GLTF Extension KHR_materials_volume with analytic light",
             "playgroundId": "#YG3BBF#48",
             "renderCount": 5,
-            "referenceImage": "gltfExtensionKhrMaterialsVolumeHemiLight.png"
+            "referenceImage": "gltfExtensionKhrMaterialsVolumeHemiLight.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "GLTF Node visibility test",
@@ -3244,7 +3247,8 @@
         {
             "title": "FrameGraph convolution post process",
             "playgroundId": "#SYQW69#1365",
-            "referenceImage": "FrameGraph-convolution-post-process.png"
+            "referenceImage": "FrameGraph-convolution-post-process.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "FrameGraph screen space curvature post process",
@@ -3379,7 +3383,8 @@
         {
             "title": "KHR diffuse transmission",
             "playgroundId": "#RX52XX#1",
-            "referenceImage": "KHR-diffuse-transmission.png"
+            "referenceImage": "KHR-diffuse-transmission.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "SubSurface Scattering",
@@ -3452,7 +3457,8 @@
         {
             "title": "Test code inlining",
             "playgroundId": "#YG3BBF#51",
-            "referenceImage": "Test-code-inlining.png"
+            "referenceImage": "Test-code-inlining.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "Sponza Clustered Lighting (node material std)",
@@ -3629,7 +3635,8 @@
         {
             "title": "OpenPBR IBL Furnace Test for Thin Film Transparency",
             "playgroundId": "#GRQHVV#320",
-            "referenceImage": "OpenPBR-IBL-Furnace-Test-for-Thin-Film-Transparency.png"
+            "referenceImage": "OpenPBR-IBL-Furnace-Test-for-Thin-Film-Transparency.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR IBL Specular IOR vs Coat IOR",
@@ -3903,7 +3910,8 @@
         {
             "title": "OpenPBR Transmission Color glTF - IBL",
             "playgroundId": "#GRQHVV#120",
-            "referenceImage": "OpenPBR-Transmission-Color-glTF---IBL.png"
+            "referenceImage": "OpenPBR-Transmission-Color-glTF---IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Transmission Color glTF - Analytic Lights",
@@ -3911,22 +3919,25 @@
             "reason": "WebGPU pixel comparison fails on the CI software adapter (WARP) only; passes on a real GPU",
             "playgroundId": "#GRQHVV#122",
             "referenceImage": "OpenPBR-Transmission-Color-glTF---Analytic-Lights.png",
-            "workarounds": ["wait-for-import"]
+            "workarounds": ["wait-for-import", "wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Transmission Roughness glTF - IBL",
             "playgroundId": "#GRQHVV#123",
-            "referenceImage": "OpenPBR-Transmission-Roughness-glTF---IBL.png"
+            "referenceImage": "OpenPBR-Transmission-Roughness-glTF---IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Transmission Roughness glTF - Analytic Lights",
             "playgroundId": "#GRQHVV#124",
-            "referenceImage": "OpenPBR-Transmission-Roughness-glTF---Analytic-Lights.png"
+            "referenceImage": "OpenPBR-Transmission-Roughness-glTF---Analytic-Lights.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Transmission Roughness glTF - Combination Lights",
             "playgroundId": "#GRQHVV#314",
-            "referenceImage": "OpenPBR-Transmission-Roughness-glTF---Combination-Lights.png"
+            "referenceImage": "OpenPBR-Transmission-Roughness-glTF---Combination-Lights.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Transmission Roughness vs IOR - Analytic Lights",
@@ -3962,7 +3973,8 @@
         {
             "title": "OpenPBR Transmission Dispersion glTF - IBL",
             "playgroundId": "#GRQHVV#140",
-            "referenceImage": "OpenPBR-Transmission-Dispersion-glTF---IBL.png"
+            "referenceImage": "OpenPBR-Transmission-Dispersion-glTF---IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Transmission Dispersion VS IOR - Analytic Lights",
@@ -4034,13 +4046,15 @@
             "title": "OpenPBR Subsurface Transmission Blending - IBL",
             "playgroundId": "#SXXR4T#0",
             "renderCount": 5,
-            "referenceImage": "OpenPBR-Subsurface-Transmission-Blending---IBL.png"
+            "referenceImage": "OpenPBR-Subsurface-Transmission-Blending---IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Transmission Blending - Analytic Lights",
             "playgroundId": "#T69TFO#0",
             "renderCount": 2,
-            "referenceImage": "OpenPBR-Subsurface-Transmission-Blending---Analytic-Lights.png"
+            "referenceImage": "OpenPBR-Subsurface-Transmission-Blending---Analytic-Lights.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Transmission Blending Zero Depth - IBL",
@@ -4052,78 +4066,90 @@
             "title": "OpenPBR Transmission Dense Scattering - IBL",
             "playgroundId": "#Q3QF1V#0",
             "renderCount": 10,
-            "referenceImage": "OpenPBR-Transmission-Dense-Scattering---IBL.png"
+            "referenceImage": "OpenPBR-Transmission-Dense-Scattering---IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Transmission Dense Scattering - SH",
             "playgroundId": "#GRQHVV#293",
             "renderCount": 10,
-            "referenceImage": "OpenPBR-Transmission-Dense-Scattering---SH.png"
+            "referenceImage": "OpenPBR-Transmission-Dense-Scattering---SH.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Dense Scattering - IBL",
             "playgroundId": "#Z8RCM0#0",
             "renderCount": 10,
-            "referenceImage": "OpenPBR-Subsurface-Dense-Scattering---IBL.png"
+            "referenceImage": "OpenPBR-Subsurface-Dense-Scattering---IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Dense Scattering - Analytic Lights",
             "playgroundId": "#GRQHVV#306",
             "renderCount": 10,
-            "referenceImage": "OpenPBR-Subsurface-Dense-Scattering---Analytic-Lights.png"
+            "referenceImage": "OpenPBR-Subsurface-Dense-Scattering---Analytic-Lights.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Dense Scattering - Realtime IBL",
             "playgroundId": "#5A4TWS#0",
             "renderCount": 5,
-            "referenceImage": "OpenPBR-Subsurface-Dense-Scattering---Realtime-IBL.png"
+            "referenceImage": "OpenPBR-Subsurface-Dense-Scattering---Realtime-IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Color Scaling - IBL",
             "playgroundId": "#YWXM7Z#0",
             "renderCount": 5,
-            "referenceImage": "OpenPBR-Subsurface-Color-Scaling---IBL.png"
+            "referenceImage": "OpenPBR-Subsurface-Color-Scaling---IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Scatter Anisotropy - glTF",
             "excludedGraphicsApis": ["WebGPU"],
             "reason": "WebGPU pixel comparison is intermittent on the CI software adapter (WARP): passed in one CI run, failed in the next; passes on a real GPU",
             "playgroundId": "#GRQHVV#333",
-            "referenceImage": "OpenPBR-Subsurface-Scatter-Anisotropy---glTF.png"
+            "referenceImage": "OpenPBR-Subsurface-Scatter-Anisotropy---glTF.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Scatter Color Density - glTF",
             "excludedGraphicsApis": ["WebGPU"],
             "reason": "WebGPU pixel comparison is intermittent on the CI software adapter (WARP), like the other glTF scatter scenes; passes on a real GPU",
             "playgroundId": "#GRQHVV#332",
-            "referenceImage": "OpenPBR-Subsurface-Scatter-Color-Density---glTF.png"
+            "referenceImage": "OpenPBR-Subsurface-Scatter-Color-Density---glTF.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Scatter Strength Thin-Walled - glTF",
             "excludedGraphicsApis": ["WebGPU"],
             "reason": "WebGPU pixel comparison fails on the CI software adapter (WARP) only; passes on a real GPU",
             "playgroundId": "#GRQHVV#343",
-            "referenceImage": "OpenPBR-Subsurface-Scatter-Strength-Thin-Walled---glTF.png"
+            "referenceImage": "OpenPBR-Subsurface-Scatter-Strength-Thin-Walled---glTF.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Scatter Strength - glTF",
             "excludedGraphicsApis": ["WebGPU"],
             "reason": "WebGPU pixel comparison fails on the CI software adapter (WARP) only; passes on a real GPU",
             "playgroundId": "#GRQHVV#344",
-            "referenceImage": "OpenPBR-Subsurface-Scatter-Strength---glTF.png"
+            "referenceImage": "OpenPBR-Subsurface-Scatter-Strength---glTF.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Thin Walled Transmission IOR vs Roughness - IBL",
             "playgroundId": "#BY1IOY#0",
             "renderCount": 5,
-            "referenceImage": "OpenPBR-Thin-Walled-Transmission-IOR-vs-Roughness---IBL.png"
+            "referenceImage": "OpenPBR-Thin-Walled-Transmission-IOR-vs-Roughness---IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Thin Walled Transmission IOR vs Roughness - Analytic Lights",
             "excludedGraphicsApis": ["WebGPU"],
             "reason": "WebGPU pixel comparison is intermittent on the CI software adapter (WARP): passed in one CI run, failed in the next; passes on a real GPU",
             "playgroundId": "#GRQHVV#312",
-            "referenceImage": "OpenPBR-Thin-Walled-Transmission-IOR-vs-Roughness---Analytic-Lights.png"
+            "referenceImage": "OpenPBR-Thin-Walled-Transmission-IOR-vs-Roughness---Analytic-Lights.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Thin Walled Anisotropic Transmission - IBL",
@@ -4141,12 +4167,14 @@
             "title": "OpenPBR Thin Walled Subsurface Anisotropy - IBL",
             "playgroundId": "#GT3JYS#1",
             "renderCount": 5,
-            "referenceImage": "OpenPBR-Thin-Walled-Subsurface-Anisotropy---IBL.png"
+            "referenceImage": "OpenPBR-Thin-Walled-Subsurface-Anisotropy---IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Thin Walled Subsurface Anisotropy - Realtime IBL",
             "playgroundId": "#MB4ZGH#0",
-            "referenceImage": "OpenPBR-Thin-Walled-Subsurface-Anisotropy---Realtime-IBL.png"
+            "referenceImage": "OpenPBR-Thin-Walled-Subsurface-Anisotropy---Realtime-IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Thin Walled Subsurface Anisotropy - Analytic Lights",
@@ -4158,44 +4186,52 @@
             "title": "OpenPBR Thin Walled Subsurface Transmission Blending - IBL",
             "playgroundId": "#URIA5X#0",
             "renderCount": 5,
-            "referenceImage": "OpenPBR-Thin-Walled-Subsurface-Transmission-Blending---IBL.png"
+            "referenceImage": "OpenPBR-Thin-Walled-Subsurface-Transmission-Blending---IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Transmission Volume Blending with Textures",
             "playgroundId": "#SXXR4T#3",
-            "referenceImage": "OpenPBR-Subsurface-Transmission-Volume-Blending-with-Textures.png"
+            "referenceImage": "OpenPBR-Subsurface-Transmission-Volume-Blending-with-Textures.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Transmission Thin-walled Blending with Textures",
             "playgroundId": "#SXXR4T#4",
-            "referenceImage": "OpenPBR-Subsurface-Transmission-Thin-walled-Blending-with-Textures.png"
+            "referenceImage": "OpenPBR-Subsurface-Transmission-Thin-walled-Blending-with-Textures.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface SSS Frame Graph - Shadows - IBL",
             "playgroundId": "#PJ5JXH#120",
             "referenceImage": "OpenPBR-Subsurface-SSS-Frame-Graph---Shadows---IBL.png",
             "excludedPlatforms": ["Android/JavaScriptCore"],
-            "reason": "Android JavaScriptCore: SyntaxError (jsc-android does not parse class field syntax used by the playground). Passes on Win32 D3D11 and Linux OpenGL."
+            "reason": "Android JavaScriptCore: SyntaxError (jsc-android does not parse class field syntax used by the playground). Passes on Win32 D3D11 and Linux OpenGL.",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface SSS Frame Graph - Analytic Lights",
             "playgroundId": "#PJ5JXH#121",
-            "referenceImage": "OpenPBR-Subsurface-SSS-Frame-Graph---Analytic-Lights.png"
+            "referenceImage": "OpenPBR-Subsurface-SSS-Frame-Graph---Analytic-Lights.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface SSS Frame Graph - Shadows - Combination Lights",
             "playgroundId": "#PJ5JXH#122",
-            "referenceImage": "OpenPBR-Subsurface-SSS-Frame-Graph---Shadows---Combination-Lights.png"
+            "referenceImage": "OpenPBR-Subsurface-SSS-Frame-Graph---Shadows---Combination-Lights.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR glTF Surface Tinting",
             "playgroundId": "#GRQHVV#325",
-            "referenceImage": "OpenPBR-glTF-Surface-Tinting.png"
+            "referenceImage": "OpenPBR-glTF-Surface-Tinting.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Geometry Opacity",
             "playgroundId": "#GRQHVV#327",
-            "referenceImage": "OpenPBR-Geometry-Opacity.png"
+            "referenceImage": "OpenPBR-Geometry-Opacity.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "Background material blur",
@@ -5139,14 +5175,16 @@
             "excludedGraphicsApis": ["WebGPU"],
             "reason": "WebGPU pixel comparison fails on the CI software adapter (WARP) only; passes on a real GPU",
             "playgroundId": "#GRQHVV#338",
-            "referenceImage": "glTF-Loader---PBRMaterial-Scatter-Color-Density.png"
+            "referenceImage": "glTF-Loader---PBRMaterial-Scatter-Color-Density.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "glTF Loader - PBRMaterial Scatter Strength Thin-Walled",
             "excludedGraphicsApis": ["WebGPU"],
             "reason": "WebGPU pixel comparison is intermittent on the CI software adapter (WARP), like the other glTF scatter scenes; passes on a real GPU",
             "playgroundId": "#GRQHVV#341",
-            "referenceImage": "glTF-Loader---PBRMaterial-Scatter-Strength-Thin-Walled.png"
+            "referenceImage": "glTF-Loader---PBRMaterial-Scatter-Strength-Thin-Walled.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "Node material PBR Pure WebGPU",
