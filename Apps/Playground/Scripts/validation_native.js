@@ -963,6 +963,11 @@
     // BABYLON classes exposing a static ForceGLSL, discovered lazily once.
     let forceGlslOwners;
 
+    // Babylon.js's visualization config writes engine flags as true, 1 or "true".
+    function isConfigFlagSet(value) {
+        return value === true || value === 1 || value === "true";
+    }
+
     function getExclusionReason(t) {
         if (t.onlyVisual) {
             return "onlyVisual";
@@ -2066,9 +2071,16 @@
         // set engine.useReverseDepthBuffer = true; left on, every later test renders
         // with a reversed depth test and depth-sensitive tests fail (e.g. "Sample
         // depth texture" rendered black). A test that needs it re-enables it in its
-        // own createScene.
+        // own createScene, or sets useReverseDepthBuffer in config.json the way
+        // Babylon.js's visualization tests do.
         if (typeof engine.useReverseDepthBuffer !== "undefined") {
-            engine.useReverseDepthBuffer = false;
+            engine.useReverseDepthBuffer = isConfigFlagSet(test.useReverseDepthBuffer);
+        }
+
+        // WebGPU compatibility mode, set per test like Babylon.js's visualization
+        // tests (useNonCompatibilityMode) so one test can't leak it into the next.
+        if (engine.isWebGPU && typeof engine.compatibilityMode !== "undefined") {
+            engine.compatibilityMode = !isConfigFlagSet(test.useNonCompatibilityMode);
         }
 
         // Reset snapshot rendering. "FAST snapshot CPU particles" (#AW6Q7E#0)
