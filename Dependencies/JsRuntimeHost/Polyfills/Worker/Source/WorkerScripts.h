@@ -274,7 +274,7 @@ namespace Babylon::Polyfills::Internal::WorkerScripts
         nodes[id] = { t: 'a', i: items,
           p: ownProperties(value, key => key === 'length' || /^(0|[1-9][0-9]*)$/.test(key)) };
       } else if (value instanceof Date) {
-        nodes[id] = { t: 'd', v: value.getTime(), p: ownProperties(value) };
+        nodes[id] = { t: 'd', v: encode(value.getTime()), p: ownProperties(value) };
       } else if (value instanceof RegExp) {
         nodes[id] = { t: 're', s: value.source, f: value.flags, x: value.lastIndex,
           p: ownProperties(value) };
@@ -342,7 +342,7 @@ namespace Babylon::Polyfills::Internal::WorkerScripts
       switch (node.t) {
         case 'a': value = []; break;
         case 'o': value = node.z ? Object.create(null) : {}; break;
-        case 'd': value = new Date(node.v); break;
+        case 'd': value = new Date(decode(node.v)); break;
         case 're': value = new RegExp(node.s, node.f); value.lastIndex = node.x; break;
         case 'm': value = new Map(); break;
         case 's': value = new Set(); break;
