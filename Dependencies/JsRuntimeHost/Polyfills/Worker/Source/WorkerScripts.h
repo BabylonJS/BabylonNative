@@ -199,7 +199,7 @@ namespace Babylon::Polyfills::Internal::WorkerScripts
     catch (_) { throw new TypeError('transfer must be an iterable'); }
   }
 
-  function serialize(root, transferArgument) {
+  function serialize(root, transferArgument, local = false) {
     const transferList = normalizeTransfers(transferArgument);
     const buffers = [];
     const bufferIndexes = new Map();
@@ -300,15 +300,18 @@ namespace Babylon::Polyfills::Internal::WorkerScripts
     // can prevent the original JS wrapper from observing the detach. Slicing
     // first also makes the required copy-before-detach ordering explicit for
     // every backend.
+    // A same-realm structuredClone keeps the graph as an object; only a
+    // message to another runtime needs it as JSON.
+    const graph = { root: encode(root), nodes };
     return {
-      json: JSON.stringify({ root: encode(root), nodes }),
+      ...(local ? { graph } : { json: JSON.stringify(graph) }),
       buffers: buffers.map(buffer => buffer.slice(0)),
       transferBuffers: transferList
     };
   }
 
-  function deserialize(json, buffers) {
-    const graph = JSON.parse(json);
+  function deserialize(payload, buffers) {
+    const graph = typeof payload === 'string' ? JSON.parse(payload) : payload;
     const nodes = graph.nodes;
     const values = new Array(nodes.length);
     const built = new Array(nodes.length).fill(false);
