@@ -305,6 +305,11 @@ class NodeApiTestFixture : public TestFixtureBase {
          "JavaScriptCore napi_remove_wrap rejects an object wrapped with a "
          "NULL native pointer",
          kEngineIssue},
+        {"test_typedarray/test.js",
+         kAndroid && kJavaScriptCore,
+         "jsc-android has no ArrayBuffer.prototype.transfer, so "
+         "napi_detach_arraybuffer throws ENOTSUP",
+         kEngineIssue},
         {"test_exception/testFinalizerException.js",
          kAndroid,
          kNoSpawnSync,
