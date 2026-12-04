@@ -221,14 +221,15 @@ TEST(NodeApi, DefinePropertiesIgnoresObjectPrototypeAccessors)
     Babylon::AppRuntime runtime{};
     Babylon::ScriptLoader loader{runtime};
     loader.Eval(R"(
-        globalThis.__inheritedCalls = 0;
+        // A global var rather than globalThis, which the in-box Chakra lacks.
+        var __inheritedCalls = 0;
         for (const name of ["value", "get", "set", "writable", "enumerable", "configurable"]) {
-            Object.defineProperty(Object.prototype, name, {
-                __proto__: null,
-                configurable: true,
-                get() { ++globalThis.__inheritedCalls; return undefined; },
-                set(_) { ++globalThis.__inheritedCalls; },
-            });
+            // A null-prototype descriptor, so the accessors defined so far are not read back.
+            const descriptor = Object.create(null);
+            descriptor.configurable = true;
+            descriptor.get = function () { ++__inheritedCalls; return undefined; };
+            descriptor.set = function (_) { ++__inheritedCalls; };
+            Object.defineProperty(Object.prototype, name, descriptor);
         }
     )",
         "");
