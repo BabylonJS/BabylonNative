@@ -3,6 +3,7 @@
 #include "../../../Plugins/NativeXr/Source/XRRigidTransform.h"
 #include <gtest/gtest.h>
 #include <future>
+#include <string>
 
 namespace
 {
@@ -81,12 +82,20 @@ TEST(NativeXrRigidTransform, RejectsBoxedBigIntMembers)
     {
         GTEST_SKIP() << "This engine has no BigInt.";
     }
-    EXPECT_TRUE(EvaluateTransform(R"(
+#if defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+    // V8JSI 0.64 reports an exception thrown by a function it calls as a new Error whose message is
+    // V8's report of it, "Uncaught TypeError: ..." (V8Runtime::ReportException), so only the message
+    // names the TypeError.
+    constexpr const char* isTypeError{"caught instanceof Error && /\\bTypeError: /.test(caught.message)"};
+#else
+    constexpr const char* isTypeError{"caught instanceof TypeError"};
+#endif
+    const std::string script{std::string{R"(
         let readAfterBigInt = false;
         let caught;
         try { new XRRigidTransform({x: Object(BigInt(1)), get y() { readAfterBigInt = true; return 0; }}); } catch (e) { caught = e; }
-        caught instanceof TypeError && !readAfterBigInt
-    )"));
+        !readAfterBigInt && )"} + isTypeError};
+    EXPECT_TRUE(EvaluateTransform(script.c_str()));
 }
 
 #if !defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
