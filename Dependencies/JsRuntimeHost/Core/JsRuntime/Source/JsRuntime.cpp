@@ -78,7 +78,7 @@ namespace Babylon
         Dispatch(m_state, std::move(function));
     }
 
-    void JsRuntime::Dispatch(const std::shared_ptr<InternalState>& state, std::function<void BABYLON_API (Napi::Env)> function)
+    void JsRuntime::Dispatch(const std::shared_ptr<InternalState>& state, std::function<void BABYLON_API(Napi::Env)> function)
     {
         // Keep the host enqueue and Close mutually exclusive: copying the dispatch
         // function out of the lock would allow it to run after the host is gone.

@@ -2,7 +2,7 @@
 
 namespace Babylon::Polyfills::Internal::WorkerScripts
 {
-    inline constexpr char Common[] = 
+    inline constexpr char Common[] =
         R"JSRH(
 (() => {
   'use strict';

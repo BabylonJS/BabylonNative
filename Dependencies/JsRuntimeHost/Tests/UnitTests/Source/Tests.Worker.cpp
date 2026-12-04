@@ -18,9 +18,9 @@
 #include <memory>
 #endif
 
-#if defined(JSRUNTIMEHOST_TEST_WORKER) && \
+#if defined(JSRUNTIMEHOST_TEST_WORKER) &&                                           \
     (defined(JSR_NAPI_ENGINE_JAVASCRIPTCORE) || defined(JSR_NAPI_ENGINE_QUICKJS) || \
-     defined(JSR_NAPI_ENGINE_V8) || defined(JSR_NAPI_ENGINE_HERMES))
+        defined(JSR_NAPI_ENGINE_V8) || defined(JSR_NAPI_ENGINE_HERMES))
 TEST(Worker, ParentTeardownWithPendingDelivery)
 {
     for (const bool terminateImmediately : {false, true})
@@ -332,23 +332,23 @@ TEST(Worker, WebPlatformTests)
 #endif
 
         env.Global().Set("__jsrhWptDone", Napi::Function::New(
-            env,
-            [&completion, &completed](const Napi::CallbackInfo& info) {
-                if (!completed.exchange(true))
-                {
-                    completion.set_value({
-                        info[0].ToBoolean().Value(),
-                        info[1].ToString().Utf8Value(),
-                    });
-                }
-            },
-            "__jsrhWptDone"));
+                                              env,
+                                              [&completion, &completed](const Napi::CallbackInfo& info) {
+                                                  if (!completed.exchange(true))
+                                                  {
+                                                      completion.set_value({
+                                                          info[0].ToBoolean().Value(),
+                                                          info[1].ToString().Utf8Value(),
+                                                      });
+                                                  }
+                                              },
+                                              "__jsrhWptDone"));
         env.Global().Set("__jsrhWptProgress", Napi::Function::New(
-            env,
-            [](const Napi::CallbackInfo& info) {
-                std::cerr << "[Worker WPT] " << info[0].ToString().Utf8Value() << std::endl;
-            },
-            "__jsrhWptProgress"));
+                                                  env,
+                                                  [](const Napi::CallbackInfo& info) {
+                                                      std::cerr << "[Worker WPT] " << info[0].ToString().Utf8Value() << std::endl;
+                                                  },
+                                                  "__jsrhWptProgress"));
     });
 
     Babylon::ScriptLoader loader{runtime};
