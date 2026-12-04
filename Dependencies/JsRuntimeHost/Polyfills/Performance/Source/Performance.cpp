@@ -29,7 +29,6 @@ namespace Babylon::Polyfills::Performance
         const auto timeOrigin = std::chrono::steady_clock::now();
         performance.Set("now", Napi::Function::New(env, [timeOrigin](const Napi::CallbackInfo& info) {
             const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - timeOrigin);
-            return Napi::Number::New(info.Env(), elapsed.count());
-        }, "now"));
+            return Napi::Number::New(info.Env(), elapsed.count()); }, "now"));
     }
 }
