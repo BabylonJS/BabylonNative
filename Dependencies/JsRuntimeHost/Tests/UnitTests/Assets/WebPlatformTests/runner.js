@@ -1,7 +1,7 @@
 (() => {
   const failures = [];
   const cases = [
-    "/workers/focused-api.js"
+    "/bn-regressions/focused-api.js"
   ];
 
   let index = 0;
@@ -86,7 +86,7 @@
   function runThrowingGetterCase() {
     const name = "structured clone preserves a throwing getter exception";
     progress(name);
-    const worker = new Worker("/workers/support/Worker-early-message.js");
+    const worker = new Worker("/bn-regressions/Worker-early-message.js");
     const expected = new Error("getter sentinel");
     const transfer = new ArrayBuffer(8);
     let thrown;
@@ -117,7 +117,7 @@
   }
 
   function runCloseCases() {
-    const name = "/workers/support/WorkerGlobalScope-close.js";
+    const name = "/bn-regressions/WorkerGlobalScope-close.js";
     const modes = ['close', 'closeWithPendingEvents', 'closeWithError'];
     let closeIndex = 0;
 
@@ -182,7 +182,7 @@
   }
 
   function runEarlyMessageCase() {
-    const name = "/workers/support/Worker-early-message.js";
+    const name = "/bn-regressions/Worker-early-message.js";
     progress(name);
     const worker = new Worker(name);
     const payload = { phase: 'queued-before-start' };
@@ -215,9 +215,9 @@
   }
 
   function runEarlyTerminationCase() {
-    const name = "/workers/support/Worker-early-message.js / terminate-before-start";
+    const name = "/bn-regressions/Worker-early-message.js / terminate-before-start";
     progress(name);
-    const worker = new Worker("/workers/support/Worker-early-message.js");
+    const worker = new Worker("/bn-regressions/Worker-early-message.js");
     let delivered = false;
 
     worker.onmessage = () => { delivered = true; };
@@ -232,7 +232,7 @@
   }
 
   function runTerminationDuringEvaluationCase() {
-    const name = "/workers/support/Worker-run-forever.js";
+    const name = "/bn-regressions/Worker-run-forever.js";
     progress(name);
     if (globalThis.__jsrhCanInterruptWorker !== true) {
       runTerminationStressCase();
@@ -264,7 +264,7 @@
   }
 
   function runTerminationStressCase() {
-    const name = "/workers/support/Worker-termination-stress.js";
+    const name = "/bn-regressions/Worker-termination-stress.js";
     let iteration = 0;
 
     function runIteration() {

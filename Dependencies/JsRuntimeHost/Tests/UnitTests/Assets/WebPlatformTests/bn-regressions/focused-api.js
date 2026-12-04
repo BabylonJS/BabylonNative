@@ -1,5 +1,5 @@
 // These are small ports of only the Worker WPT assertions that exposed gaps in
-// JsRuntimeHost. The upstream files remain pinned by UPSTREAM_REVISION and are
+// JsRuntimeHost. The upstream files remain pinned by ../VENDORED.md and are
 // run from an external WPT checkout during broader conformance work.
 //
 // https://github.com/web-platform-tests/wpt/blob/4809b72f863e05ab1df710d3390547dd86694239/workers/interfaces/DedicatedWorkerGlobalScope/EventTarget.worker.js
