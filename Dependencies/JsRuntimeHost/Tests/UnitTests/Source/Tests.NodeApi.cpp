@@ -97,7 +97,13 @@ TEST(NodeApi, BigIntIgnoresMonkeyPatchedIntrinsics)
         "");
 
     std::promise<void> done;
-    struct { bool supported; int64_t roundTripped; bool lossless; napi_valuetype type; } observed{};
+    struct
+    {
+        bool supported;
+        int64_t roundTripped;
+        bool lossless;
+        napi_valuetype type;
+    } observed{};
 
     runtime.Dispatch([&done, &observed](Napi::Env env) {
         napi_env nenv{env};
