@@ -25,7 +25,7 @@ struct napi_env__ {
   std::list<napi_ref> strong_refs{};
   bool shutting_down{false};
 
-  // napi_set_instance_data / napi_get_instance_data (N-API v6).
+  // napi_set_instance_data / napi_get_instance_data (Node-API v6).
   void* instance_data{};
   napi_finalize instance_data_finalize_cb{};
   void* instance_data_finalize_hint{};

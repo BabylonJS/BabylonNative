@@ -71,7 +71,7 @@ TEST(NodeApi, ThrownHostErrorClearsPendingException)
 }
 #endif
 
-// N-API results must not depend on anything reachable from script. The JavaScriptCore backend has no
+// Node-API results must not depend on anything reachable from script. The JavaScriptCore backend has no
 // BigInt C API below macOS 15 / iOS 18 / visionOS 2, and none at all on Android, so it reaches BigInt
 // through JS intrinsics; those are captured at env init (like Function.prototype.call) precisely so a
 // page that replaces `BigInt`, `BigInt.asIntN/asUintN` or `BigInt.prototype.toString` cannot steer an
@@ -97,7 +97,13 @@ TEST(NodeApi, BigIntIgnoresMonkeyPatchedIntrinsics)
         "");
 
     std::promise<void> done;
-    struct { bool supported; int64_t roundTripped; bool lossless; napi_valuetype type; } observed{};
+    struct
+    {
+        bool supported;
+        int64_t roundTripped;
+        bool lossless;
+        napi_valuetype type;
+    } observed{};
 
     runtime.Dispatch([&done, &observed](Napi::Env env) {
         napi_env nenv{env};
@@ -131,7 +137,7 @@ TEST(NodeApi, BigIntIgnoresMonkeyPatchedIntrinsics)
 }
 #endif
 
-// napi_detach_arraybuffer is the API that defines N-API v7, and its behaviour is not uniform across
+// napi_detach_arraybuffer is the API that defines Node-API v7, and its behaviour is not uniform across
 // the engines here: ArrayBuffer.prototype.transfer() (ES2024) is the only public detach path -- the
 // JavaScriptCore C API has no detach entry point at all -- so an engine without it can only report
 // the capability as missing. This asserts both halves of that contract, whichever applies:

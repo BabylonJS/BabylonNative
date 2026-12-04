@@ -1969,7 +1969,7 @@ napi_status napi_get_global(napi_env env, napi_value* result) {
   return napi_ok;
 }
 
-// N-API v6: per-environment instance data. The finalizer (if any) runs when the env is torn down
+// Node-API v6: per-environment instance data. The finalizer (if any) runs when the env is torn down
 // (see ~napi_env__).
 napi_status napi_set_instance_data(napi_env env,
                                    void* data,
@@ -1990,7 +1990,7 @@ napi_status napi_get_instance_data(napi_env env, void** data) {
 }
 
 //=============================================================================
-// N-API v6 BigInt + v7 ArrayBuffer detach (JavaScriptCore)
+// Node-API v6 BigInt + v7 ArrayBuffer detach (JavaScriptCore)
 //
 // The JSC public C API only ships BigInt create functions on macOS 15+/iOS 18+, and ships no
 // ArrayBuffer-detach call at all. The JS-level BigInt global, however, has been in JSC since ~2018,
