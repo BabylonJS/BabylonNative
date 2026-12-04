@@ -106,6 +106,7 @@ namespace Napi
                 *ref = nullptr;
             }
         }
+        env_ptr->runtime_disposed = true;
         delete env_ptr;
     }
 }

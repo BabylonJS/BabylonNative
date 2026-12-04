@@ -1865,7 +1865,8 @@ napi_status napi_delete_reference(napi_env env, napi_ref ref) {
 
   auto info = reinterpret_cast<RefInfo*>(ref);
 
-  if (info->count != 0) {
+  // An instance-data finalizer can delete its references after the runtime has freed their values.
+  if (info->count != 0 && !env->runtime_disposed) {
     CHECK_JSRT(env, JsRelease(info->value, nullptr));
   }
 
