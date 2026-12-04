@@ -62,6 +62,10 @@ target_include_directories(napi
 target_link_libraries(napi
     PUBLIC jsi)
 
+# Lets consumers tell this Node-API layer over JSI from the engine-backed ones, which can read
+# engine internals such as a typed array's slots.
+target_compile_definitions(napi PUBLIC JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+
 if(WIN32)
     target_compile_definitions(napi PUBLIC _SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING)
 endif()
