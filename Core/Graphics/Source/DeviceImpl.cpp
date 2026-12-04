@@ -362,10 +362,13 @@ namespace Babylon::Graphics
     {
         ASSERT_THREAD_AFFINITY(m_renderThreadAffinity);
 
-        std::scoped_lock lock{m_state.Mutex};
+        std::unique_lock lock{m_state.Mutex};
 
         if (m_state.Bgfx.Initialized)
         {
+            // Queued frame scopes may need the state mutex before the final frame can finish.
+            lock.unlock();
+
             // Drain readTextures queue, completing them in an error state.
             while (!m_readTextureRequests.empty())
             {
@@ -380,6 +383,7 @@ namespace Babylon::Graphics
 
             m_cancellationSource->cancel();
 
+            lock.lock();
             DestroyBackBuffer();
             ReleaseFrameVertexLayouts();
             bgfx::shutdown();
