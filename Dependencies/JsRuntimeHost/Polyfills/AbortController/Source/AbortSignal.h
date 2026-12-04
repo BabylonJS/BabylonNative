@@ -45,7 +45,11 @@ namespace Babylon::Polyfills::Internal
         std::unordered_map<std::string, std::vector<Napi::FunctionReference>> m_eventHandlerRefs;
 
         Napi::FunctionReference m_onabort;
+#if __has_include(<napi/js_native_api.h>)
+        Napi::ObjectReference m_reason;
+#else
         Napi::Reference<Napi::Value> m_reason;
+#endif
         bool m_aborted = false;
     };
 }
