@@ -133,8 +133,6 @@ class NodeApiTestFixture : public TestFixtureBase {
     static constexpr const char* kNoSpawnSync =
         "the in-process Android runner cannot spawn the child process this "
         "test runs";
-    static constexpr const char* kV8WrapAbort =
-        "V8 napi_wrap aborts on objects not created by napi_define_class";
     static constexpr const char* kDefineClassNullProperties =
         "napi_define_class dereferences a NULL properties array (crash)";
     static constexpr const char* kInt64Overflow =
@@ -150,19 +148,11 @@ class NodeApiTestFixture : public TestFixtureBase {
          kEngineIssue},
         {"test_general/",
          kQuickJS,
-         "QuickJS has no napi_add_finalizer or napi_adjust_external_memory",
+         "QuickJS has no napi_adjust_external_memory",
          kEngineIssue},
         {"test_general/test.js",
          kV8,
-         "V8 napi_get_version reports 9, and napi_wrap aborts on objects not "
-         "created by napi_define_class",
-         kEngineIssue},
-        {"test_function/test.js", kV8, kV8WrapAbort, kEngineIssue},
-        {"test_general/testEnvCleanup.js", kV8, kV8WrapAbort, kEngineIssue},
-        {"test_general/testFinalizer.js", kV8, kV8WrapAbort, kEngineIssue},
-        {"test_reference_double_free/test_wrap.js",
-         kV8,
-         kV8WrapAbort,
+         "V8 napi_get_version reports 9 instead of the shared header's 7",
          kEngineIssue},
         {"test_general/testNapiRun.js",
          kV8,
@@ -196,6 +186,15 @@ class NodeApiTestFixture : public TestFixtureBase {
         {"test_number/test.js",
          kChakra || kQuickJS,
          kInt64Overflow,
+         kEngineIssue},
+        {"test_bigint/test.js",
+         kChakra,
+         "Chakra has no BigInt, so the script's BigInt literals do not parse",
+         kEngineIssue},
+        {"test_typedarray/test.js",
+         kChakra,
+         "Chakra cannot detach an ArrayBuffer, so napi_detach_arraybuffer "
+         "throws ENOTSUP",
          kEngineIssue},
         {"test_conversions/test.js",
          kChakra,
