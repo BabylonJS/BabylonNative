@@ -134,6 +134,49 @@ TEST(Worker, UndefinedTypeMeansClassic)
     EXPECT_TRUE(bogusTypeRejected);
 }
 
+// Structured clone keeps a Date's time value, and an invalid Date's is NaN (HTML structured clone,
+// StructuredSerializeInternal; ECMA-262 Date objects). JSON has no NaN, so the transport must not turn
+// it into null, which a Date reads back as 1970-01-01.
+TEST(Worker, PostMessagePreservesInvalidDate)
+{
+    std::promise<std::string> received;
+    std::atomic_bool settled{false};
+    Babylon::AppRuntime runtime{};
+    runtime.Dispatch([&received, &settled](Napi::Env env) {
+        Babylon::Polyfills::Scheduling::Initialize(env);
+        Babylon::Polyfills::URL::Initialize(env);
+        Babylon::Polyfills::Worker::Options options{};
+        options.ScriptRoot = TestAssetRoot().string();
+        Babylon::Polyfills::Worker::Initialize(env, std::move(options));
+        env.Global().Set("__jsrhSettle", Napi::Function::New(env, [&received, &settled](const Napi::CallbackInfo& info) {
+            if (!settled.exchange(true))
+            {
+                received.set_value(info[0].ToString().Utf8Value());
+            }
+        }));
+    });
+
+    Babylon::ScriptLoader loader{runtime};
+    loader.Eval(R"(
+        const worker = new Worker("data:text/javascript,onmessage%20%3D%20event%20%3D%3E%20postMessage(event.data)%3B");
+        worker.onmessage = event => {
+            worker.terminate();
+            const { invalid, valid } = event.data;
+            __jsrhSettle([
+                invalid instanceof Date, String(invalid.getTime()),
+                valid instanceof Date, String(valid.getTime()),
+            ].join(" "));
+        };
+        worker.onerror = event => { worker.terminate(); __jsrhSettle("error " + event.message); };
+        worker.postMessage({ invalid: new Date(NaN), valid: new Date(5) });
+    )",
+        "invalid-date.js");
+
+    auto future = received.get_future();
+    ASSERT_EQ(future.wait_for(std::chrono::seconds{30}), std::future_status::ready);
+    EXPECT_EQ("true NaN true 5", future.get());
+}
+
 #if defined(__ANDROID__)
 // Without a ScriptRoot or ScriptResolver, an Android Worker reads app:// scripts from the APK's assets,
 // which are not files, through the same UrlLib transport as ScriptLoader.
