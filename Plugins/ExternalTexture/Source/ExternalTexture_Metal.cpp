@@ -4,6 +4,8 @@
 #include <napi/pointer.h>
 #include <bx/bx.h>
 
+#include <string>
+
 #include "ExternalTexture_Base.h"
 
 // clang-format off
@@ -326,6 +328,12 @@ namespace Babylon::Plugins
                     }
                     break;
                 }
+            }
+
+            // The native-copy probe may be unmapped even when the import override is valid.
+            if (info.Format == bgfx::TextureFormat::Unknown && info.ImportedFormat == bgfx::TextureFormat::Unknown)
+            {
+                throw std::runtime_error{"ExternalTexture: unsupported Metal texture format " + std::to_string(targetFormat)};
             }
 
             // Metal can expand Unknown usage to include RenderTarget even for sampled-only formats.
