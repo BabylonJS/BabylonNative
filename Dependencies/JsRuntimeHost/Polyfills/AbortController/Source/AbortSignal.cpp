@@ -54,9 +54,11 @@ namespace Babylon::Polyfills::Internal
         // Node-API references may only target objects/functions/externals, but
         // AbortController.abort(reason) accepts any JavaScript value. Keep the
         // arbitrary reason in an object property and persist that holder.
-        // This also covers the primitive cleanup reason used by WPT.
+        // This also covers the primitive cleanup reason used by WPT. Define an
+        // own data property, so a setter that script put on Object.prototype
+        // cannot intercept the store.
         Napi::Object reasonHolder = Napi::Object::New(env);
-        reasonHolder.Set("value", resolvedReason);
+        reasonHolder.DefineProperty(Napi::PropertyDescriptor::Value("value", resolvedReason));
         m_reason = Napi::Persistent(reasonHolder);
 
         auto onabort = m_onabort.Value();

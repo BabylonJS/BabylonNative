@@ -85,6 +85,21 @@ describe("AbortController", function () {
         expect((controller.signal as any).reason).to.equal("custom reason");
     });
 
+    it("abort(reason) is not affected by an Object.prototype accessor", function () {
+        Object.defineProperty(Object.prototype, "value", {
+            configurable: true,
+            get() { return "inherited"; },
+            set(_: unknown) { throw new Error("inherited setter called"); },
+        });
+        try {
+            const controller = new AbortController();
+            controller.abort("own reason");
+            expect((controller.signal as any).reason).to.equal("own reason");
+        } finally {
+            delete (Object.prototype as any).value;
+        }
+    });
+
     it("abort() with no reason defaults to an AbortError", function () {
         const controller = new AbortController();
         controller.abort();
