@@ -45,7 +45,7 @@ TEST(ExternalTexture, RejectsUnmappedFormatOverride)
     device.StartRenderingCurrentFrame();
 
     auto nativeTexture = Helpers::CreateTexture(device.GetPlatformInfo().Device, 256, 256);
-    constexpr auto invalidFormat = static_cast<Babylon::Graphics::TextureFormatT>(std::numeric_limits<uint32_t>::max());
+    constexpr auto invalidFormat = static_cast<Babylon::Graphics::TextureFormatT>((std::numeric_limits<uint32_t>::max)());
     EXPECT_THROW((Babylon::Plugins::ExternalTexture{nativeTexture, invalidFormat}), std::runtime_error);
     Helpers::DestroyTexture(nativeTexture);
 
@@ -65,7 +65,7 @@ TEST(ExternalTexture, RejectedFormatUpdatePreservesTexture)
     Babylon::Plugins::ExternalTexture externalTexture{nativeTexture};
     auto replacement = Helpers::CreateTexture(device.GetPlatformInfo().Device, 128, 128);
 
-    constexpr auto invalidFormat = static_cast<Babylon::Graphics::TextureFormatT>(std::numeric_limits<uint32_t>::max());
+    constexpr auto invalidFormat = static_cast<Babylon::Graphics::TextureFormatT>((std::numeric_limits<uint32_t>::max)());
     EXPECT_THROW(externalTexture.Update(replacement, invalidFormat), std::runtime_error);
     EXPECT_EQ(externalTexture.Get(), nativeTexture);
     EXPECT_EQ(externalTexture.Width(), 256u);
