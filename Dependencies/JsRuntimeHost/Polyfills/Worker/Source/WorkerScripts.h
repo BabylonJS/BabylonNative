@@ -303,11 +303,14 @@ namespace Babylon::Polyfills::Internal::WorkerScripts
     // A same-realm structuredClone keeps the graph as an object; only a
     // message to another runtime needs it as JSON.
     const graph = { root: encode(root), nodes };
-    return {
-      ...(local ? { graph } : { json: JSON.stringify(graph) }),
+    const result = {
       buffers: buffers.map(buffer => buffer.slice(0)),
       transferBuffers: transferList
     };
+    // No object spread: the in-box Chakra parses only ES2015-era syntax.
+    if (local) result.graph = graph;
+    else result.json = JSON.stringify(graph);
+    return result;
   }
 
   function deserialize(payload, buffers) {
