@@ -2510,7 +2510,7 @@ napi_status napi_run_script(napi_env env,
   return napi_ok;
 }
 
-// === N-API v6 / v7 ===
+// === Node-API v6 / v7 ===
 //
 // napi_set_instance_data / napi_get_instance_data (v6): per-env data slot, finalized at env teardown
 // by ~napi_env__ (see js_native_api_chakra.h).
@@ -2532,7 +2532,7 @@ napi_status napi_get_instance_data(napi_env env, void** data) {
   return napi_ok;
 }
 
-// N-API v7 ArrayBuffer detach. Win10's OS Chakra exposes no way to detach an ArrayBuffer: the
+// Node-API v7 ArrayBuffer detach. Win10's OS Chakra exposes no way to detach an ArrayBuffer: the
 // runtime has no detach entry point, and its JavaScript engine predates ES2024
 // ArrayBuffer.prototype.transfer(). As with BigInt below, report that honestly rather than failing
 // with a bare status an addon cannot tell from a real error.
