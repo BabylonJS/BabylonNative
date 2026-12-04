@@ -846,6 +846,22 @@ void napi_env__::deinit_symbol(JSValueRef symbol) {
   JSValueUnprotect(context, symbol);
 }
 
+void napi_env__::init_function_prototype_call() {
+  JSObjectRef global = JSContextGetGlobalObject(context);
+  JSValueRef constructor = JSObjectGetProperty(context, global, JSString("Function"), nullptr);
+  JSValueRef prototype = JSObjectGetProperty(context, JSValueToObject(context, constructor, nullptr), JSString("prototype"), nullptr);
+  JSValueRef call = JSObjectGetProperty(context, JSValueToObject(context, prototype, nullptr), JSString("call"), nullptr);
+  function_prototype_call = JSValueToObject(context, call, nullptr);
+  JSValueProtect(context, function_prototype_call);
+}
+
+// Unary plus is ECMAScript ToNumber, for the values JSValueToNumber gets wrong (see napi_coerce_to_number).
+void napi_env__::init_to_number_function() {
+  JSValueRef function = JSEvaluateScript(context, JSString("(function (value) { return +value; })"), nullptr, nullptr, 0, nullptr);
+  to_number_function = JSValueToObject(context, function, nullptr);
+  JSValueProtect(context, to_number_function);
+}
+
 // Warning: Keep in-sync with napi_status enum
 static const char* error_messages[] = {
   nullptr,
@@ -1683,13 +1699,30 @@ napi_status napi_call_function(napi_env env,
     CHECK_ARG(env, argv);
   }
 
+  // Avoid a heap allocation for the common small argument counts.
+  constexpr size_t kStackArgCount = 16;
+  JSValueRef stack_args[kStackArgCount];
+  std::vector<JSValueRef> heap_args;
+  const size_t call_argc = argc + 1;
+  JSValueRef* call_args = stack_args;
+  if (call_argc > kStackArgCount) {
+    heap_args.resize(call_argc);
+    call_args = heap_args.data();
+  }
+  call_args[0] = ToJSValue(recv);
+  for (size_t i = 0; i < argc; ++i) {
+    call_args[i + 1] = ToJSValue(argv[i]);
+  }
+
+  // The C API accepts only an object receiver and otherwise coerces `this`.
+  // The captured intrinsic preserves strict receivers without consulting func.call.
   JSValueRef exception{};
   JSValueRef return_value{JSObjectCallAsFunction(
     env->context,
+    env->function_prototype_call,
     ToJSObject(env, func),
-    JSValueIsUndefined(env->context, ToJSValue(recv)) ? nullptr : ToJSObject(env, recv),
-    argc,
-    ToJSValues(argv),
+    call_argc,
+    call_args,
     &exception)};
   CHECK_JSC(env, exception);
 
@@ -1957,26 +1990,28 @@ napi_status napi_coerce_to_number(napi_env env,
   CHECK_ARG(env, result);
 
   JSValueRef jsValue{ToJSValue(value)};
-  if (JSValueIsNumber(env->context, jsValue)) {
+  const JSType type{JSValueGetType(env->context, jsValue)};
+  if (type == kJSTypeNumber) {
     *result = value;
     return napi_ok;
   }
 
-  // ToNumber throws a TypeError for a BigInt, including one that an object's valueOf returns, but
-  // JSValueToNumber converts it instead. Unary plus is ToNumber, so let the engine apply that.
+  // ECMAScript ToNumber (ECMA-262 7.1.4) throws a TypeError for a BigInt, including one an object's valueOf
+  // returns, but JSValueToNumber converts it. So objects and BigInts take unary plus instead.
+  // kJSTypeBigInt (macOS 15, iOS 18) follows kJSTypeSymbol and is missing from older headers; older
+  // engines report a BigInt as an object.
   JSValueRef exception{};
-  if (env->to_number_function == nullptr) {
-    JSValueRef function{JSEvaluateScript(env->context, JSString("(function (value) { return +value; })"), nullptr, nullptr, 0, &exception)};
+  if (type == kJSTypeObject || type == static_cast<JSType>(kJSTypeSymbol + 1)) {
+    JSValueRef number{JSObjectCallAsFunction(env->context, env->to_number_function, nullptr, 1, &jsValue, &exception)};
     CHECK_JSC(env, exception);
-    env->to_number_function = JSValueToObject(env->context, function, &exception);
-    CHECK_JSC(env, exception);
-    JSValueProtect(env->context, env->to_number_function);
+    *result = ToNapi(number);
+    return napi_ok;
   }
 
-  JSValueRef number{JSObjectCallAsFunction(env->context, env->to_number_function, nullptr, 1, &jsValue, &exception)};
+  double number{JSValueToNumber(env->context, jsValue, &exception)};
   CHECK_JSC(env, exception);
 
-  *result = ToNapi(number);
+  *result = ToNapi(JSValueMakeNumber(env->context, number));
   return napi_ok;
 }
 

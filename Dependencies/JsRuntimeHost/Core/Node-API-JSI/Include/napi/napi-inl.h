@@ -14,6 +14,7 @@
 #include <locale>
 #include <codecvt>
 #include <cstring>
+#include <limits>
 
 namespace Napi {
 
@@ -302,7 +303,22 @@ inline Boolean Value::ToBoolean() const {
 }
 
 inline Number Value::ToNumber() const {
-  return {_env, _env->to_number_func.call(_env->rt, _value)};
+  // ECMAScript ToNumber (ECMA-262 7.1.4). Strings, objects, symbols and BigInts go through script.
+  if (_value.isNumber()) {
+    return {_env, jsi::Value{_value.getNumber()}};
+  }
+  if (_value.isUndefined()) {
+    return {_env, jsi::Value{std::numeric_limits<double>::quiet_NaN()}};
+  }
+  if (_value.isNull() || _value.isBool()) {
+    return {_env, jsi::Value{_value.isBool() && _value.getBool() ? 1.0 : 0.0}};
+  }
+
+  auto number{_env->to_number_func.call(_env->rt, _value)};
+  if (!number.isNumber()) {
+    throw jsi::JSError{_env->rt, number.asObject(_env->rt).getProperty(_env->rt, "error")};
+  }
+  return {_env, std::move(number)};
 }
 
 inline String Value::ToString() const {

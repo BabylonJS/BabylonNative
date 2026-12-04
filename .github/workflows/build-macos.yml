@@ -58,6 +58,7 @@ jobs:
             -D BABYLON_DEBUG_TRACE=ON \
             -D BABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON \
             -D BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON \
+            -D JSRUNTIMEHOST_NODE_API_TESTS=ON \
             -D ENABLE_SANITIZERS=${{ inputs.enable-sanitizers && 'ON' || 'OFF' }} \
             -D BABYLON_NATIVE_TESTS_USE_NOOP_METAL_DEVICE=ON
 
@@ -85,6 +86,9 @@ jobs:
           cmake --build build/macOS --target NativeWebGPU --config RelWithDebInfo
       - name: Build component unit tests
         run: cmake --build build/macOS --target JsRuntimeHostUnitTests UrlLibTests --config RelWithDebInfo
+      - name: Build Node-API conformance tests
+        if: ${{ !inputs.nativewebgpu }}
+        run: cmake --build build/macOS --target NodeApiTests --config RelWithDebInfo
 
       - name: Enable Core Dump
         if: ${{ !inputs.nativewebgpu }}
@@ -113,6 +117,11 @@ jobs:
       - name: Run UrlLib Unit Tests
         working-directory: build/macOS/Dependencies/UrlLib/Tests/RelWithDebInfo
         run: ./UrlLibTests
+
+      - name: Run Node-API Conformance Tests
+        if: ${{ !inputs.nativewebgpu }}
+        working-directory: build/macOS/Dependencies/JsRuntimeHost/Tests/NodeApi/RelWithDebInfo
+        run: ./NodeApiTests
 
       - name: Upload UnitTests Core Dumps
         if: failure()

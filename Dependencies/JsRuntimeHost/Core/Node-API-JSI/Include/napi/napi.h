@@ -61,10 +61,12 @@ struct napi_env__ {
         rt.global().getPropertyAsFunction(rt, "Float32Array"),
         rt.global().getPropertyAsFunction(rt, "Float64Array")}
     , boolean_func{rt.global().getPropertyAsFunction(rt, "Boolean")}
-    // napi_coerce_to_number is ECMAScript ToNumber, which throws a TypeError for a BigInt (including one
-    // a valueOf returns). Number() converts a BigInt instead, so use unary plus, which is ToNumber.
+    // Unary plus is ECMAScript ToNumber; Number() is not, as it converts a BigInt. The function returns
+    // what the conversion throws inside an object, because a JSI runtime may report an exception from a
+    // function it calls as a new Error.
     , to_number_func{rt.evaluateJavaScript(
-                         std::make_shared<facebook::jsi::StringBuffer>("(function (value) { return +value; })"),
+                         std::make_shared<facebook::jsi::StringBuffer>(
+                             "(function (value) { try { return +value; } catch (error) { return {error}; } })"),
                          "napi-to-number.js")
                          .asObject(rt)
                          .asFunction(rt)} {

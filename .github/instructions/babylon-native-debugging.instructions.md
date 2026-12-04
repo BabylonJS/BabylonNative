@@ -26,7 +26,7 @@ For pure RenderDoc CLI usage (any app, not BN-specific), see
 | `Apps/Playground/Shared/Diagnostics.{h,cpp}` | Crash handler, `DumpFailure`, finish-line, exit-code tracking. |
 | `Apps/Playground/Win32/App.cpp` (and the other per-host `App.*`) | Wires the `RuntimeOptions::log` callback into `DumpFailure` (`JS CONSOLE ERROR` for `LogLevel::Error`, `UNCAUGHT JS ERROR` for `LogLevel::Fatal`) and injects `_playgroundOptions` into JS via `Runtime::RunOnJsThread`. |
 | `Apps/Playground/Scripts/validation_native.js` | Test runner. Reads `_playgroundOptions`, picks tests, calls `TestUtils.captureNextFrame()`. Reference-image load failures arrive via `BABYLON.Tools.LoadFile`'s `onLoadFileError` and are tagged with `MISSING_REFERENCE_IMAGE:`. |
-| `Apps/Playground/Scripts/config.json` | Test catalog. Each entry has `title`, `playgroundId`/`scriptToRun`, `referenceImage`, optional `excludeFromAutomaticTesting`/`reason`/`onlyVisual`/`excludedGraphicsApis`/`excludedJavaScriptEngines`/`excludedPlatforms`/`requiredNativeCaps`/`renderCount`/`capture`/`threshold`/`errorRatio`/`workarounds`. |
+| `Apps/Playground/Scripts/config.json` | Test catalog. Each entry has `title`, `playgroundId`/`scriptToRun`, `referenceImage`, optional `excludeFromAutomaticTesting`/`reason`/`onlyVisual`/`excludedGraphicsApis`/`excludedJavaScriptEngines`/`excludedPlatforms`/`requiredNativeCaps`/`renderCount`/`capture`/`threshold`/`errorRatio`/`workarounds`/`useReverseDepthBuffer`/`useNonCompatibilityMode`. |
 | `Plugins/TestUtils/Source/TestUtils.cpp` | Native side of `TestUtils.captureNextFrame()` -- calls `m_deviceContext.RequestCaptureNextFrame()`. |
 | `Core/Graphics/Source/BgfxCallback.cpp` | bgfx trace/fatal sink. Routes bgfx output to stdout in headless mode and to `OutputDebugString` always. |
 
@@ -290,6 +290,8 @@ the assert.
 | `threshold: N` | Per-channel tolerance for pixel comparison (default 25) |
 | `errorRatio: F` | % of pixels allowed to differ (default 2.5) |
 | `replace: "src,dst,..."` | String-replace pairs applied to the playground source before `eval` |
+| `useReverseDepthBuffer: "true"` | Sets `engine.useReverseDepthBuffer` before the test, like the Babylon.js visualization tests (accepts `true`, `1` or `"true"`). Every other test starts with it off |
+| `useNonCompatibilityMode: "true"` | On WebGPU, sets `engine.compatibilityMode = false` before the test, like the Babylon.js visualization tests. Every other test runs in compatibility mode |
 | `specificRoot: "..."` | Override `BABYLON.Tools.BaseUrl` for asset loads |
 | `workarounds: ["id", ...]` | Enable runner workarounds for bugs in this example (see `Documentation/AddingNewValidationTests.md`). Unknown IDs fail config load. Only tests that list an ID get it; the list doubles as the to-fix list for examples. |
 
