@@ -12,6 +12,8 @@ namespace Babylon::Polyfills::Worker
     {
         // Base directory used for relative paths and app:/// URLs. Files are
         // read directly from this directory when ScriptResolver is not set.
+        // On Android, an empty ScriptRoot reads app:// URLs from the APK's
+        // assets through UrlLib instead.
         std::string ScriptRoot{};
 
         // Optional host asset resolver. The callback receives a normalized

@@ -23,7 +23,8 @@ Implemented surface:
 
 The default loader reads relative paths and `app:///` URLs below
 `Options::ScriptRoot`. Native applications can instead supply a thread-safe
-`ScriptResolver` for packaged assets.
+`ScriptResolver` for packaged assets. On Android, when neither is set, `app://`
+URLs are read from the APK's assets through UrlLib, as `ScriptLoader` reads them.
 
 WHATWG `URL` serializes a hostless `app:///worker.js` URL as
 `app:/worker.js`; both spellings resolve through `ScriptRoot`. Worker
