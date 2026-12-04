@@ -7,9 +7,17 @@ elseif(ANDROID)
     set(NAPI_JAVASCRIPT_ENGINE "V8" CACHE STRING "JavaScript engine for Node-API")
 elseif(UNIX)
     set(NAPI_JAVASCRIPT_ENGINE "JavaScriptCore" CACHE STRING "JavaScript engine for Node-API")
-    set(JAVASCRIPTCORE_LIBRARY "/usr/lib/x86_64-linux-gnu/libjavascriptcoregtk-4.1.so" CACHE STRING "Path to the JavaScriptCore shared library")
 else()
     message(FATAL_ERROR "Unable to select Node-API JavaScript engine for platform")
+endif()
+
+# Search the toolchain's library paths rather than assuming an x86_64 Debian layout. Only the
+# JavaScriptCore engine needs the library, so other engines configure without WebKitGTK installed.
+if(UNIX AND NOT APPLE AND NOT ANDROID AND NAPI_JAVASCRIPT_ENGINE STREQUAL "JavaScriptCore")
+    find_library(JAVASCRIPTCORE_LIBRARY javascriptcoregtk-4.1)
+    if(NOT JAVASCRIPTCORE_LIBRARY)
+        message(FATAL_ERROR "JavaScriptCore library not found. Install libjavascriptcoregtk-4.1-dev or set JAVASCRIPTCORE_LIBRARY.")
+    endif()
 endif()
 
 set(SOURCES
