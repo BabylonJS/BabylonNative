@@ -205,6 +205,69 @@ TEST(NodeApi, DetachArrayBufferOrReportsUnsupported)
 }
 #endif
 
+// napi_define_properties defines own properties, like Object.defineProperty with a descriptor that
+// has only the requested fields (ECMA-262 ToPropertyDescriptor reads them through the prototype
+// chain). Accessors that script puts on Object.prototype must neither intercept the definition nor
+// add fields to it.
+#if !defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+TEST(NodeApi, DefinePropertiesIgnoresObjectPrototypeAccessors)
+{
+    Babylon::AppRuntime runtime{};
+    Babylon::ScriptLoader loader{runtime};
+    loader.Eval(R"(
+        globalThis.__inheritedCalls = 0;
+        for (const name of ["value", "get", "set", "writable", "enumerable", "configurable"]) {
+            Object.defineProperty(Object.prototype, name, {
+                __proto__: null,
+                configurable: true,
+                get() { ++globalThis.__inheritedCalls; return undefined; },
+                set(_) { ++globalThis.__inheritedCalls; },
+            });
+        }
+    )",
+        "");
+
+    std::promise<void> done;
+    struct
+    {
+        napi_status status{napi_generic_failure};
+        int32_t value{0};
+        int32_t inheritedCalls{-1};
+    } observed;
+
+    runtime.Dispatch([&done, &observed](Napi::Env env) {
+        napi_env nenv{env};
+        napi_value object{nullptr};
+        napi_value value{nullptr};
+        napi_create_object(nenv, &object);
+        napi_create_int32(nenv, 42, &value);
+        napi_property_descriptor descriptor{"answer", nullptr, nullptr, nullptr, nullptr, value, napi_default, nullptr};
+        observed.status = napi_define_properties(nenv, object, 1, &descriptor);
+        if (observed.status != napi_ok)
+        {
+            napi_value pending{nullptr};
+            napi_get_and_clear_last_exception(nenv, &pending);
+        }
+
+        napi_value answer{nullptr};
+        napi_get_named_property(nenv, object, "answer", &answer);
+        napi_get_value_int32(nenv, answer, &observed.value);
+        napi_value calls{nullptr};
+        napi_value global{nullptr};
+        napi_get_global(nenv, &global);
+        napi_get_named_property(nenv, global, "__inheritedCalls", &calls);
+        napi_get_value_int32(nenv, calls, &observed.inheritedCalls);
+
+        done.set_value();
+    });
+
+    done.get_future().get();
+    EXPECT_EQ(napi_ok, observed.status);
+    EXPECT_EQ(42, observed.value);
+    EXPECT_EQ(0, observed.inheritedCalls);
+}
+#endif
+
 // The instance-data finalizer runs when the environment is torn down, and Node-API lets it release the
 // references it holds, as the vendored test_instance_data addon does. On Chakra the environment is torn
 // down after the runtime has freed every JS value, so releasing a reference there must not touch it.

@@ -1458,8 +1458,11 @@ napi_status napi_define_properties(napi_env env,
   for (size_t i = 0; i < property_count; i++) {
     const napi_property_descriptor* p{properties + i};
 
+    // ToPropertyDescriptor reads fields through the prototype chain, so a descriptor that inherits
+    // from Object.prototype would pick up, and store through, accessors that script defined there.
     napi_value descriptor{};
     CHECK_NAPI(napi_create_object(env, &descriptor));
+    JSObjectSetPrototype(env->context, ToJSObject(env, descriptor), JSValueMakeNull(env->context));
 
     napi_value configurable{};
     CHECK_NAPI(napi_get_boolean(env, (p->attributes & napi_configurable), &configurable));
