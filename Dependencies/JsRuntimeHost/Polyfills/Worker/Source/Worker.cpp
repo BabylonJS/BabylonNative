@@ -20,6 +20,11 @@
 
 #include <napi/js_native_api.h>
 
+#if defined(__ANDROID__)
+#include <UrlLib/UrlLib.h>
+#include <future>
+#endif
+
 #include <atomic>
 #include <cctype>
 #include <cstdint>
@@ -188,6 +193,43 @@ namespace Babylon::Polyfills::Internal
                 }
                 return PercentDecode(url.substr(comma + 1));
             }
+
+#if defined(__ANDROID__)
+            // APK assets are not files. Read them through UrlLib, as ScriptLoader does. Only the
+            // calling worker thread waits, including for a synchronous importScripts.
+            if (options.ScriptRoot.empty() && url.rfind("app:", 0) == 0)
+            {
+                UrlLib::UrlRequest request{};
+                request.Open(UrlLib::UrlMethod::Get, url);
+                request.ResponseType(UrlLib::UrlResponseType::String);
+                std::promise<void> completion;
+                auto done = completion.get_future();
+                request.SendAsync().then(arcana::inline_scheduler, arcana::cancellation::none(),
+                    [completion = std::move(completion)](const arcana::expected<void, std::exception_ptr>& result) mutable {
+                        if (result.has_error())
+                        {
+                            completion.set_exception(result.error());
+                        }
+                        else
+                        {
+                            completion.set_value();
+                        }
+                    });
+                try
+                {
+                    done.get();
+                }
+                catch (const std::exception& error)
+                {
+                    throw std::runtime_error{"Unable to load packaged Worker script " + url + ": " + error.what()};
+                }
+                if (request.StatusCode() != UrlLib::UrlStatusCode::Ok)
+                {
+                    throw std::runtime_error{"Unable to load packaged Worker script: " + url};
+                }
+                return std::string{request.ResponseString()};
+            }
+#endif
 
             if (url.rfind("app:", 0) == 0)
             {

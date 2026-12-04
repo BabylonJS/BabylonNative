@@ -134,6 +134,40 @@ TEST(Worker, UndefinedTypeMeansClassic)
     EXPECT_TRUE(bogusTypeRejected);
 }
 
+#if defined(__ANDROID__)
+// Without a ScriptRoot or ScriptResolver, an Android Worker reads app:// scripts from the APK's assets,
+// which are not files, through the same UrlLib transport as ScriptLoader.
+TEST(Worker, LoadsPackagedAppScriptWithoutResolver)
+{
+    std::promise<std::string> received;
+    std::atomic_bool settled{false};
+    Babylon::AppRuntime runtime{};
+    runtime.Dispatch([&received, &settled](Napi::Env env) {
+        Babylon::Polyfills::Scheduling::Initialize(env);
+        Babylon::Polyfills::URL::Initialize(env);
+        Babylon::Polyfills::Worker::Initialize(env, {});
+        env.Global().Set("__jsrhSettle", Napi::Function::New(env, [&received, &settled](const Napi::CallbackInfo& info) {
+            if (!settled.exchange(true))
+            {
+                received.set_value(info[0].ToString().Utf8Value());
+            }
+        }));
+    });
+
+    Babylon::ScriptLoader loader{runtime};
+    loader.Eval(R"(
+        const worker = new Worker("app:///Assets/WebPlatformTests/workers/constructors/Worker/terminate.js");
+        worker.onmessage = event => { worker.terminate(); __jsrhSettle("message " + event.data); };
+        worker.onerror = event => { worker.terminate(); __jsrhSettle("error " + event.message); };
+    )",
+        "packaged-worker.js");
+
+    auto future = received.get_future();
+    ASSERT_EQ(future.wait_for(std::chrono::seconds{30}), std::future_status::ready);
+    EXPECT_EQ("message 1", future.get());
+}
+#endif
+
 TEST(Worker, WebPlatformTests)
 {
     struct Result
