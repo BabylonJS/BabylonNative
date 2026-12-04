@@ -45,7 +45,8 @@ if(NAPI_JAVASCRIPT_ENGINE STREQUAL "V8")
     target_link_libraries(UnitTestsJNI PRIVATE AppRuntimeInternal)
 endif()
 
-target_compile_definitions(UnitTestsJNI PRIVATE JSRUNTIMEHOST_PLATFORM="${JSRUNTIMEHOST_PLATFORM}")
+# JsRuntimeHost sets JSRUNTIMEHOST_PLATFORM in its own directory scope, which this project does not see.
+target_compile_definitions(UnitTestsJNI PRIVATE JSRUNTIMEHOST_PLATFORM="Android")
 target_compile_definitions(UnitTestsJNI PRIVATE NAPI_JAVASCRIPT_ENGINE="${NAPI_JAVASCRIPT_ENGINE}")
 target_compile_definitions(UnitTestsJNI PRIVATE ARCANA_TEST_HOOKS)
 if(NAPI_JAVASCRIPT_ENGINE STREQUAL "JSI")
@@ -66,6 +67,7 @@ target_link_libraries(UnitTestsJNI
     PRIVATE ScriptLoader
     PRIVATE URL
     PRIVATE UrlLib
+    PRIVATE UrlLibTestSupport
     PRIVATE XMLHttpRequest
     PRIVATE Fetch
     PRIVATE WebSocket

@@ -463,10 +463,9 @@ TEST(UrlRequestErrorReporting, ReopenClearsPriorError)
 
 TEST(UrlRequestErrorReporting, AbortInterruptsInFlightRequest)
 {
-    // The Windows backend already observes Abort() (its WinRT continuations are guarded by
-    // m_cancellationSource), but it does not populate the transport-error accessors, so the
-    // symbol assertions below are gated to the backends that do.
-    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "the Android backend does not observe Abort() during a transfer yet";
+#endif
 
     HangingServer server{};
     ASSERT_TRUE(server.Valid());
@@ -491,14 +490,17 @@ TEST(UrlRequestErrorReporting, AbortInterruptsInFlightRequest)
         << "Abort did not interrupt the in-flight request";
 
     EXPECT_EQ(request.StatusCode(), UrlLib::UrlStatusCode::None);
+#if defined(_WIN32)
+    // The Windows backend does not populate the transport-error accessors yet.
+#elif defined(__APPLE__)
     EXPECT_FALSE(request.ErrorString().empty());
-#if defined(__APPLE__)
     EXPECT_EQ(request.ErrorSymbol(), "NSURLErrorCancelled") << request.ErrorString();
     EXPECT_EQ(request.ErrorCode(), -999) << request.ErrorString();
 #else
     // The guarantee under test is that Abort() interrupts the request promptly (the bounded wait
     // above) and records a curl transport error. Assert the "curl:" prefix rather than pinning the
     // exact CURLcode, which can vary with libcurl internals/timing.
+    EXPECT_FALSE(request.ErrorString().empty());
     EXPECT_EQ(request.ErrorString().substr(0, 5), "curl:") << request.ErrorString();
 #endif
 }

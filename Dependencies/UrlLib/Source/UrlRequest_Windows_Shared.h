@@ -1,5 +1,6 @@
 #include "UrlRequest_Base.h"
 
+#include <optional>
 #include <sstream>
 #include <Unknwn.h>
 #include <PathCch.h>
@@ -117,26 +118,66 @@ namespace UrlLib
             Web::Http::Filters::HttpBaseProtocolFilter filter;
             filter.CacheControl().ReadBehavior(Web::Http::Filters::HttpCacheReadBehavior::NoCache);
             Web::Http::HttpClient client{filter};
-            return arcana::create_task<std::exception_ptr>(client.SendRequestAsync(requestMessage))
+            const auto operation{client.SendRequestAsync(requestMessage)};
+
+            // Observe Abort(): the continuations below are guarded by m_cancellationSource, but that
+            // only skips them once the transfer has finished on its own, which can be long after the
+            // caller has gone. Cancelling the operation completes it now, as cancelled. Cancel() on a
+            // finished operation does nothing. The listener fires synchronously if the request was
+            // already aborted; the ticket is replaced on each send and released before
+            // m_cancellationSource (a base member) is destroyed.
+            m_cancellationTicket.emplace(m_cancellationSource.add_listener([operation]() {
+                try
+                {
+                    operation.Cancel();
+                }
+                catch (const winrt::hresult_error&)
+                {
+                }
+            }));
+
+            return arcana::create_task<std::exception_ptr>(operation)
                 .then(arcana::inline_scheduler, m_cancellationSource, [this](Web::Http::HttpResponseMessage responseMessage)
                 {
                     m_statusCode = static_cast<UrlStatusCode>(responseMessage.StatusCode());
                     m_statusText = winrt::to_string(responseMessage.ReasonPhrase());
+
+                    // An HTTP/1.x status line carries the reason phrase; HTTP/2 and later have none.
+                    switch (responseMessage.Version())
+                    {
+                        case Web::Http::HttpVersion::Http10:
+                        case Web::Http::HttpVersion::Http11:
+                            m_reasonPhrase = Http::ReasonPhrase::OnWire;
+                            break;
+                        case Web::Http::HttpVersion::None:
+                            break;
+                        default:
+                            m_reasonPhrase = Http::ReasonPhrase::None;
+                            break;
+                    }
+
+                    // The URL of the final response of a redirect chain.
+                    m_responseUrl = winrt::to_string(responseMessage.RequestMessage().RequestUri().RawUri());
+                    m_redirected = !responseMessage.RequestMessage().RequestUri().Equals(m_uri);
+
+                    for (auto&& iter : responseMessage.Headers())
+                    {
+                        AddResponseHeader(winrt::to_string(iter.Key()), winrt::to_string(iter.Value()));
+                    }
+                    // WinRT keeps the content headers (Content-Type, Content-Length, Content-Encoding,
+                    // ...) in a collection of their own, apart from the other response headers.
+                    if (const auto content = responseMessage.Content())
+                    {
+                        for (auto&& iter : content.Headers())
+                        {
+                            AddResponseHeader(winrt::to_string(iter.Key()), winrt::to_string(iter.Value()));
+                        }
+                    }
+
                     if (!responseMessage.IsSuccessStatusCode())
                     {
                         return arcana::task_from_result<std::exception_ptr>();
                     }
-
-                    m_responseUrl = winrt::to_string(responseMessage.RequestMessage().RequestUri().RawUri());
-
-                    for (auto&& iter : responseMessage.Headers())
-                    {
-                        m_headers.insert(std::make_pair(winrt::to_string(iter.Key()), winrt::to_string(iter.Value())));
-                    }
-                    // process the content type response header
-                    std::string contentTypeValue = winrt::to_string(responseMessage.Content().Headers().ContentType().ToString());
-                    std::string contentTypeKey = "content-type";
-                    m_headers.insert(std::make_pair(contentTypeKey, contentTypeValue));
 
                     switch (m_responseType)
                     {
@@ -146,11 +187,6 @@ namespace UrlLib
                                 .then(arcana::inline_scheduler, m_cancellationSource, [this](winrt::hstring string)
                                 {
                                     m_responseString = winrt::to_string(string);
-                                    // This backend normalizes any successful (2xx) response to Ok once the
-                                    // body has been read. Clear the wire phrase so StatusText() stays
-                                    // consistent with the normalized status code (falls back to "OK").
-                                    m_statusCode = UrlStatusCode::Ok;
-                                    m_statusText.clear();
                                 });
                         }
                         case UrlResponseType::Buffer:
@@ -159,10 +195,6 @@ namespace UrlLib
                                 .then(arcana::inline_scheduler, m_cancellationSource, [this](Storage::Streams::IBuffer buffer)
                                 {
                                     m_responseBuffer = std::move(buffer);
-                                    // See the String case: keep StatusText() consistent with the
-                                    // status code that this backend normalizes to Ok on success.
-                                    m_statusCode = UrlStatusCode::Ok;
-                                    m_statusText.clear();
                                 });
                         }
                         default:
@@ -183,5 +215,6 @@ namespace UrlLib
 
         Storage::Streams::IBuffer m_responseBuffer{};
         Foundation::Uri m_uri{nullptr};
+        std::optional<arcana::cancellation::ticket> m_cancellationTicket{};
     };
 }
