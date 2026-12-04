@@ -8,8 +8,10 @@
 #include <bgfx/bgfx.h>
 #include <gsl/gsl>
 
+#include <atomic>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -64,6 +66,7 @@ namespace Babylon
         uint32_t TransformFeedbackInputCount() const { return m_transformFeedbackInputCount; }
 
         void Dispose();
+        bool IsDisposed() const { return m_disposed.load(); }
 
         // Sources are retained to lazily compile divisor-driven instanced variants.
         void SetSources(std::string vertexSource, std::string fragmentSource);
@@ -89,6 +92,12 @@ namespace Babylon
         const std::map<uint32_t, uint32_t>& BuiltInInstanceDataSlots() const { return m_builtInInstanceDataSlots; }
 
     private:
+        void InitializeComputeUnlocked(const std::shared_ptr<Graphics::BgfxShaderInfo>& shaderInfo);
+
+        // Makes initialization (shader worker thread) and Dispose (command-stream thread) mutually exclusive.
+        std::mutex m_initializationMutex;
+        // Set by Dispose(); checked by the queued shader worker and its completion so a deleted program is not initialized or reported.
+        std::atomic<bool> m_disposed{false};
         Graphics::DeviceContext& m_deviceContext;
         uintptr_t m_deviceID;
         bgfx::ProgramHandle m_handle;

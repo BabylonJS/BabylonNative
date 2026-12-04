@@ -19,9 +19,14 @@
 #include <Babylon/Plugins/NativeXr.h>
 #endif
 
+#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+#include <Babylon/Plugins/NativeWebGPU.h>
+#endif
+
 #include <arcana/threading/task.h>
 
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -49,6 +54,20 @@ namespace Babylon::Embedding
         // Lazily constructed during the first attached View.
         std::optional<Babylon::Graphics::Device> m_device;
         std::optional<Babylon::Graphics::DeviceUpdate> m_deviceUpdate;
+
+#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+        // NativeWebGPU (WebGPU) backend state. The bgfx Graphics::Device above is
+        // never constructed in this configuration; the NativeWebGPU plugin owns
+        // the device/surface/present lifecycle instead. m_dawnInitialized latches
+        // the first-attach init; m_dawnFrameInFlight throttles the per-frame
+        // JS-thread dispatch (host RenderFrame -> NativeWebGPU::Tick). It is
+        // guarded by m_dawnFrameMutex, and m_dawnFrameDone is signaled when the
+        // dispatched frame finishes so RenderFrame can wait for it.
+        bool m_dawnInitialized{false};
+        bool m_dawnFrameInFlight{false};
+        std::mutex m_dawnFrameMutex;
+        std::condition_variable m_dawnFrameDone;
+#endif
 
 #if BABYLON_NATIVE_POLYFILL_CANVAS
         std::optional<Babylon::Polyfills::Canvas> m_canvas;
@@ -96,8 +115,10 @@ namespace Babylon::Embedding
         // Dispatched onto the JS thread by the very first View attach.
         // Runs all plugin/polyfill Initialize calls, wires NativeXr
         // callbacks, and completes m_initTcs. `window` is forwarded to
-        // TestUtils::Initialize; ignored otherwise.
-        void RunFirstAttachInit(Babylon::Graphics::WindowT window);
+        // TestUtils::Initialize (and, for NativeWebGPU, to the plugin's
+        // Initialize along with the initial surface `width`/`height`);
+        // ignored by the bgfx backend otherwise.
+        void RunFirstAttachInit(Babylon::Graphics::WindowT window, uint32_t width, uint32_t height);
 
 #if BABYLON_NATIVE_PLUGIN_SHADERCACHE
         // Persistent shader cache. No-ops when `m_options.shaderCachePath`

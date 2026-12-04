@@ -1,4 +1,5 @@
 #include "Canvas.h"
+#include "CanvasEncoding.h"
 #include "CanvasConstants.h"
 #include "Image.h"
 #include "Path2D.h"
@@ -16,10 +17,6 @@
 #include "Colors.h"
 #include "Gradient.h"
 #include "Font.h"
-#include <basen.hpp>
-#include <bimg/encode.h>
-#include <bx/allocator.h>
-#include <bx/readerwriter.h>
 
 #include "Shaders/dxbc/vs_fspass.h"
 #include "Shaders/dxil/vs_fspass.h"
@@ -290,14 +287,15 @@ namespace Babylon::Polyfills::Internal
                 throw Napi::Error::New(info.Env(), ex.what());
             }
         }
-        // Omitted arguments preserve the raw, premultiplied texture used by older engines.
+        // Omitted arguments preserve the raw, premultiplied, Y-inverted texture used by older engines.
         const bool premulAlpha = info.Length() == 0 || info[0].IsUndefined() || info[0].As<Napi::Boolean>().Value();
         const bool generateMipMaps = info.Length() > 1 && !info[1].IsUndefined() && info[1].As<Napi::Boolean>().Value();
-        if (!premulAlpha || generateMipMaps)
+        const bool invertY = info.Length() < 3 || info[2].IsUndefined() || info[2].As<Napi::Boolean>().Value();
+        if (!premulAlpha || generateMipMaps || !invertY)
         {
             try
             {
-                return Napi::Pointer<Graphics::Texture>::Create(info.Env(), &GetConvertedTexture(premulAlpha, generateMipMaps));
+                return Napi::Pointer<Graphics::Texture>::Create(info.Env(), &GetConvertedTexture(premulAlpha, generateMipMaps, invertY));
             }
             catch (const std::exception& ex)
             {
@@ -317,7 +315,7 @@ namespace Babylon::Polyfills::Internal
         return Napi::Pointer<Graphics::Texture>::Create(info.Env(), m_texture.get());
     }
 
-    Graphics::Texture& NativeCanvas::GetConvertedTexture(bool premulAlpha, bool generateMipMaps)
+    Graphics::Texture& NativeCanvas::GetConvertedTexture(bool premulAlpha, bool generateMipMaps, bool invertY)
     {
         auto scope = m_graphicsContext.AcquireFrameCompletionScope();
         m_graphicsContext.CheckViewBudget();
@@ -367,10 +365,10 @@ namespace Babylon::Polyfills::Internal
             throw std::runtime_error{"Canvas mipmaps require RGBA8 automatic mip generation."};
         }
         // Keep representations separate: queued copies retain these Texture pointers.
-        const auto kind = generateMipMaps
-            ? (premulAlpha ? ConvertedTextureKind::PremultipliedAlphaMipMaps : ConvertedTextureKind::StraightAlphaMipMaps)
-            : ConvertedTextureKind::NoMipMaps;
-        auto& converted = m_convertedTextures[static_cast<size_t>(kind)];
+        const size_t kind = (generateMipMaps ? CONVERTED_TEXTURE_MIPMAPS : 0)
+            | (premulAlpha ? CONVERTED_TEXTURE_PREMULTIPLIED : 0)
+            | (invertY ? 0 : CONVERTED_TEXTURE_FLIPPED);
+        auto& converted = m_convertedTextures[kind];
         if (!converted.FrameBuffer)
         {
             const auto color = bgfx::createTexture2D(m_width, m_height, generateMipMaps, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_RT);
@@ -414,7 +412,10 @@ namespace Babylon::Polyfills::Internal
         bgfx::setViewFrameBuffer(conversionView, converted.FrameBuffer->Handle());
         bgfx::setViewRect(conversionView, 0, 0, m_width, m_height);
         bgfx::setViewMode(conversionView, bgfx::ViewMode::Sequential);
-        const std::array<float, COPY_PARAMETER_COUNT> parameters{bgfx::getCaps()->originBottomLeft ? 1.f : 0.f, premulAlpha ? 1.f : 0.f, 0.f, 0.f};
+        // The raw canvas target already has the orientation Babylon.js expects for invertY=true;
+        // flip once more for invertY=false.
+        const bool flip = bgfx::getCaps()->originBottomLeft == invertY;
+        const std::array<float, COPY_PARAMETER_COUNT> parameters{flip ? 1.f : 0.f, premulAlpha ? 1.f : 0.f, 0.f, 0.f};
         encoder->discard(BGFX_DISCARD_ALL);
         encoder->setVertexBuffer(0, buffer.Handle, buffer.StartVertex, FULLSCREEN_TRIANGLE_VERTEX_COUNT);
         encoder->setTexture(0, m_copySampler, bgfx::getTexture(m_frameBuffer->Handle()),
@@ -452,22 +453,14 @@ namespace Babylon::Polyfills::Internal
             }
         }
 
-        bx::MemoryBlock memoryBlock{&Graphics::DeviceContext::GetDefaultAllocator()};
-        bx::MemoryWriter writer{&memoryBlock};
-        bx::Error err{};
-        bimg::imageWritePng(&writer, width, height, width * CanvasConstants::RGBA_CHANNEL_COUNT, rgba.data(), bimg::TextureFormat::RGBA8, false, &err);
-        // MemoryBlock reports allocation capacity, not the number of encoded bytes.
-        const size_t pngSize = static_cast<size_t>(bx::getSize(&writer));
-        if (!err.isOk() || pngSize == 0)
+        try
         {
-            throw Napi::Error::New(info.Env(), "Canvas.toDataURL: PNG encode failed.");
+            return Napi::String::New(info.Env(), EncodeCanvasPNG(width, height, rgba));
         }
-
-        // more(0) returns the buffer start without growing (see bx::MemoryBlock).
-        const char* pngBytes = static_cast<const char*>(memoryBlock.more(0));
-        std::string encoded;
-        bn::encode_b64(pngBytes, pngBytes + pngSize, std::back_inserter(encoded));
-        return Napi::String::New(info.Env(), "data:image/png;base64," + encoded);
+        catch (const std::exception& error)
+        {
+            throw Napi::Error::New(info.Env(), error.what());
+        }
     }
 
     Napi::Value NativeCanvas::ParseColor(const Napi::CallbackInfo& info)

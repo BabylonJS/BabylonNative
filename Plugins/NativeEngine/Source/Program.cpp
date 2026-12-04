@@ -75,6 +75,11 @@ namespace Babylon
 
     void Program::Initialize(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo)
     {
+        std::lock_guard<std::mutex> lock{m_initializationMutex};
+        if (m_disposed.load())
+        {
+            return;
+        }
         arcana::trace_region region{"Program::Initialize"};
 
         auto vertexShader = CreateShader(shaderInfo, shaderInfo->VertexBytes);
@@ -129,6 +134,16 @@ namespace Babylon
 
     void Program::InitializeCompute(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo)
     {
+        std::lock_guard<std::mutex> lock{m_initializationMutex};
+        if (m_disposed.load())
+        {
+            return;
+        }
+        InitializeComputeUnlocked(shaderInfo);
+    }
+
+    void Program::InitializeComputeUnlocked(const std::shared_ptr<Graphics::BgfxShaderInfo>& shaderInfo)
+    {
         arcana::trace_region region{"Program::InitializeCompute"};
 
         auto computeShader = CreateShader(shaderInfo, shaderInfo->ComputeBytes);
@@ -139,7 +154,12 @@ namespace Babylon
 
     void Program::InitializeTransformFeedback(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo)
     {
-        InitializeCompute(shaderInfo);
+        std::lock_guard<std::mutex> lock{m_initializationMutex};
+        if (m_disposed.load())
+        {
+            return;
+        }
+        InitializeComputeUnlocked(shaderInfo);
         m_vertexAttributeLocations = shaderInfo->VertexAttributeLocations;
         m_transformFeedbackParams = GetUniformInfo(Graphics::TRANSFORM_FEEDBACK_PARAMS_UNIFORM);
         m_transformFeedbackInputLayout = GetUniformInfo(Graphics::TRANSFORM_FEEDBACK_INPUT_LAYOUT_UNIFORM);
@@ -181,6 +201,9 @@ namespace Babylon
 
     void Program::Dispose()
     {
+        // Async shader initialization and command-stream deletion run on different threads.
+        std::lock_guard<std::mutex> lock{m_initializationMutex};
+        m_disposed.store(true);
         const bool sameDevice = m_deviceID == m_deviceContext.GetDeviceId();
 
         if (bgfx::isValid(m_handle))

@@ -414,6 +414,50 @@ TEST(ShaderCompilation, SamplerCoordinatesAcceptConditionalExpressions)
     EXPECT_FALSE(shader.VertexBytes.empty());
     EXPECT_FALSE(shader.FragmentBytes.empty());
 }
+
+TEST(ShaderCompilation, UniformsAsLoopAndSwitchChildrenCompile)
+{
+    // Each statement makes a uniform the direct test or terminal of a loop, or the condition of a
+    // switch, so the uniform's replacement must be written into the loop or switch node itself.
+    const char* const statements[] = {
+        "while (keepGoing) { color.r += 0.5; if (color.r > 1.0) break; }",
+        "do { color.r += 0.5; if (color.r > 1.0) break; } while (keepGoing);",
+        "for (int i = 0; keepGoing; ++i) { color.r += 0.5; if (i > 1) break; }",
+        "for (int i = 0; i < 2; mode) { color.r += 0.5; ++i; }",
+        "switch (mode) { case 1: color.r = 1.0; break; default: color.g = 1.0; break; }",
+        "switch (count) { case 1u: color.r = 1.0; break; default: color.g = 1.0; break; }",
+    };
+
+    Babylon::Plugins::ShaderCompiler compiler{};
+    for (const char* statement : statements)
+    {
+        SCOPED_TRACE(statement);
+        const std::string fragment = std::string{R"(
+            precision highp float;
+            precision highp int;
+            uniform bool keepGoing;
+            uniform int mode;
+            uniform uint count;
+            out vec4 color;
+            void main() {
+                color = vec4(0.0);
+                )"} + statement + R"(
+            }
+        )";
+        try
+        {
+            const auto shader = compiler.Compile(R"(
+                in vec2 position;
+                void main() { gl_Position = vec4(position, 0.0, 1.0); }
+            )", fragment);
+            EXPECT_FALSE(shader.FragmentBytes.empty());
+        }
+        catch (const std::exception& error)
+        {
+            ADD_FAILURE() << error.what();
+        }
+    }
+}
 #endif
 
 TEST(ShaderCompilation, CompileComprehensiveGLSL)

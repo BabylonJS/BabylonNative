@@ -846,6 +846,15 @@ void napi_env__::deinit_symbol(JSValueRef symbol) {
   JSValueUnprotect(context, symbol);
 }
 
+void napi_env__::init_function_prototype_call() {
+  JSObjectRef global = JSContextGetGlobalObject(context);
+  JSValueRef constructor = JSObjectGetProperty(context, global, JSString("Function"), nullptr);
+  JSValueRef prototype = JSObjectGetProperty(context, JSValueToObject(context, constructor, nullptr), JSString("prototype"), nullptr);
+  JSValueRef call = JSObjectGetProperty(context, JSValueToObject(context, prototype, nullptr), JSString("call"), nullptr);
+  function_prototype_call = JSValueToObject(context, call, nullptr);
+  JSValueProtect(context, function_prototype_call);
+}
+
 // Warning: Keep in-sync with napi_status enum
 static const char* error_messages[] = {
   nullptr,
@@ -1683,13 +1692,30 @@ napi_status napi_call_function(napi_env env,
     CHECK_ARG(env, argv);
   }
 
+  // Avoid a heap allocation for the common small argument counts.
+  constexpr size_t kStackArgCount = 16;
+  JSValueRef stack_args[kStackArgCount];
+  std::vector<JSValueRef> heap_args;
+  const size_t call_argc = argc + 1;
+  JSValueRef* call_args = stack_args;
+  if (call_argc > kStackArgCount) {
+    heap_args.resize(call_argc);
+    call_args = heap_args.data();
+  }
+  call_args[0] = ToJSValue(recv);
+  for (size_t i = 0; i < argc; ++i) {
+    call_args[i + 1] = ToJSValue(argv[i]);
+  }
+
+  // The C API accepts only an object receiver and otherwise coerces `this`.
+  // The captured intrinsic preserves strict receivers without consulting func.call.
   JSValueRef exception{};
   JSValueRef return_value{JSObjectCallAsFunction(
     env->context,
+    env->function_prototype_call,
     ToJSObject(env, func),
-    JSValueIsUndefined(env->context, ToJSValue(recv)) ? nullptr : ToJSObject(env, recv),
-    argc,
-    ToJSValues(argv),
+    call_argc,
+    call_args,
     &exception)};
   CHECK_JSC(env, exception);
 
