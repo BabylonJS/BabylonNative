@@ -161,10 +161,9 @@ target_link_libraries(UnitTests
 
 target_compile_definitions(UnitTests PRIVATE ${ADDITIONAL_COMPILE_DEFINITIONS})
 
-# V8JSI 0.64 aborts the process when a property getter read from native code throws
-# (V8Runtime::getProperty calls ToLocalChecked on the empty result) and when a BigInt
-# primitive reaches native code (V8Runtime::createValue has no BigInt case), so tests
-# that exercise either are compiled out on that backend.
+# V8JSI aborts the process when a property getter read from native code throws
+# (V8Runtime::getProperty calls ToLocalChecked on the empty result), so tests that
+# exercise throwing getters are compiled out on that backend.
 if(NAPI_JAVASCRIPT_ENGINE STREQUAL "JSI")
     target_compile_definitions(UnitTests PRIVATE JSRUNTIMEHOST_NAPI_ENGINE_JSI)
 endif()

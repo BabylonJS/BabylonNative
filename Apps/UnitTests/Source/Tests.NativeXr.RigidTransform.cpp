@@ -3,7 +3,6 @@
 #include "../../../Plugins/NativeXr/Source/XRRigidTransform.h"
 #include <gtest/gtest.h>
 #include <future>
-#include <string>
 
 namespace
 {
@@ -82,25 +81,14 @@ TEST(NativeXrRigidTransform, RejectsBoxedBigIntMembers)
     {
         GTEST_SKIP() << "This engine has no BigInt.";
     }
-#if defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
-    // V8JSI 0.64 reports an exception thrown by a function it calls as a new Error whose message is
-    // V8's report of it, "Uncaught TypeError: ..." (V8Runtime::ReportException), so only the message
-    // names the TypeError.
-    constexpr const char* isTypeError{"caught instanceof Error && /\\bTypeError: /.test(caught.message)"};
-#else
-    constexpr const char* isTypeError{"caught instanceof TypeError"};
-#endif
-    const std::string script{std::string{R"(
+    EXPECT_TRUE(EvaluateTransform(R"(
         let readAfterBigInt = false;
         let caught;
         try { new XRRigidTransform({x: Object(BigInt(1)), get y() { readAfterBigInt = true; return 0; }}); } catch (e) { caught = e; }
-        !readAfterBigInt && )"} + isTypeError};
-    EXPECT_TRUE(EvaluateTransform(script.c_str()));
+        caught instanceof TypeError && !readAfterBigInt
+    )"));
 }
 
-#if !defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
-// V8JSI 0.64 aborts the process when a BigInt primitive reaches native code (V8Runtime::createValue
-// has no BigInt case), so this cannot run there.
 TEST(NativeXrRigidTransform, RejectsBigIntMembers)
 {
     if (!EvaluateTransform("typeof BigInt === 'function'"))
@@ -114,7 +102,8 @@ TEST(NativeXrRigidTransform, RejectsBigIntMembers)
     )"));
 }
 
-// V8JSI 0.64 aborts the process when a getter read from native code throws, so this cannot run there.
+#if !defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+// V8JSI aborts the process when a getter read from native code throws, so this cannot run there.
 TEST(NativeXrRigidTransform, PreservesGetterExceptions)
 {
     EXPECT_TRUE(EvaluateTransform(R"(
