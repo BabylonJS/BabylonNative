@@ -271,6 +271,11 @@ class NodeApiTestFixture : public TestFixtureBase {
          "JavaScriptCore does not call napi_add_finalizer callbacks before "
          "exit (0 of 2 expected calls)",
          kEngineIssue},
+        {"test_instance_data/test.js",
+         kJavaScriptCore,
+         "JavaScriptCore does not call napi_add_finalizer callbacks on garbage "
+         "collection (0 of 1 expected calls)",
+         kEngineIssue},
         {"test_general/testNapiRun.js",
          kJavaScriptCore,
          "JavaScriptCore napi_run_script converts a non-string script to a "
