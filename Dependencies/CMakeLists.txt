@@ -325,6 +325,26 @@ if(NAPI_JAVASCRIPT_ENGINE STREQUAL "JSI" OR NAPI_JAVASCRIPT_ENGINE STREQUAL "Her
     babylon_native_force_rtti(jsi)
 endif()
 
+if(APPLE AND NAPI_JAVASCRIPT_ENGINE STREQUAL "JavaScriptCore" AND TARGET napi)
+    # find_library adds the SDK framework directory with -F, which does not
+    # classify framework headers as system headers. JsRuntimeHost uses
+    # -pedantic -Werror, so make that classification explicit for napi and all
+    # consumers while preserving warnings-as-errors for project sources.
+    get_filename_component(_JAVASCRIPTCORE_FRAMEWORKS_DIR "${JAVASCRIPTCORE_LIBRARY}" DIRECTORY)
+    if(_JAVASCRIPTCORE_FRAMEWORKS_DIR MATCHES "\\.framework$")
+        get_filename_component(_JAVASCRIPTCORE_FRAMEWORKS_DIR "${_JAVASCRIPTCORE_FRAMEWORKS_DIR}" DIRECTORY)
+    endif()
+    # One joined argument: CMake de-duplicates repeated options, so a separate "-iframework"
+    # token would be dropped (leaving a bare path) as soon as any other target adds one, and
+    # a single argument is quoted correctly when the SDK path contains spaces.
+    # Without a discovered framework (NAPI_BUILD_ABI=OFF and no JAVASCRIPTCORE_LIBRARY) a
+    # bare "-iframework" would consume the next compiler argument, so add nothing.
+    if(JAVASCRIPTCORE_LIBRARY AND IS_DIRECTORY "${_JAVASCRIPTCORE_FRAMEWORKS_DIR}")
+        target_compile_options(napi PUBLIC "-iframework${_JAVASCRIPTCORE_FRAMEWORKS_DIR}")
+    endif()
+    unset(_JAVASCRIPTCORE_FRAMEWORKS_DIR)
+endif()
+
 # --------------------------------------------------
 # metal-cpp
 # --------------------------------------------------
