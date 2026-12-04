@@ -36,6 +36,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
       - name: Install Ninja (Hermes host-compiler bootstrap)
         if: inputs.js-engine == 'Hermes'
