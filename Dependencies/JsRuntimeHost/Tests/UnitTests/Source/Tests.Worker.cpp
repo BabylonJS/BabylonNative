@@ -177,6 +177,71 @@ TEST(Worker, PostMessagePreservesInvalidDate)
     EXPECT_EQ("true NaN true 5", future.get());
 }
 
+// structuredClone (HTML, "Structured cloning API") uses the same serializer as postMessage within one
+// realm: it keeps cycles and aliases, copies buffers, reads each getter once, rejects functions with a
+// DataCloneError, and detaches transferred buffers.
+TEST(Worker, StructuredCloneInTheCurrentRealm)
+{
+    std::promise<std::string> received;
+    std::atomic_bool settled{false};
+    Babylon::AppRuntime runtime{};
+    runtime.Dispatch([&received, &settled](Napi::Env env) {
+        Babylon::Polyfills::Worker::Options options{};
+        options.ScriptRoot = TestAssetRoot().string();
+        Babylon::Polyfills::Worker::Initialize(env, std::move(options));
+        env.Global().Set("__jsrhSettle", Napi::Function::New(env, [&received, &settled](const Napi::CallbackInfo& info) {
+            if (!settled.exchange(true))
+            {
+                received.set_value(info[0].ToString().Utf8Value());
+            }
+        }));
+    });
+
+    Babylon::ScriptLoader loader{runtime};
+    loader.Eval(R"(
+        const failures = [];
+        const check = (ok, what) => { if (!ok) failures.push(what); };
+        try {
+            const original = { view: new Uint8Array([23]) };
+            original.self = original;
+            original.alias = original.view;
+            const copy = structuredClone(original);
+            copy.view[0] = 31;
+            check(copy !== original && copy.self === copy && copy.alias === copy.view, "cycle or alias lost");
+            check(original.view[0] === 23, "buffer shared with the clone");
+
+            const invalid = structuredClone(new Date(NaN));
+            check(invalid instanceof Date && Number.isNaN(invalid.getTime()), "invalid Date became valid");
+
+            let visits = 0;
+            const snapshot = structuredClone({ get item() { ++visits; return original; } });
+            check(visits === 1 && snapshot.item !== original && snapshot.item.self === snapshot.item,
+                "getter not read once and cloned");
+
+            let cloneError = "";
+            try { structuredClone(() => {}); } catch (error) { cloneError = error.name; }
+            check(cloneError === "DataCloneError", "function did not throw DataCloneError: " + cloneError);
+
+            const bytes = new Uint8Array([7]);
+            try {
+                const moved = structuredClone(bytes, { transfer: [bytes.buffer] });
+                check(moved[0] === 7 && bytes.buffer.byteLength === 0, "transfer did not move the buffer");
+            } catch (error) {
+                // Engines without a detach operation reject the transfer and keep the buffer.
+                check(error.code === "ENOTSUP" && bytes.buffer.byteLength === 1, "unexpected transfer failure: " + error);
+            }
+        } catch (error) {
+            failures.push(String(error && error.stack || error));
+        }
+        __jsrhSettle(failures.join("; "));
+    )",
+        "structured-clone.js");
+
+    auto future = received.get_future();
+    ASSERT_EQ(future.wait_for(std::chrono::seconds{30}), std::future_status::ready);
+    EXPECT_EQ("", future.get());
+}
+
 #if defined(__ANDROID__)
 // Without a ScriptRoot or ScriptResolver, an Android Worker reads app:// scripts from the APK's assets,
 // which are not files, through the same UrlLib transport as ScriptLoader.

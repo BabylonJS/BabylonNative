@@ -271,6 +271,87 @@ namespace Babylon::Polyfills::Internal
             throw Napi::Error{env, exception};
         }
 #endif
+
+        // Validates every transfer target, then detaches them.
+        void CompleteTransfers(Napi::Env env, const Napi::Array& transferBuffers)
+        {
+#if NAPI_VERSION >= 7
+            // Validate all transferables before detaching any of them.
+            // Some engines do not expose detached state as a JavaScript property,
+            // so the Node-API check is the portable source of truth.
+            for (std::uint32_t i = 0; i < transferBuffers.Length(); ++i)
+            {
+                bool detached{};
+                const napi_status status = napi_is_detached_arraybuffer(env, transferBuffers.Get(i), &detached);
+                if (status != napi_ok)
+                {
+                    ThrowStatus(env, status, "napi_is_detached_arraybuffer");
+                }
+                if (detached)
+                {
+                    ThrowDataCloneError(env, "An ArrayBuffer in the transfer list is already detached");
+                }
+            }
+#endif
+
+            // Duplicate and invalid entries were rejected by the JS serializer;
+            // after validation, detach each original transfer target. Callers
+            // copy bytes only from the serializer's snapshots, so JavaScriptCore
+            // never exposes the original backing pointer before its
+            // standards-track transfer() implementation detaches it.
+            for (std::uint32_t i = 0; i < transferBuffers.Length(); ++i)
+            {
+#if NAPI_VERSION >= 7
+                const napi_status status = napi_detach_arraybuffer(env, transferBuffers.Get(i));
+                if (status != napi_ok)
+                {
+                    ThrowStatus(env, status, "napi_detach_arraybuffer");
+                }
+#else
+                (void)i;
+                throw Napi::Error::New(env, "Transferable ArrayBuffers require N-API v7");
+#endif
+            }
+        }
+
+        void InitializeCommon(Napi::Env env)
+        {
+            Napi::Eval(env, WorkerScripts::Common, "jsruntimehost-worker-common.js");
+            if (!env.Global().Get("structuredClone").IsUndefined())
+            {
+                return;
+            }
+
+            // HTML structuredClone(value, { transfer }) in the current realm. The
+            // serializer already snapshots the bytes, so a same-realm clone skips the
+            // JSON text and native byte copies used to reach another runtime.
+            env.Global().Set("structuredClone", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
+                const auto realm = info.Env();
+                if (info.Length() == 0)
+                {
+                    throw Napi::TypeError::New(realm, "structuredClone requires a value");
+                }
+                auto transfer = realm.Undefined();
+                if (info.Length() > 1 && !info[1].IsNull() && !info[1].IsUndefined())
+                {
+                    if (!info[1].IsObject() && !info[1].IsFunction())
+                    {
+                        throw Napi::TypeError::New(realm, "structuredClone options must be a dictionary");
+                    }
+                    transfer = info[1].As<Napi::Object>().Get("transfer");
+                }
+                const auto encoded = realm.Global()
+                                         .Get("__jsrhSerialize")
+                                         .As<Napi::Function>()
+                                         .Call(realm.Global(), {info[0], transfer, Napi::Boolean::New(realm, true)})
+                                         .As<Napi::Object>();
+                CompleteTransfers(realm, encoded.Get("transferBuffers").As<Napi::Array>());
+                return realm.Global()
+                    .Get("__jsrhDeserialize")
+                    .As<Napi::Function>()
+                    .Call(realm.Global(), {encoded.Get("graph"), encoded.Get("buffers")});
+            }, "structuredClone"));
+        }
     }
 
     struct Worker::State
@@ -298,7 +379,7 @@ namespace Babylon::Polyfills::Internal
             return;
         }
 
-        Napi::Eval(env, WorkerScripts::Common, "jsruntimehost-worker-common.js");
+        InitializeCommon(env);
 
         auto* classOptions = new Options{std::move(options)};
         auto constructor = DefineClass(
@@ -467,25 +548,6 @@ namespace Babylon::Polyfills::Internal
         result.Json = encoded.Get("json").As<Napi::String>().Utf8Value();
         const auto buffers = encoded.Get("buffers").As<Napi::Array>();
         const auto transferBuffers = encoded.Get("transferBuffers").As<Napi::Array>();
-#if NAPI_VERSION >= 7
-        // Validate all transferables before copying or detaching any of them.
-        // Some engines do not expose detached state as a JavaScript property,
-        // so the Node-API check is the portable source of truth.
-        for (std::uint32_t i = 0; i < transferBuffers.Length(); ++i)
-        {
-            bool detached{};
-            const napi_status status = napi_is_detached_arraybuffer(env, transferBuffers.Get(i), &detached);
-            if (status != napi_ok)
-            {
-                ThrowStatus(env, status, "napi_is_detached_arraybuffer");
-            }
-            if (detached)
-            {
-                ThrowDataCloneError(env, "An ArrayBuffer in the transfer list is already detached");
-            }
-        }
-#endif
-
         result.Buffers.reserve(buffers.Length());
         for (std::uint32_t i = 0; i < buffers.Length(); ++i)
         {
@@ -498,24 +560,7 @@ namespace Babylon::Polyfills::Internal
             result.Buffers.emplace_back(std::move(bytes));
         }
 
-        // Duplicate and invalid entries were rejected by the JS serializer;
-        // after validation and copying, detach each original transfer target.
-        // The native byte-copy loop above only inspects JS-side snapshots, so
-        // JavaScriptCore never exposes the original backing pointer before its
-        // standards-track transfer() implementation detaches it.
-        for (std::uint32_t i = 0; i < transferBuffers.Length(); ++i)
-        {
-#if NAPI_VERSION >= 7
-            const napi_status status = napi_detach_arraybuffer(env, transferBuffers.Get(i));
-            if (status != napi_ok)
-            {
-                ThrowStatus(env, status, "napi_detach_arraybuffer");
-            }
-#else
-            (void)i;
-            throw Napi::Error::New(env, "Transferable ArrayBuffers require N-API v7");
-#endif
-        }
+        CompleteTransfers(env, transferBuffers);
 
         return result;
     }
@@ -685,7 +730,7 @@ namespace Babylon::Polyfills::Internal
 
         env.Global().Set("__jsrhWorkerLocation", Napi::String::New(env, url));
         env.Global().Set("__jsrhWorkerName", Napi::String::New(env, state->Name));
-        Napi::Eval(env, WorkerScripts::Common, "jsruntimehost-worker-common.js");
+        InitializeCommon(env);
         Napi::Eval(env, WorkerScripts::WorkerGlobal, "jsruntimehost-worker-global.js");
 
         try

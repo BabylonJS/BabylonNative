@@ -19,7 +19,9 @@ Implemented surface:
 - structured cloning for cyclic objects, arrays, dates, regular expressions,
   maps, sets, errors, ArrayBuffers, DataViews, typed arrays, BigInts, and
   special number values
-- transferable ArrayBuffers using the N-API v7 detach operation
+- transferable ArrayBuffers using the Node-API v7 detach operation
+- `structuredClone(value, { transfer })` in the parent and worker realms, using
+  the same serializer, unless the host already provides one
 
 The default loader reads relative paths and `app:///` URLs below
 `Options::ScriptRoot`. Native applications can instead supply a thread-safe
