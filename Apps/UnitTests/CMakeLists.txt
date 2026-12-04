@@ -63,6 +63,7 @@ set(SOURCES
     "Source/Tests.ExternalTexture.Msaa.cpp"
     "Source/Tests.ExternalTexture.Render.cpp"
     "Source/Tests.JavaScript.cpp"
+    "Source/Tests.NativeXr.RigidTransform.cpp"
     "Source/Tests.NativeEngine.InstanceData.cpp"
     "Source/Tests.NativeEngine.ImageFormats.cpp"
     "Source/Tests.NativeEngine.IntegerClear.cpp"
@@ -136,6 +137,8 @@ endif()
 target_include_directories(UnitTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../Plugins/NativeEngine/Source")
 target_include_directories(UnitTests PRIVATE "${BGFX_DIR}/3rdparty")
 target_link_libraries(UnitTests
+    PRIVATE arcana
+    PRIVATE bx
     PRIVATE AppRuntime
     PRIVATE Blob
     PRIVATE Canvas
@@ -157,6 +160,13 @@ target_link_libraries(UnitTests
     ${ADDITIONAL_LIBRARIES})
 
 target_compile_definitions(UnitTests PRIVATE ${ADDITIONAL_COMPILE_DEFINITIONS})
+
+# V8JSI aborts the process when a property getter read from native code throws
+# (V8Runtime::getProperty calls ToLocalChecked on the empty result), so tests that
+# exercise throwing getters are compiled out on that backend.
+if(NAPI_JAVASCRIPT_ENGINE STREQUAL "JSI")
+    target_compile_definitions(UnitTests PRIVATE JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+endif()
 
 if(BABYLON_NATIVE_PLUGIN_SHADERCOMPILER)
     target_link_libraries(UnitTests PRIVATE ShaderCompilerInternal)
