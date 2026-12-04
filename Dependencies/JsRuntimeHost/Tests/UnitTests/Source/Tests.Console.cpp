@@ -161,3 +161,40 @@ TEST(Console, NumberSubstitutionsGiveNaNForSymbol)
         }
     )JS"), "");
 }
+
+// Formatter converts %s with %String%(current), which gives a Symbol's description where ToString throws.
+TEST(Console, StringSubstitutionsConvertWithString)
+{
+    EXPECT_EQ(EvaluateFormatChecks(R"JS(
+        check("%s", '"abc"', "abc", "abc");
+        check("%s", "1.5", 1.5, "1.5");
+        check("%s", "null", null, "null");
+        check("%s", "object", {toString() { return "object"; }}, "object");
+        check("%s", "Symbol()", Symbol(), "Symbol()");
+        check("%s", "Symbol(abc)", Symbol("abc"), "Symbol(abc)");
+        check("a %s b", "Symbol.iterator", Symbol.iterator, "a Symbol(Symbol.iterator) b");
+        if (typeof BigInt === "function") {
+            check("%s", "1n", BigInt(1), "1");
+        }
+    )JS"), "");
+}
+
+// Logging a Symbol, alone or after other arguments, logs it instead of throwing.
+// Ported from WPT console/console-log-symbol.any.js.
+TEST(Console, LogSymbol)
+{
+    EXPECT_EQ(EvaluateFormatChecks(R"JS(
+        const logs = (name, args, expected) => {
+            let actual;
+            try { console.log(...args); actual = lastMessage(); }
+            catch (e) { actual = "threw " + e; }
+            if (actual !== expected) failures.push(name + ": " + actual);
+        };
+        logs("Symbol()", [Symbol()], "Symbol()");
+        logs('Symbol("abc")', [Symbol("abc")], "Symbol(abc)");
+        logs('Symbol.for("def")', [Symbol.for("def")], "Symbol(def)");
+        logs("Symbol.isConcatSpreadable", [Symbol.isConcatSpreadable], "Symbol(Symbol.isConcatSpreadable)");
+        logs("after a string", ["a", Symbol("b")], "a Symbol(b)");
+        logs("before a string", [Symbol("a"), "b"], "Symbol(a) b");
+    )JS"), "");
+}
