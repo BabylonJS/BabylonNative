@@ -133,8 +133,6 @@ class NodeApiTestFixture : public TestFixtureBase {
     static constexpr const char* kNoSpawnSync =
         "the in-process Android runner cannot spawn the child process this "
         "test runs";
-    static constexpr const char* kV8WrapAbort =
-        "V8 napi_wrap aborts on objects not created by napi_define_class";
     static constexpr const char* kDefineClassNullProperties =
         "napi_define_class dereferences a NULL properties array (crash)";
     static constexpr const char* kInt64Overflow =
@@ -150,19 +148,11 @@ class NodeApiTestFixture : public TestFixtureBase {
          kEngineIssue},
         {"test_general/",
          kQuickJS,
-         "QuickJS has no napi_add_finalizer or napi_adjust_external_memory",
+         "QuickJS has no napi_adjust_external_memory",
          kEngineIssue},
         {"test_general/test.js",
          kV8,
-         "V8 napi_get_version reports 9, and napi_wrap aborts on objects not "
-         "created by napi_define_class",
-         kEngineIssue},
-        {"test_function/test.js", kV8, kV8WrapAbort, kEngineIssue},
-        {"test_general/testEnvCleanup.js", kV8, kV8WrapAbort, kEngineIssue},
-        {"test_general/testFinalizer.js", kV8, kV8WrapAbort, kEngineIssue},
-        {"test_reference_double_free/test_wrap.js",
-         kV8,
-         kV8WrapAbort,
+         "V8 napi_get_version reports 9 instead of the shared header's 7",
          kEngineIssue},
         {"test_general/testNapiRun.js",
          kV8,
@@ -197,6 +187,15 @@ class NodeApiTestFixture : public TestFixtureBase {
          kChakra || kQuickJS,
          kInt64Overflow,
          kEngineIssue},
+        {"test_bigint/test.js",
+         kChakra,
+         "Chakra has no BigInt, so the script's BigInt literals do not parse",
+         kEngineIssue},
+        {"test_typedarray/test.js",
+         kChakra,
+         "Chakra cannot detach an ArrayBuffer, so napi_detach_arraybuffer "
+         "throws ENOTSUP",
+         kEngineIssue},
         {"test_conversions/test.js",
          kChakra,
          "Chakra does not clear the last error on success, and string getters "
@@ -213,6 +212,10 @@ class NodeApiTestFixture : public TestFixtureBase {
          "from a callback with an exception pending crashes",
          kEngineIssue},
         {"test_general/testFinalizer.js",
+         kChakra,
+         "Chakra napi_add_finalizer is not implemented",
+         kEngineIssue},
+        {"test_instance_data/test.js",
          kChakra,
          "Chakra napi_add_finalizer is not implemented",
          kEngineIssue},
@@ -272,6 +275,11 @@ class NodeApiTestFixture : public TestFixtureBase {
          "JavaScriptCore does not call napi_add_finalizer callbacks before "
          "exit (0 of 2 expected calls)",
          kEngineIssue},
+        {"test_instance_data/test.js",
+         kJavaScriptCore,
+         "JavaScriptCore does not call napi_add_finalizer callbacks on garbage "
+         "collection (0 of 1 expected calls)",
+         kEngineIssue},
         {"test_general/testNapiRun.js",
          kJavaScriptCore,
          "JavaScriptCore napi_run_script converts a non-string script to a "
@@ -296,6 +304,11 @@ class NodeApiTestFixture : public TestFixtureBase {
          kJavaScriptCore,
          "JavaScriptCore napi_remove_wrap rejects an object wrapped with a "
          "NULL native pointer",
+         kEngineIssue},
+        {"test_typedarray/test.js",
+         kAndroid && kJavaScriptCore,
+         "jsc-android has no ArrayBuffer.prototype.transfer, so "
+         "napi_detach_arraybuffer throws ENOTSUP",
          kEngineIssue},
         {"test_exception/testFinalizerException.js",
          kAndroid,
