@@ -16,8 +16,15 @@ namespace node_api_tests {
 struct NodeApiTestConfig {
   std::filesystem::path js_root;
   std::function<ProcessResult(const std::filesystem::path&)> run_script;
+  // Addon directories built for this engine.
   std::unordered_set<std::string> enabled_native_suites;
+  // Every addon directory the harness knows, including ones this engine cannot
+  // load.
+  std::unordered_set<std::string> all_native_suites;
 };
+
+// Splits a comma-separated list of addon directory names.
+std::unordered_set<std::string> ParseNativeSuites(const char* list);
 
 void InitializeNodeApiTests(const NodeApiTestConfig& config) noexcept;
 const NodeApiTestConfig& GetNodeApiTestConfig() noexcept;

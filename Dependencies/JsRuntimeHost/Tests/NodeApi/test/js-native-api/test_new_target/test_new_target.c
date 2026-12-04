@@ -59,33 +59,11 @@ static napi_value OrdinaryFunction(napi_env env, napi_callback_info info) {
 
 EXTERN_C_START
 napi_value Init(napi_env env, napi_value exports) {
-  napi_value baseClass, constructor;
-  NODE_API_CALL(
-      env,
-      napi_define_class(
-          env,
-          "BaseClass",
-          NAPI_AUTO_LENGTH,
-          BaseClass,
-          NULL,
-          0,
-          NULL,
-          &baseClass));
-  NODE_API_CALL(
-      env,
-      napi_define_class(
-          env,
-          "Constructor",
-          NAPI_AUTO_LENGTH,
-          Constructor,
-          NULL,
-          0,
-          NULL,
-          &constructor));
   const napi_property_descriptor desc[] = {
-      DECLARE_NODE_API_PROPERTY_VALUE("BaseClass", baseClass),
-      DECLARE_NODE_API_PROPERTY("OrdinaryFunction", OrdinaryFunction),
-      DECLARE_NODE_API_PROPERTY_VALUE("Constructor", constructor)};
+    DECLARE_NODE_API_PROPERTY("BaseClass", BaseClass),
+    DECLARE_NODE_API_PROPERTY("OrdinaryFunction", OrdinaryFunction),
+    DECLARE_NODE_API_PROPERTY("Constructor", Constructor)
+  };
   NODE_API_CALL(env, napi_define_properties(env, exports, 3, desc));
   return exports;
 }

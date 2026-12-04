@@ -260,11 +260,6 @@ static JSValue Callback(JSContext *ctx, JSValueConst this_val, int argc, JSValue
 
 // Reference info for preventing GC - defined in js_native_api_quickjs.h.
 
-struct HandleScopeInfo {
-  size_t start;
-  bool escaped;
-};
-
 // Initialize class IDs (allocate once globally, register per runtime)
 void InitClassIds(JSRuntime* rt) {
   if (!class_ids_allocated) {
@@ -1903,8 +1898,7 @@ napi_status napi_open_handle_scope(napi_env env, napi_handle_scope* result) {
   // it -- napi_open_escapable_handle_scope did exactly that and the colliding
   // scopes shared one entry; it uses a counter for that reason.
   env->current_scope_start = env->handle_scope_stack.size();
-  *result = reinterpret_cast<napi_handle_scope>(
-    new HandleScopeInfo{env->current_scope_start, false});
+  *result = reinterpret_cast<napi_handle_scope>(env->current_scope_start + 1);
   
   napi_clear_last_error(env);
   return napi_ok;
@@ -1915,8 +1909,7 @@ napi_status napi_close_handle_scope(napi_env env, napi_handle_scope scope) {
   CHECK_ARG(env, scope);
   
   // Free all JSValues created in this scope
-  auto* scopeInfo = reinterpret_cast<HandleScopeInfo*>(scope);
-  size_t scope_start = scopeInfo->start;
+  size_t scope_start = reinterpret_cast<size_t>(scope) - 1;
   
   // Call JS_FreeValue on all values in scope
   for (size_t i = scope_start; i < env->handle_scope_stack.size(); i++) {
@@ -1926,7 +1919,6 @@ napi_status napi_close_handle_scope(napi_env env, napi_handle_scope scope) {
   // Remove from stack
   env->handle_scope_stack.resize(scope_start);
   env->current_scope_start = scope_start;
-  delete scopeInfo;
   
   napi_clear_last_error(env);
   return napi_ok;

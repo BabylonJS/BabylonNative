@@ -7,9 +7,17 @@ elseif(ANDROID)
     set(NAPI_JAVASCRIPT_ENGINE "V8" CACHE STRING "JavaScript engine for Node-API")
 elseif(UNIX)
     set(NAPI_JAVASCRIPT_ENGINE "JavaScriptCore" CACHE STRING "JavaScript engine for Node-API")
-    set(JAVASCRIPTCORE_LIBRARY "/usr/lib/x86_64-linux-gnu/libjavascriptcoregtk-4.1.so" CACHE STRING "Path to the JavaScriptCore shared library")
 else()
     message(FATAL_ERROR "Unable to select Node-API JavaScript engine for platform")
+endif()
+
+# Search the toolchain's library paths rather than assuming an x86_64 Debian layout. Only the
+# JavaScriptCore engine needs the library, so other engines configure without WebKitGTK installed.
+if(UNIX AND NOT APPLE AND NOT ANDROID AND NAPI_JAVASCRIPT_ENGINE STREQUAL "JavaScriptCore")
+    find_library(JAVASCRIPTCORE_LIBRARY javascriptcoregtk-4.1)
+    if(NOT JAVASCRIPTCORE_LIBRARY)
+        message(FATAL_ERROR "JavaScriptCore library not found. Install libjavascriptcoregtk-4.1-dev or set JAVASCRIPTCORE_LIBRARY.")
+    endif()
 endif()
 
 set(SOURCES
@@ -268,8 +276,8 @@ Make sure Hermes was fetched at the top-level CMakeLists.txt and NAPI_JAVASCRIPT
 endif()
 
 # Android's dynamically loaded conformance addons must share the host's napi.
-# Keep production builds on their existing library type.
-if(ANDROID AND JSRUNTIMEHOST_TESTS
+# Keep every other build, including app builds with JSRUNTIMEHOST_TESTS, on its existing library type.
+if(ANDROID AND JSRUNTIMEHOST_TESTS AND JSRUNTIMEHOST_NODE_API_TESTS
         AND (NAPI_JAVASCRIPT_ENGINE STREQUAL "V8" OR NAPI_JAVASCRIPT_ENGINE STREQUAL "JavaScriptCore"))
     add_library(napi SHARED ${SOURCES})
 else()

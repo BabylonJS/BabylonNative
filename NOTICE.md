@@ -457,6 +457,11 @@ POSSIBILITY OF SUCH DAMAGE.
 
 # Node.js
 
+The Node-API conformance tests in
+`Dependencies/JsRuntimeHost/Tests/NodeApi/test/js-native-api` are copied from
+Node.js. Their notices are also in
+[`Dependencies/JsRuntimeHost/Tests/NodeApi/LICENSE`](Dependencies/JsRuntimeHost/Tests/NodeApi/LICENSE).
+
 ```
 Node.js is licensed for use as follows:
 

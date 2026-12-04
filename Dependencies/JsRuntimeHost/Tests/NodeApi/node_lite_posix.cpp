@@ -11,24 +11,27 @@ namespace node_api_tests {
     const std::filesystem::path& lib_path,
     const std::string& function_name) noexcept {
 #if defined(__ANDROID__) && (__ANDROID_API__ < 29)
-  void* library_handle = dlopen(lib_path.string().c_str(), RTLD_NOW | RTLD_LOCAL);
+  void* library_handle =
+      dlopen(lib_path.string().c_str(), RTLD_NOW | RTLD_LOCAL);
   if (library_handle == nullptr) {
     return nullptr;
   }
 
   return dlsym(library_handle, function_name.c_str());
 #else
-  void* library_handle = dlopen(lib_path.string().c_str(), RTLD_NOW | RTLD_LOCAL);
+  void* library_handle =
+      dlopen(lib_path.string().c_str(), RTLD_NOW | RTLD_LOCAL);
   if (library_handle == nullptr) {
     const char* error_message = dlerror();
-    NODE_LITE_ASSERT(false,
-                     "Failed to load dynamic library: %s. Error: %s",
-                     lib_path.c_str(),
-                     error_message != nullptr ? error_message : "Unknown error");
+    NODE_LITE_ASSERT(
+        false,
+        "Failed to load dynamic library: %s. Error: %s",
+        lib_path.c_str(),
+        error_message != nullptr ? error_message : "Unknown error");
     return nullptr;
   }
 
-  dlerror(); // Clear any existing error state before dlsym.
+  dlerror();  // Clear any existing error state before dlsym.
   void* symbol = dlsym(library_handle, function_name.c_str());
   const char* error_message = dlerror();
   NODE_LITE_ASSERT(error_message == nullptr,

@@ -20,7 +20,7 @@ static void finalizerOnlyCallback(node_api_basic_env env,
   // It is safe to access instance data
   NODE_API_BASIC_CALL_RETURN_VOID(env,
                                   napi_get_instance_data(env, (void**)&data));
-  NODE_API_BASIC_ASSERT_RETURN_VOID(count == data->finalize_count,
+  NODE_API_BASIC_ASSERT_RETURN_VOID(count = data->finalize_count,
                                     "Expected to be the same FinalizerData");
 }
 

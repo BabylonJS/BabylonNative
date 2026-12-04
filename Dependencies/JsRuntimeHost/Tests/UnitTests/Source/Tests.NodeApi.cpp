@@ -205,6 +205,46 @@ TEST(NodeApi, DetachArrayBufferOrReportsUnsupported)
 }
 #endif
 
+// The instance-data finalizer runs when the environment is torn down, and Node-API lets it release the
+// references it holds, as the vendored test_instance_data addon does. On Chakra the environment is torn
+// down after the runtime has freed every JS value, so releasing a reference there must not touch it.
+#if !defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+TEST(NodeApi, InstanceDataFinalizerCanDeleteReferences)
+{
+    struct Data
+    {
+        napi_ref ref{nullptr};
+        int finalized{0};
+        napi_status deleteStatus{napi_generic_failure};
+    } data;
+
+    {
+        Babylon::AppRuntime runtime{};
+        std::promise<napi_status> set;
+        runtime.Dispatch([&set, &data](Napi::Env env) {
+            napi_env nenv{env};
+            napi_value object{nullptr};
+            napi_create_object(nenv, &object);
+            napi_create_reference(nenv, object, 1, &data.ref);
+            set.set_value(napi_set_instance_data(
+                nenv,
+                &data,
+                [](napi_env env, void* raw, void*) {
+                    auto* data = static_cast<Data*>(raw);
+                    data->deleteStatus = napi_delete_reference(env, data->ref);
+                    ++data->finalized;
+                },
+                nullptr));
+        });
+        ASSERT_EQ(napi_ok, set.get_future().get());
+        EXPECT_EQ(0, data.finalized) << "the finalizer must not run while the environment is alive";
+    }
+
+    EXPECT_EQ(1, data.finalized);
+    EXPECT_EQ(napi_ok, data.deleteStatus);
+}
+#endif
+
 // The V8JSI Node-API shim does not implement napi_create_dataview /
 // napi_get_dataview_info (its DataView::New throws "TODO"), so this native test
 // only builds on the Chakra, V8, and JavaScriptCore backends. The size_t-width

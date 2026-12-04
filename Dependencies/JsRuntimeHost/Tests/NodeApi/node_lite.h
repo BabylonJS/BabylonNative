@@ -54,6 +54,10 @@ class NodeLiteErrorHandler;
 struct IEnvHolder {
   virtual ~IEnvHolder() {}
   virtual napi_env getEnv() = 0;
+  // Returns the reason of a promise rejection that is still unhandled, if any,
+  // and forgets all tracked rejections. Engines without a rejection-tracking
+  // hook keep the default.
+  virtual bool TakeUnhandledRejection(napi_value* /*reason*/) { return false; }
 };
 
 class NodeLiteTaskRunner {
@@ -120,12 +124,14 @@ class NodeLiteErrorHandler {
                                           char const* expr,
                                           char const* message);
 
-  // NOTE: not noexcept. With the default fatal handler these call std::exit, but the in-process
-  // runner installs a handler that *throws* NodeLiteFatalError (to be caught as a ProcessResult).
-  // A throw crossing a noexcept boundary is an immediate std::terminate, so these must allow it.
+  // NOTE: not noexcept. With the default fatal handler these call std::exit,
+  // but the in-process runner installs a handler that *throws*
+  // NodeLiteFatalError (to be caught as a ProcessResult). A throw crossing a
+  // noexcept boundary is an immediate std::terminate, so these must allow it.
   [[noreturn]] static void ExitWithJSError(napi_env env, napi_value error);
 
-  [[noreturn]] static void ExitWithJSAssertError(napi_env env, napi_value error);
+  [[noreturn]] static void ExitWithJSAssertError(napi_env env,
+                                                 napi_value error);
 
   [[noreturn]] static void ExitWithMessage(
       const std::string& message,
@@ -230,7 +236,7 @@ class NodeLiteRuntime {
 
   explicit NodeLiteRuntime(PrivateTag tag,
                            std::shared_ptr<NodeLiteTaskRunner> task_runner,
-                            std::string js_root,
+                           std::string js_root,
                            std::vector<std::string> args,
                            Callbacks callbacks);
 
@@ -282,6 +288,11 @@ class NodeLitePlatform {
   static void* LoadFunction(napi_env env,
                             const std::filesystem::path& lib_path,
                             const std::string& function_name) noexcept;
+#if defined(__ANDROID__)
+  // Closes every library opened by LoadFunction. Call only after the runtime
+  // that used them has been destroyed.
+  static void UnloadLibraries() noexcept;
+#endif
 };
 
 using NodeApiCallback =

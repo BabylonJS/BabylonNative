@@ -342,6 +342,15 @@ inline napi_status ConcludeDeferred(napi_env env,
 
 enum UnwrapAction { KeepWrap, RemoveWrap };
 
+// [BABYLON-NATIVE-ADDITION]: napi_define_class gives its instances exactly one internal field and reserves
+// it for the wrap, which is much cheaper to read on every unwrap than a private property. The field holds
+// a v8::External, so an instance that is not wrapped yet, whose field V8 initializes to undefined, reads
+// as unwrapped. Ordinary objects have no internal field, and other embedders' objects may use theirs, so
+// those keep the wrap under an isolate-private key instead.
+inline bool UsesWrapField(v8::Local<v8::Object> obj) {
+  return obj->InternalFieldCount() == 1;
+}
+
 inline napi_status Unwrap(napi_env env,
                           napi_value js_object,
                           void** result,
@@ -358,18 +367,30 @@ inline napi_status Unwrap(napi_env env,
   RETURN_STATUS_IF_FALSE(env, value->IsObject(), napi_invalid_arg);
   v8::Local<v8::Object> obj = value.As<v8::Object>();
   
-  const auto key = env->wrap_key.Get(env->isolate);
-  v8::Local<v8::Value> wrapped;
-  RETURN_STATUS_IF_FALSE(env, obj->GetPrivate(context, key).ToLocal(&wrapped), napi_generic_failure);
-  RETURN_STATUS_IF_FALSE(env, wrapped->IsExternal(), napi_invalid_arg);
-  auto* reference = static_cast<Reference*>(wrapped.As<v8::External>()->Value());
+  Reference* reference = nullptr;
+  const bool wrap_field = UsesWrapField(obj);
+  if (wrap_field) {
+    const auto wrapped = obj->GetInternalField(0).As<v8::Value>();
+    RETURN_STATUS_IF_FALSE(env, wrapped->IsExternal(), napi_invalid_arg);
+    reference = static_cast<Reference*>(wrapped.As<v8::External>()->Value());
+  } else {
+    const auto key = env->wrap_key.Get(env->isolate);
+    v8::Local<v8::Value> wrapped;
+    RETURN_STATUS_IF_FALSE(env, obj->GetPrivate(context, key).ToLocal(&wrapped), napi_generic_failure);
+    RETURN_STATUS_IF_FALSE(env, wrapped->IsExternal(), napi_invalid_arg);
+    reference = static_cast<Reference*>(wrapped.As<v8::External>()->Value());
+  }
 
   if (result) {
     *result = reference->Data();
   }
 
   if (action == RemoveWrap) {
-    RETURN_STATUS_IF_FALSE(env, obj->DeletePrivate(context, key).FromMaybe(false), napi_generic_failure);
+    if (wrap_field) {
+      obj->SetInternalField(0, v8::Undefined(env->isolate));
+    } else {
+      RETURN_STATUS_IF_FALSE(env, obj->DeletePrivate(context, env->wrap_key.Get(env->isolate)).FromMaybe(false), napi_generic_failure);
+    }
     if (reference->ownership() == Ownership::kUserland) {
       // When the wrap is been removed, the finalizer should be reset.
       reference->ResetFinalizer();
@@ -569,11 +590,14 @@ inline napi_status Wrap(napi_env env,
   v8::Local<v8::Object> obj = value.As<v8::Object>();
 
   v8impl::Reference* reference = nullptr;
-  // Internal fields belong to the object's embedder and ordinary JS objects have none.
-  const auto key = env->wrap_key.Get(env->isolate);
-  const auto has_wrap = obj->HasPrivate(context, key);
-  RETURN_STATUS_IF_FALSE(env, !has_wrap.IsNothing(), napi_generic_failure);
-  RETURN_STATUS_IF_FALSE(env, !has_wrap.FromJust(), napi_invalid_arg);
+  const bool wrap_field = UsesWrapField(obj);
+  if (wrap_field) {
+    RETURN_STATUS_IF_FALSE(env, !obj->GetInternalField(0).As<v8::Value>()->IsExternal(), napi_invalid_arg);
+  } else {
+    const auto has_wrap = obj->HasPrivate(context, env->wrap_key.Get(env->isolate));
+    RETURN_STATUS_IF_FALSE(env, !has_wrap.IsNothing(), napi_generic_failure);
+    RETURN_STATUS_IF_FALSE(env, !has_wrap.FromJust(), napi_invalid_arg);
+  }
   if (result != nullptr) {
     // The returned reference should be deleted via napi_delete_reference()
     // ONLY in response to the finalize callback invocation. (If it is deleted
@@ -599,7 +623,9 @@ inline napi_status Wrap(napi_env env,
         finalize_cb == nullptr ? nullptr : finalize_hint);
   }
 
-  if (!obj->SetPrivate(context, key, v8::External::New(env->isolate, reference)).FromMaybe(false)) {
+  if (wrap_field) {
+    obj->SetInternalField(0, v8::External::New(env->isolate, reference));
+  } else if (!obj->SetPrivate(context, env->wrap_key.Get(env->isolate), v8::External::New(env->isolate, reference)).FromMaybe(false)) {
     reference->ResetFinalizer();
     delete reference;
     return napi_set_last_error(env, napi_generic_failure);

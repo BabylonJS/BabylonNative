@@ -267,6 +267,30 @@ namespace {
     return napi_ok;
   }
 
+  class NativeClass {
+   public:
+    NativeClass(const char* name, JSObjectFinalizeCallback finalize) {
+      JSClassDefinition definition{kJSClassDefinitionEmpty};
+      definition.className = name;
+      definition.finalize = finalize;
+      _class = JSClassCreate(&definition);
+    }
+
+    ~NativeClass() {
+      JSClassRelease(_class);
+    }
+
+    NativeClass(const NativeClass&) = delete;
+    NativeClass& operator=(const NativeClass&) = delete;
+
+    JSClassRef Retain() const {
+      return JSClassRetain(_class);
+    }
+
+   private:
+    JSClassRef _class;
+  };
+
   enum class NativeType {
     Constructor,
     External,
@@ -490,10 +514,10 @@ namespace {
       , _env{env}
       , _cb{cb}
       , _data{data} {
-      JSClassDefinition definition{kJSClassDefinitionEmpty};
-      definition.className = "Native";
-      definition.finalize = Finalize;
-      _class = JSClassCreate(&definition);
+      // JSC retains per-class context metadata even after the instances are collected.
+      // Callback state is per sentinel, so only the immutable class needs sharing.
+      static const NativeClass type{"Native", Finalize};
+      _class = type.Retain();
     }
 
     ~FunctionInfo() {
@@ -581,10 +605,8 @@ namespace {
     BaseInfoT(napi_env env, const char* className)
       : NativeInfo{TType}
       , _env{env} {
-      JSClassDefinition definition{kJSClassDefinitionEmpty};
-      definition.className = className;
-      definition.finalize = Finalize;
-      _class = JSClassCreate(&definition);
+      static const NativeClass type{className, Finalize};
+      _class = type.Retain();
     }
 
     // JSObjectFinalizeCallback
@@ -1174,13 +1196,10 @@ napi_status napi_set_property(napi_env env,
   CHECK_NAPI(ToJSObjectCoerced(env, object, &target));
 
   JSValueRef exception{};
-  JSString key_str{ToJSString(env, key, &exception)};
-  CHECK_JSC(env, exception);
-
-  JSObjectSetProperty(
+  JSObjectSetPropertyForKey(
     env->context,
     target,
-    key_str,
+    ToJSValue(key),
     ToJSValue(value),
     kJSPropertyAttributeNone,
     &exception);
@@ -1201,13 +1220,12 @@ napi_status napi_has_property(napi_env env,
   CHECK_NAPI(ToJSObjectCoerced(env, object, &target));
 
   JSValueRef exception{};
-  JSString key_str{ToJSString(env, key, &exception)};
-  CHECK_JSC(env, exception);
-
-  *result = JSObjectHasProperty(
+  *result = JSObjectHasPropertyForKey(
     env->context,
     target,
-    key_str);
+    ToJSValue(key),
+    &exception);
+  CHECK_JSC(env, exception);
   return napi_ok;
 }
 
@@ -1223,13 +1241,10 @@ napi_status napi_get_property(napi_env env,
   CHECK_NAPI(ToJSObjectCoerced(env, object, &target));
 
   JSValueRef exception{};
-  JSString key_str{ToJSString(env, key, &exception)};
-  CHECK_JSC(env, exception);
-
-  *result = ToNapi(JSObjectGetProperty(
+  *result = ToNapi(JSObjectGetPropertyForKey(
     env->context,
     target,
-    key_str,
+    ToJSValue(key),
     &exception));
   CHECK_JSC(env, exception);
 
@@ -1248,13 +1263,10 @@ napi_status napi_delete_property(napi_env env,
   CHECK_NAPI(ToJSObjectCoerced(env, object, &target));
 
   JSValueRef exception{};
-  JSString key_str{ToJSString(env, key, &exception)};
-  CHECK_JSC(env, exception);
-
-  *result = JSObjectDeleteProperty(
+  *result = JSObjectDeletePropertyForKey(
     env->context,
     target,
-    key_str,
+    ToJSValue(key),
     &exception);
   CHECK_JSC(env, exception);
 
@@ -1913,7 +1925,16 @@ napi_status napi_call_function(napi_env env,
   if (!JSValueIsObject(env->context, ToJSValue(func)) || !JSObjectIsFunction(env->context, ToJSObject(env, func))) {
     return napi_set_last_error(env, napi_function_expected);
   }
-  std::vector<JSValueRef> call_args(argc + 1);
+  // Avoid a heap allocation for the common small argument counts.
+  constexpr size_t kStackArgCount = 16;
+  JSValueRef stack_args[kStackArgCount];
+  std::vector<JSValueRef> heap_args;
+  const size_t call_argc = argc + 1;
+  JSValueRef* call_args = stack_args;
+  if (call_argc > kStackArgCount) {
+    heap_args.resize(call_argc);
+    call_args = heap_args.data();
+  }
   call_args[0] = ToJSValue(recv);
   for (size_t i = 0; i < argc; ++i) {
     call_args[i + 1] = ToJSValue(argv[i]);
@@ -1926,8 +1947,8 @@ napi_status napi_call_function(napi_env env,
     env->context,
     env->function_prototype_call,
     ToJSObject(env, func),
-    call_args.size(),
-    call_args.data(),
+    call_argc,
+    call_args,
     &exception)};
   CHECK_JSC(env, exception);
 

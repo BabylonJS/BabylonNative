@@ -40,8 +40,7 @@ struct jsr_napi_env_scope_s {
 #endif
 };
 
-napi_status jsr_open_napi_env_scope(napi_env env,
-                                    jsr_napi_env_scope* scope) {
+napi_status jsr_open_napi_env_scope(napi_env env, jsr_napi_env_scope* scope) {
   if (scope == nullptr) {
     return napi_invalid_arg;
   }
@@ -49,11 +48,12 @@ napi_status jsr_open_napi_env_scope(napi_env env,
   auto* scope_impl = new jsr_napi_env_scope_s{};
   scope_impl->env = env;
 #if defined(JSR_NAPI_ENGINE_V8)
-  // node_lite calls Node-API outside any napi callback, so V8 has no *current context*. The env
-  // holder already holds a Locker + Isolate::Scope; enter the env's context here (exited in
-  // jsr_close_napi_env_scope) so calls such as napi_create_object -> v8::Object::New(isolate),
-  // which use the isolate's current context, don't segfault. (On JSC this scope is a no-op -- the
-  // env carries its context explicitly.)
+  // node_lite calls Node-API outside any napi callback, so V8 has no *current
+  // context*. The env holder already holds a Locker + Isolate::Scope; enter the
+  // env's context here (exited in jsr_close_napi_env_scope) so calls such as
+  // napi_create_object -> v8::Object::New(isolate), which use the isolate's
+  // current context, don't segfault. (On JSC this scope is a no-op -- the env
+  // carries its context explicitly.)
   if (env != nullptr) {
     v8::Isolate* isolate = env->isolate;
     v8::HandleScope handle_scope(isolate);
@@ -111,8 +111,9 @@ napi_status jsr_run_script(napi_env env,
   script.resize(written);
 
   try {
-    *result = Napi::Eval(
-        Napi::Env{env}, script.c_str(), source_url == nullptr ? "" : source_url);
+    *result = Napi::Eval(Napi::Env{env},
+                         script.c_str(),
+                         source_url == nullptr ? "" : source_url);
     return napi_ok;
   } catch (const Napi::Error& error) {
     error.ThrowAsJavaScriptException();
@@ -170,12 +171,6 @@ napi_status jsr_collect_garbage(napi_env env) {
     return napi_generic_failure;
   }
   return napi_ok;
-#elif defined(JSR_NAPI_ENGINE_HERMES)
-  if (env == nullptr) {
-    return napi_invalid_arg;
-  }
-  Napi::CollectGarbage(Napi::Env{env});
-  return napi_ok;
 #else
   (void)env;
   return napi_generic_failure;
@@ -223,8 +218,7 @@ napi_status jsr_drain_microtasks(napi_env env,
   Napi::DrainJobs(Napi::Env{env});
   *result = true;
   return napi_ok;
-#elif defined(JSR_NAPI_ENGINE_JAVASCRIPTCORE) || \
-    defined(JSR_NAPI_ENGINE_CHAKRA)
+#elif defined(JSR_NAPI_ENGINE_JAVASCRIPTCORE) || defined(JSR_NAPI_ENGINE_CHAKRA)
   (void)max_count_hint;
   *result = true;
   return napi_ok;
