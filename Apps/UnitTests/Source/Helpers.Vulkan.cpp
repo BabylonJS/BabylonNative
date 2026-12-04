@@ -10,6 +10,11 @@ namespace Helpers
         throw std::runtime_error{"Helpers::CreateTexture is not implemented for Vulkan"};
     }
 
+    Babylon::Graphics::TextureT CreateOutputOnlyTexture(Babylon::Graphics::DeviceT, uint32_t, uint32_t)
+    {
+        throw std::runtime_error{"Helpers::CreateOutputOnlyTexture is not implemented for Vulkan"};
+    }
+
     void DestroyTexture(Babylon::Graphics::TextureT texture)
     {
         // Creation helpers always throw, so a non-null handle means a caller

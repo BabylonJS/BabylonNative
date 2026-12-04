@@ -120,11 +120,13 @@ namespace Babylon
             X16 = 16,
         };
 
-        float PointSampleHeight(const Graphics::Texture& texture)
+        float ComputePointSampleHeight(const Graphics::Texture& texture, uint32_t samplerFlags, uint8_t samplerMaxLod)
         {
-            const auto filters = texture.SamplerFlags() & (BGFX_SAMPLER_MIN_MASK | BGFX_SAMPLER_MAG_MASK);
+            const auto filters = samplerFlags & (BGFX_SAMPLER_MIN_MASK | BGFX_SAMPLER_MAG_MASK);
             return filters == (BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT) &&
-                (!texture.HasMips() || texture.SamplerMaxLod() == 0) ? static_cast<float>(texture.Height()) : 0.0f;
+                           (!texture.HasMips() || samplerMaxLod == 0)
+                       ? static_cast<float>(texture.Height())
+                       : 0.0f;
         }
 
         uint32_t ReadUnsignedInteger(const Napi::Value& value, const char* name, uint32_t maximum, uint32_t minimum = 0, bool truncate = false)
@@ -3352,14 +3354,23 @@ void main() {
         const UniformInfo* uniformInfo = data.ReadPointer<UniformInfo>();
         const Graphics::Texture* texture = data.ReadPointer<Graphics::Texture>();
 
+        if ((texture->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY) != 0)
+        {
+            m_boundTextures.erase(uniformInfo->Stage);
+            m_boundExternalTextureStages.reset(uniformInfo->Stage);
+            throw std::runtime_error{"Cannot sample a render-target-only texture"};
+        }
+
         BoundTexture bound{};
         bound.Texture = texture->Handle();
         bound.Flags = texture->SamplerFlags();
         bound.FirstLayer = texture->ViewNumLayers() != 0 ? texture->ViewFirstLayer() : 0;
         bound.NumLayers = texture->ViewNumLayers() != 0 ? texture->ViewNumLayers() : UINT16_MAX;
         bound.MaxLod = texture->SamplerMaxLod();
-        bound.PointSampleHeight = PointSampleHeight(*texture);
+        bound.PointSampleHeight = ComputePointSampleHeight(*texture, bound.Flags, bound.MaxLod);
+        bound.ExternalBinding = texture->GetExternalBinding();
         m_boundTextures[uniformInfo->Stage] = bound;
+        m_boundExternalTextureStages.set(uniformInfo->Stage, bound.ExternalBinding != nullptr);
     }
 
     void NativeEngine::UnsetTexture(NativeDataStream::Reader& data)
@@ -3367,11 +3378,43 @@ void main() {
         const UniformInfo* uniformInfo = data.ReadPointer<UniformInfo>();
 
         m_boundTextures.erase(uniformInfo->Stage);
+        m_boundExternalTextureStages.reset(uniformInfo->Stage);
     }
 
     void NativeEngine::DiscardAllTextures(NativeDataStream::Reader&)
     {
         m_boundTextures.clear();
+        m_boundExternalTextureStages.reset();
+    }
+
+    float NativeEngine::BoundTexture::GetPointSampleHeight() const
+    {
+        if (!ExternalBinding)
+        {
+            return PointSampleHeight;
+        }
+        const auto* current = ExternalBinding->Value;
+        return current != nullptr ? ComputePointSampleHeight(*current, Flags, MaxLod) : 0.0f;
+    }
+
+    void NativeEngine::ValidateBoundTextures() const
+    {
+        if (m_boundExternalTextureStages.none() || m_currentProgram == nullptr)
+        {
+            return;
+        }
+        for (const auto& [stage, sampler] : m_currentProgram->SamplerUniforms())
+        {
+            const auto texture = m_boundTextures.find(stage);
+            if (texture != m_boundTextures.end() && texture->second.ExternalBinding)
+            {
+                const auto* current = texture->second.ExternalBinding->Value;
+                if (current != nullptr && (current->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY) != 0)
+                {
+                    throw std::runtime_error{"Cannot sample a render-target-only texture"};
+                }
+            }
+        }
     }
 
     void NativeEngine::ApplyBoundTextures(bgfx::Encoder* encoder)
@@ -3385,8 +3428,22 @@ void main() {
                 continue;
             }
             const auto& bound = texture->second;
-            encoder->setTexture(stage, sampler, bound.Texture,
-                bound.FirstLayer, bound.NumLayers, 0, UINT8_MAX, bound.Flags, 0, bound.MaxLod);
+            if (bound.ExternalBinding)
+            {
+                const auto* current = bound.ExternalBinding->Value;
+                if (current == nullptr)
+                {
+                    encoder->setTexture(stage, sampler, BGFX_INVALID_HANDLE);
+                    continue;
+                }
+                encoder->setTexture(stage, sampler, current->Handle(),
+                    current->ViewNumLayers() != 0 ? current->ViewFirstLayer() : 0,
+                    current->ViewNumLayers() != 0 ? current->ViewNumLayers() : UINT16_MAX,
+                    0, UINT8_MAX, bound.Flags, 0, bound.MaxLod);
+                continue;
+            }
+            encoder->setTexture(stage, sampler, bound.Texture, bound.FirstLayer, bound.NumLayers,
+                0, UINT8_MAX, bound.Flags, 0, bound.MaxLod);
         }
     }
 
@@ -3405,7 +3462,22 @@ void main() {
         // Deleting a bound WebGL texture unbinds it.
         for (auto it = m_boundTextures.begin(); it != m_boundTextures.end();)
         {
-            it = it->second.Texture.idx == texture->Handle().idx ? m_boundTextures.erase(it) : std::next(it);
+            const auto& bound = it->second;
+            const auto* current = bound.ExternalBinding ? bound.ExternalBinding->Value : nullptr;
+            const auto handle = bound.ExternalBinding
+                                    ? (current != nullptr ? current->Handle() : bgfx::TextureHandle{bgfx::kInvalidHandle})
+                                    : bound.Texture;
+            const bool sameExternal = bound.ExternalBinding && bound.ExternalBinding == texture->GetExternalBinding();
+            const bool sameHandle = bgfx::isValid(handle) && handle.idx == texture->Handle().idx;
+            if (sameExternal || sameHandle)
+            {
+                m_boundExternalTextureStages.reset(it->first);
+                it = m_boundTextures.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
         }
         m_deviceContext.RemoveTexture(texture->Handle());
         texture->Dispose();
@@ -3835,9 +3907,17 @@ void main() {
                 depthOneVolumeAttachmentMask |= static_cast<uint8_t>(1 << numAttachments);
             }
 
+            if (mip == 0 && autoGenerateMips && texture->HasMips() &&
+                (texture->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY) != 0)
+            {
+                throw Napi::Error::New(env, "Cannot generate mipmaps for a render-target-only texture");
+            }
+
             // Auto-generation requires format support and a base-mip attachment.
             // Never regenerate explicitly authored chains: resolving mip 0 would overwrite higher levels.
-            const bool autoGenMips = (mip == 0) && autoGenerateMips && (0 != (caps->formats[texture->Format()] & BGFX_CAPS_FORMAT_TEXTURE_MIP_AUTOGEN));
+            const bool autoGenMips = (mip == 0) && autoGenerateMips &&
+                                     (texture->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY) == 0 &&
+                                     (0 != (caps->formats[texture->Format()] & BGFX_CAPS_FORMAT_TEXTURE_MIP_AUTOGEN));
             attachments[numAttachments++].init(texture->Handle(), bgfx::Access::Write, attachmentLayer, 1, mip
                 , autoGenMips ? BGFX_ATTACHMENT_AUTO_GEN_MIPS : BGFX_ATTACHMENT_NONE
                 );
@@ -4142,6 +4222,7 @@ void main() {
         const uint32_t indexCount = data.ReadUint32();
         const uint32_t instanceCount = instanced ? data.ReadUint32() : 0;
 
+        ValidateBoundTextures();
         bgfx::Encoder* encoder = GetEncoder();
         // A pending back buffer reset clears the encoder, so run it before binding geometry.
         GetBoundFrameBuffer();
@@ -4201,6 +4282,7 @@ void main() {
         const uint32_t verticesCount = data.ReadUint32();
         const uint32_t instanceCount = instanced ? data.ReadUint32() : 0;
 
+        ValidateBoundTextures();
         bgfx::Encoder* encoder = GetEncoder();
         // A pending back buffer reset clears the encoder, so run it before binding geometry.
         GetBoundFrameBuffer();
@@ -4622,6 +4704,7 @@ void main() {
             return;
         }
 
+        ValidateBoundTextures();
         std::vector<VertexBuffer*> inputs;
         std::vector<uint32_t> inputStrides;
         const uint32_t inputCount = m_currentProgram->TransformFeedbackInputCount();
@@ -4672,7 +4755,8 @@ void main() {
         {
             const auto texture = m_boundTextures.find(stage);
             const float values[4]{
-                texture == m_boundTextures.end() ? 0.0f : texture->second.PointSampleHeight, 0.0f, 0.0f, 0.0f};
+                texture == m_boundTextures.end() ? 0.0f : texture->second.GetPointSampleHeight(),
+                0.0f, 0.0f, 0.0f};
             encoder->setUniform(uniform, values);
         }
         const float params[4]{static_cast<float>(count), static_cast<float>(first), 0.0f, 0.0f};
@@ -4782,7 +4866,8 @@ void main() {
         {
             const auto texture = m_boundTextures.find(stage);
             const float values[4]{
-                texture == m_boundTextures.end() ? 0.0f : texture->second.PointSampleHeight, 0.0f, 0.0f, 0.0f};
+                texture == m_boundTextures.end() ? 0.0f : texture->second.GetPointSampleHeight(),
+                0.0f, 0.0f, 0.0f};
             encoder->setUniform(uniform, values);
         }
 
