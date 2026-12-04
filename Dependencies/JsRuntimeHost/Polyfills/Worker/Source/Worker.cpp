@@ -88,8 +88,8 @@ namespace Babylon::Polyfills::Internal
         }
 
         std::string ResolveUrl(const std::string& root,
-                               const std::string& base,
-                               const std::string& requested)
+            const std::string& base,
+            const std::string& requested)
         {
             if (requested.rfind("data:", 0) == 0 || requested.rfind("file://", 0) == 0 ||
                 requested.rfind("app:", 0) == 0)
@@ -116,12 +116,8 @@ namespace Babylon::Polyfills::Internal
                 // and the app://host/path form used by existing hosts.
                 const bool hasAuthority = base.rfind("app://", 0) == 0;
                 const auto pathStart = hasAuthority ? base.find('/', 6) : base.find('/', 4);
-                const std::string prefix = pathStart == std::string::npos ?
-                    (hasAuthority ? base + "/" : "app:/") :
-                    base.substr(0, pathStart + 1);
-                const std::filesystem::path path = pathStart == std::string::npos ?
-                    std::filesystem::path{} :
-                    std::filesystem::path{base.substr(pathStart + 1)}.parent_path();
+                const std::string prefix = pathStart == std::string::npos ? (hasAuthority ? base + "/" : "app:/") : base.substr(0, pathStart + 1);
+                const std::filesystem::path path = pathStart == std::string::npos ? std::filesystem::path{} : std::filesystem::path{base.substr(pathStart + 1)}.parent_path();
                 return prefix + (path / requested).lexically_normal().generic_string();
             }
 
@@ -155,10 +151,9 @@ namespace Babylon::Polyfills::Internal
         }
 
         std::filesystem::path ResolveWithinRoot(const std::string& root,
-                                                const std::filesystem::path& candidate)
+            const std::filesystem::path& candidate)
         {
-            const auto configuredRoot = root.empty() ? std::filesystem::current_path() :
-                std::filesystem::path{root};
+            const auto configuredRoot = root.empty() ? std::filesystem::current_path() : std::filesystem::path{root};
             const auto rootPath = std::filesystem::weakly_canonical(
                 std::filesystem::absolute(configuredRoot));
             const auto candidatePath = std::filesystem::weakly_canonical(
@@ -235,9 +230,7 @@ namespace Babylon::Polyfills::Internal
             {
                 const bool hasAuthority = url.rfind("app://", 0) == 0;
                 const auto pathStart = hasAuthority ? url.find('/', 6) : url.find('/', 4);
-                const auto relative = pathStart == std::string::npos ?
-                    std::string{} :
-                    url.substr(pathStart + 1);
+                const auto relative = pathStart == std::string::npos ? std::string{} : url.substr(pathStart + 1);
                 return ReadFile(ResolveWithinRoot(
                     options.ScriptRoot, std::filesystem::path{options.ScriptRoot} / relative));
             }
@@ -258,7 +251,7 @@ namespace Babylon::Polyfills::Internal
                 throw env.GetAndClearPendingException();
             }
             throw Napi::Error::New(env, std::string{operation} + " failed with Node-API status " +
-                std::to_string(static_cast<int>(status)));
+                                            std::to_string(static_cast<int>(status)));
         }
 
         [[noreturn]] void ThrowDataCloneError(Napi::Env env, const char* message)
@@ -267,7 +260,7 @@ namespace Babylon::Polyfills::Internal
                                        .Get("DOMException")
                                        .As<Napi::Function>()
                                        .New({Napi::String::New(env, message),
-                                             Napi::String::New(env, "DataCloneError")});
+                                           Napi::String::New(env, "DataCloneError")});
             throw Napi::Error{env, exception};
         }
 #endif
@@ -349,8 +342,7 @@ namespace Babylon::Polyfills::Internal
                 return realm.Global()
                     .Get("__jsrhDeserialize")
                     .As<Napi::Function>()
-                    .Call(realm.Global(), {encoded.Get("graph"), encoded.Get("buffers")});
-            }, "structuredClone"));
+                    .Call(realm.Global(), {encoded.Get("graph"), encoded.Get("buffers")}); }, "structuredClone"));
         }
     }
 
@@ -535,8 +527,8 @@ namespace Babylon::Polyfills::Internal
     }
 
     Worker::Message Worker::Serialize(Napi::Env env,
-                                      const Napi::Value& value,
-                                      const Napi::Value& transfer)
+        const Napi::Value& value,
+        const Napi::Value& transfer)
     {
         const auto encoded = env.Global()
                                  .Get("__jsrhSerialize")
@@ -608,8 +600,7 @@ namespace Babylon::Polyfills::Internal
                     return;
                 }
                 const auto value = Deserialize(env, message);
-                env.Global().Get("__jsrhDispatchMessage").As<Napi::Function>().Call(
-                    env.Global(), {env.Global(), value});
+                env.Global().Get("__jsrhDispatchMessage").As<Napi::Function>().Call(env.Global(), {env.Global(), value});
             });
         }
 
@@ -617,13 +608,13 @@ namespace Babylon::Polyfills::Internal
     }
 
     void Worker::InitializeWorker(const std::shared_ptr<State>& state,
-                                  Napi::Env env,
-                                  const std::string& url,
-                                  bool module)
+        Napi::Env env,
+        const std::string& url,
+        bool module)
     {
         (void)module;
         Babylon::Polyfills::Console::Initialize(env, [weakState = std::weak_ptr<State>{state}](const char* message,
-                                                        Babylon::Polyfills::Console::LogLevel) {
+                                                         Babylon::Polyfills::Console::LogLevel) {
             const auto locked = weakState.lock();
             if (locked && locked->Config.ConsoleCallback)
             {
@@ -648,85 +639,85 @@ namespace Babylon::Polyfills::Internal
 
         const std::weak_ptr<State> weakState{state};
         env.Global().Set("__jsrhNativePostMessage", Napi::Function::New(
-            env,
-            [weakState](const Napi::CallbackInfo& info) {
-                const auto locked = weakState.lock();
-                if (!locked || locked->Terminated.load())
-                {
-                    return info.Env().Undefined();
-                }
-                const auto envelope = info[0].As<Napi::Object>();
-                const auto value = envelope.Get("__jsrhMessage");
-                const auto transfer = envelope.Get("__jsrhTransfer");
-                DispatchMessageToParent(weakState, Serialize(info.Env(), value, transfer));
-                return info.Env().Undefined();
-            },
-            "postMessage"));
+                                                        env,
+                                                        [weakState](const Napi::CallbackInfo& info) {
+                                                            const auto locked = weakState.lock();
+                                                            if (!locked || locked->Terminated.load())
+                                                            {
+                                                                return info.Env().Undefined();
+                                                            }
+                                                            const auto envelope = info[0].As<Napi::Object>();
+                                                            const auto value = envelope.Get("__jsrhMessage");
+                                                            const auto transfer = envelope.Get("__jsrhTransfer");
+                                                            DispatchMessageToParent(weakState, Serialize(info.Env(), value, transfer));
+                                                            return info.Env().Undefined();
+                                                        },
+                                                        "postMessage"));
 
         env.Global().Set("__jsrhNativeClose", Napi::Function::New(
-            env,
-            [weakState](const Napi::CallbackInfo& info) {
-                const auto locked = weakState.lock();
-                if (locked && !locked->Terminated.load() && !locked->Closed.exchange(true))
-                {
-                    std::scoped_lock lock{locked->RuntimeMutex};
-                    if (locked->Runtime)
-                    {
-                        // WorkerGlobalScope.close() discards future tasks but
-                        // must let this task finish (including postMessage and
-                        // an uncaught error). Parent terminate() remains the
-                        // immediate-interrupt path for tight loops.
-                        locked->Runtime->Close();
-                    }
-                }
-                return info.Env().Undefined();
-            },
-            "close"));
+                                                  env,
+                                                  [weakState](const Napi::CallbackInfo& info) {
+                                                      const auto locked = weakState.lock();
+                                                      if (locked && !locked->Terminated.load() && !locked->Closed.exchange(true))
+                                                      {
+                                                          std::scoped_lock lock{locked->RuntimeMutex};
+                                                          if (locked->Runtime)
+                                                          {
+                                                              // WorkerGlobalScope.close() discards future tasks but
+                                                              // must let this task finish (including postMessage and
+                                                              // an uncaught error). Parent terminate() remains the
+                                                              // immediate-interrupt path for tight loops.
+                                                              locked->Runtime->Close();
+                                                          }
+                                                      }
+                                                      return info.Env().Undefined();
+                                                  },
+                                                  "close"));
 
         env.Global().Set("__jsrhNativeImportScripts", Napi::Function::New(
-            env,
-            [weakState](const Napi::CallbackInfo& info) {
-                const auto locked = weakState.lock();
-                if (!locked || locked->Terminated.load() || locked->Closed.load())
-                {
-                    return info.Env().Undefined();
-                }
-                if (locked->Module)
-                {
-                    throw Napi::TypeError::New(info.Env(), "importScripts is unavailable in a module Worker");
-                }
+                                                          env,
+                                                          [weakState](const Napi::CallbackInfo& info) {
+                                                              const auto locked = weakState.lock();
+                                                              if (!locked || locked->Terminated.load() || locked->Closed.load())
+                                                              {
+                                                                  return info.Env().Undefined();
+                                                              }
+                                                              if (locked->Module)
+                                                              {
+                                                                  throw Napi::TypeError::New(info.Env(), "importScripts is unavailable in a module Worker");
+                                                              }
 
-                for (std::size_t i = 0; i < info.Length(); ++i)
-                {
-                    const auto requested = info[i].ToString().Utf8Value();
-                    const auto resolved = ResolveUrl(locked->Config.ScriptRoot, locked->ActiveUrl, requested);
-                    try
-                    {
-                        const auto source = LoadSource(locked->Config, resolved);
-                        const auto previous = std::exchange(locked->ActiveUrl, resolved);
-                        try
-                        {
-                            Napi::Eval(info.Env(), source.c_str(), resolved.c_str());
-                        }
-                        catch (...)
-                        {
-                            locked->ActiveUrl = previous;
-                            throw;
-                        }
-                        locked->ActiveUrl = previous;
-                    }
-                    catch (const Napi::Error&)
-                    {
-                        throw;
-                    }
-                    catch (const std::exception& error)
-                    {
-                        throw Napi::Error::New(info.Env(), error.what());
-                    }
-                }
-                return info.Env().Undefined();
-            },
-            "importScripts"));
+                                                              for (std::size_t i = 0; i < info.Length(); ++i)
+                                                              {
+                                                                  const auto requested = info[i].ToString().Utf8Value();
+                                                                  const auto resolved = ResolveUrl(locked->Config.ScriptRoot, locked->ActiveUrl, requested);
+                                                                  try
+                                                                  {
+                                                                      const auto source = LoadSource(locked->Config, resolved);
+                                                                      const auto previous = std::exchange(locked->ActiveUrl, resolved);
+                                                                      try
+                                                                      {
+                                                                          Napi::Eval(info.Env(), source.c_str(), resolved.c_str());
+                                                                      }
+                                                                      catch (...)
+                                                                      {
+                                                                          locked->ActiveUrl = previous;
+                                                                          throw;
+                                                                      }
+                                                                      locked->ActiveUrl = previous;
+                                                                  }
+                                                                  catch (const Napi::Error&)
+                                                                  {
+                                                                      throw;
+                                                                  }
+                                                                  catch (const std::exception& error)
+                                                                  {
+                                                                      throw Napi::Error::New(info.Env(), error.what());
+                                                                  }
+                                                              }
+                                                              return info.Env().Undefined();
+                                                          },
+                                                          "importScripts"));
 
         env.Global().Set("__jsrhWorkerLocation", Napi::String::New(env, url));
         env.Global().Set("__jsrhWorkerName", Napi::String::New(env, state->Name));
@@ -773,8 +764,7 @@ namespace Babylon::Polyfills::Internal
                 return;
             }
             const auto value = Deserialize(env, message);
-            env.Global().Get("__jsrhDispatchMessage").As<Napi::Function>().Call(
-                env.Global(), {target, value});
+            env.Global().Get("__jsrhDispatchMessage").As<Napi::Function>().Call(env.Global(), {target, value});
         });
     }
 
@@ -795,8 +785,7 @@ namespace Babylon::Polyfills::Internal
             const auto target = locked->ParentObject.Value();
             if (!target.IsEmpty())
             {
-                env.Global().Get("__jsrhDispatchError").As<Napi::Function>().Call(
-                    env.Global(), {target, Napi::String::New(env, message)});
+                env.Global().Get("__jsrhDispatchError").As<Napi::Function>().Call(env.Global(), {target, Napi::String::New(env, message)});
             }
         });
     }

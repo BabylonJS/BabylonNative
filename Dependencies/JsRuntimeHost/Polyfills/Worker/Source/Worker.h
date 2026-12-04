@@ -34,9 +34,9 @@ namespace Babylon::Polyfills::Internal
         static Message Serialize(Napi::Env env, const Napi::Value& value, const Napi::Value& transfer);
         static Napi::Value Deserialize(Napi::Env env, const Message& message);
         static void InitializeWorker(const std::shared_ptr<State>& state,
-                                     Napi::Env env,
-                                     const std::string& url,
-                                     bool module);
+            Napi::Env env,
+            const std::string& url,
+            bool module);
         static void DispatchMessageToParent(const std::weak_ptr<State>& state, Message message);
         static void DispatchErrorToParent(const std::weak_ptr<State>& state, std::string message);
 
