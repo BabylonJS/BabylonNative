@@ -78,3 +78,86 @@ TEST(Console, CaptureCurrentJsStack)
     EXPECT_FALSE(errorStack.empty()) << "console.error path must capture a non-empty JS stack";
     EXPECT_FALSE(logStack.empty()) << "console.log path must capture a non-empty JS stack";
 }
+
+namespace
+{
+    // Evaluates script with check(specifier, name, value, expected), which compares the message
+    // console.log(specifier, value) logs with expected. Returns the checks that failed.
+    std::string EvaluateFormatChecks(const char* script)
+    {
+        Babylon::AppRuntime runtime{};
+        std::promise<std::string> failures;
+
+        runtime.Dispatch([&failures, script](Napi::Env env) {
+            auto message = std::make_shared<std::string>();
+            Babylon::Polyfills::Console::Initialize(env, [message](const char* logged, Babylon::Polyfills::Console::LogLevel) {
+                *message = logged;
+            });
+            env.Global().Set("lastMessage", Napi::Function::New(env, [message](const Napi::CallbackInfo& info) -> Napi::Value {
+                return Napi::String::New(info.Env(), *message);
+            }));
+            try
+            {
+                failures.set_value(Napi::Eval(env, (std::string{R"(
+                    const failures = [];
+                    const check = (specifier, name, value, expected) => {
+                        let actual;
+                        try { console.log(specifier, value); actual = lastMessage(); }
+                        catch (e) { actual = "threw " + e; }
+                        if (actual !== expected) failures.push(specifier + " " + name + ": " + actual);
+                    };
+                )"} + script + "\nfailures.join('; ');").c_str(), "").As<Napi::String>().Utf8Value());
+            }
+            catch (const std::exception& e)
+            {
+                failures.set_value(e.what());
+            }
+        });
+
+        return failures.get_future().get();
+    }
+}
+
+// Console Standard Formatter (https://console.spec.whatwg.org/#formatter): %d and %i convert with
+// %parseInt%(current, 10), and %f with %parseFloat%(current).
+TEST(Console, NumberSubstitutionsConvertNumbersAndStrings)
+{
+    EXPECT_EQ(EvaluateFormatChecks(R"JS(
+        for (const specifier of ["%d", "%i"]) {
+            check(specifier, "42", 42, "42");
+            check(specifier, "-1.5", -1.5, "-1");
+            check(specifier, "1e21", 1e21, "1");
+            check(specifier, '"42.9px"', "42.9px", "42");
+            check(specifier, '"x"', "x", "NaN");
+        }
+        check("%f", "1.5", 1.5, "1.5");
+        check("%f", "-0.25", -0.25, "-0.25");
+        check("%f", '"1.5px"', "1.5px", "1.5");
+        check("%f", '"x"', "x", "NaN");
+        check("a %d b", "42", 42, "a 42 b");
+    )JS"), "");
+}
+
+// parseInt and parseFloat convert their argument with ToString, which accepts a BigInt, where ToNumber throws.
+TEST(Console, NumberSubstitutionsAcceptBigInt)
+{
+    EXPECT_EQ(EvaluateFormatChecks(R"JS(
+        if (typeof BigInt === "function") {
+            for (const specifier of ["%d", "%i", "%f"]) {
+                check(specifier, "1n", BigInt(1), "1");
+                check(specifier, "-12n", BigInt(-12), "-12");
+                check(specifier, "Object(1n)", Object(BigInt(1)), "1");
+            }
+        }
+    )JS"), "");
+}
+
+// A Symbol formats as NaN. Ported from WPT console/console-number-format-specifiers-symbol.html.
+TEST(Console, NumberSubstitutionsGiveNaNForSymbol)
+{
+    EXPECT_EQ(EvaluateFormatChecks(R"JS(
+        for (const specifier of ["%i", "%d", "%f"]) {
+            check(specifier, "Symbol", Symbol.for("description"), "NaN");
+        }
+    )JS"), "");
+}

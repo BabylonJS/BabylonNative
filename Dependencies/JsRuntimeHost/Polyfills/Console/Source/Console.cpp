@@ -2,8 +2,8 @@
 
 #include <array>
 #include <functional>
+#include <memory>
 #include <sstream>
-#include <cmath>
 
 namespace
 {
@@ -35,7 +35,33 @@ namespace
         }
     }
 
-    void InvokeCallback(Babylon::Polyfills::Console::CallbackT callback, const Napi::CallbackInfo& info, Babylon::Polyfills::Console::LogLevel logLevel)
+    // The intrinsics the Console Standard's Formatter converts %d/%i and %f arguments with, cached
+    // when the polyfill is installed so that a script replacing the globals doesn't change them.
+    struct NumberConversions
+    {
+        Napi::FunctionReference ParseInt;
+        Napi::FunctionReference ParseFloat;
+    };
+
+    // Formatter (https://console.spec.whatwg.org/#formatter): %d and %i convert with %parseInt%(current, 10)
+    // and %f with %parseFloat%(current), or to NaN if current is a Symbol. Unlike ECMAScript ToNumber, both
+    // accept a BigInt, since they convert their argument with ToString.
+    std::string FormatNumber(const NumberConversions& conversions, char specifier, const Napi::Value& value)
+    {
+        if (value.IsSymbol())
+        {
+            return "NaN";
+        }
+
+        if (specifier == 'f')
+        {
+            return conversions.ParseFloat.Value().Call({value}).ToString().Utf8Value();
+        }
+
+        return conversions.ParseInt.Value().Call({value, Napi::Number::New(value.Env(), 10)}).ToString().Utf8Value();
+    }
+
+    void InvokeCallback(Babylon::Polyfills::Console::CallbackT callback, const NumberConversions& conversions, const Napi::CallbackInfo& info, Babylon::Polyfills::Console::LogLevel logLevel)
     {
         std::ostringstream ss{};
         if (info.Length() > 0)
@@ -61,20 +87,7 @@ namespace
                     // or [dif], when it specifies a number
                     else if (nextChar == 'd' || nextChar == 'i' || nextChar == 'f')
                     {
-                        double d = currArg.ToNumber().DoubleValue();
-                        if (std::isnan(d))
-                        {
-                            ss << "NaN";
-                        }
-                        else if (nextChar == 'd' || nextChar == 'i')
-                        {
-                            int64_t i = static_cast<int64_t>(d);
-                            ss << i;
-                        }
-                        else
-                        {
-                            ss << d;
-                        }
+                        ss << FormatNumber(conversions, nextChar, currArg);
                         currArgIndex++;
                     }
                     // otherwise it's an invalid format string, just dump it on the stream
@@ -105,13 +118,13 @@ namespace
         callback(ss.str().c_str(), logLevel);
     }
 
-    void AddMethod(Napi::Object& console, const char* functionName, Babylon::Polyfills::Console::LogLevel logLevel, Babylon::Polyfills::Console::CallbackT callback)
+    void AddMethod(Napi::Object& console, const char* functionName, Babylon::Polyfills::Console::LogLevel logLevel, Babylon::Polyfills::Console::CallbackT callback, std::shared_ptr<const NumberConversions> conversions)
     {
         auto existingFunction = std::make_shared<Napi::FunctionReference>(Napi::Persistent(console.Get(functionName).As<Napi::Function>()));
         console.Set(functionName,
             Napi::Function::New(
-                console.Env(), [callback, existingFunction = std::move(existingFunction), logLevel](const Napi::CallbackInfo& info) {
-                    InvokeCallback(callback, info, logLevel);
+                console.Env(), [callback, conversions = std::move(conversions), existingFunction = std::move(existingFunction), logLevel](const Napi::CallbackInfo& info) {
+                    InvokeCallback(callback, *conversions, info, logLevel);
 
                     if (!existingFunction->Value().IsUndefined())
                     {
@@ -135,9 +148,14 @@ namespace Babylon::Polyfills::Console
             env.Global().Set(JS_INSTANCE_NAME, console);
         }
 
-        AddMethod(console, "log", LogLevel::Log, callback);
-        AddMethod(console, "warn", LogLevel::Warn, callback);
-        AddMethod(console, "error", LogLevel::Error, callback);
+        const auto global = env.Global();
+        const auto conversions = std::make_shared<const NumberConversions>(NumberConversions{
+            Napi::Persistent(global.Get("parseInt").As<Napi::Function>()),
+            Napi::Persistent(global.Get("parseFloat").As<Napi::Function>())});
+
+        AddMethod(console, "log", LogLevel::Log, callback, conversions);
+        AddMethod(console, "warn", LogLevel::Warn, callback, conversions);
+        AddMethod(console, "error", LogLevel::Error, callback, conversions);
     }
 
     std::string BABYLON_API CaptureCurrentJsStack(Napi::Env env)
