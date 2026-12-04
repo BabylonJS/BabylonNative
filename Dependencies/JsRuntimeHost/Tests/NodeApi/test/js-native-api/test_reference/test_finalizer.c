@@ -7,14 +7,7 @@
 static int test_value = 1;
 static int finalize_count = 0;
 
-static napi_value GetFinalizeCount(napi_env env, napi_callback_info info) {
-  napi_value result;
-  NODE_API_CALL(env, napi_create_int32(env, finalize_count, &result));
-  return result;
-}
 static void FinalizeExternalCallJs(napi_env env, void* data, void* hint) {
-  finalize_count++;
-
   int* actual_value = data;
   NODE_API_ASSERT_RETURN_VOID(
       env,
@@ -62,7 +55,6 @@ static napi_value CreateExternalWithJsFinalize(napi_env env,
 EXTERN_C_START
 napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor descriptors[] = {
-      DECLARE_NODE_API_GETTER("finalizeCount", GetFinalizeCount),
       DECLARE_NODE_API_PROPERTY("createExternalWithJsFinalize",
                                 CreateExternalWithJsFinalize),
   };

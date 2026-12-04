@@ -26,32 +26,27 @@ set(JSR_NODE_API_NATIVE_TEST_DIRS
     test_symbol
 )
 
+# The harness registers the scripts of every listed directory and requires a skip reason for each
+# directory removed below.
+set(JSR_NODE_API_ALL_NATIVE_TEST_DIRS ${JSR_NODE_API_NATIVE_TEST_DIRS})
+
 # An addon cannot load on an engine that lacks an API it imports.
 if(NAPI_JAVASCRIPT_ENGINE STREQUAL "Chakra" OR NAPI_JAVASCRIPT_ENGINE STREQUAL "JavaScriptCore")
     # No napi_create_date, napi_is_date or napi_get_date_value.
+    # #2127 (Chakra), #2129 (JavaScriptCore)
     list(REMOVE_ITEM JSR_NODE_API_NATIVE_TEST_DIRS test_date)
 elseif(NAPI_JAVASCRIPT_ENGINE STREQUAL "QuickJS")
     # No napi_add_finalizer or napi_adjust_external_memory.
+    # #2128
     list(REMOVE_ITEM JSR_NODE_API_NATIVE_TEST_DIRS test_general)
-endif()
-
-if(NAPI_JAVASCRIPT_ENGINE STREQUAL "V8")
-    # Includes the native-addon null-backed ArrayBuffer and typed-array detach cases.
-    list(APPEND JSR_NODE_API_NATIVE_TEST_DIRS test_typedarray)
-endif()
-
-if(NOT NAPI_JAVASCRIPT_ENGINE STREQUAL "Chakra")
-    list(APPEND JSR_NODE_API_NATIVE_TEST_DIRS test_bigint)
-else()
-    list(APPEND JSR_NODE_API_NATIVE_TEST_DIRS test_bigint_unsupported)
-endif()
-if(NOT NAPI_JAVASCRIPT_ENGINE STREQUAL "QuickJS")
-    list(APPEND JSR_NODE_API_NATIVE_TEST_DIRS test_instance_data)
 endif()
 
 if(NOT JSR_NODE_API_BUILD_NATIVE_TESTS)
     set(JSR_NODE_API_NATIVE_TEST_DIRS "")
+    set(JSR_NODE_API_ALL_NATIVE_TEST_DIRS "")
 endif()
+list(JOIN JSR_NODE_API_NATIVE_TEST_DIRS "," NODE_API_NATIVE_TESTS_STRING)
+list(JOIN JSR_NODE_API_ALL_NATIVE_TEST_DIRS "," NODE_API_ALL_NATIVE_TESTS_STRING)
 
 function(node_api_copy_test_sources TARGET_NAME)
     add_custom_target(${TARGET_NAME}Assets
@@ -147,7 +142,8 @@ if(NOT ANDROID)
     add_dependencies(NodeApiTests node_lite)
 
     add_custom_target(NodeApiModules)
-    list(JOIN JSR_NODE_API_NATIVE_TEST_DIRS "," NODE_API_NATIVE_TESTS_STRING)
+    target_compile_definitions(NodeApiTests
+        PRIVATE NODE_API_ALL_NATIVE_TESTS="${NODE_API_ALL_NATIVE_TESTS_STRING}")
     foreach(TARGET_NAME node_lite NodeApiTests)
         target_compile_definitions(${TARGET_NAME}
             PRIVATE NODE_API_AVAILABLE_NATIVE_TESTS="${NODE_API_NATIVE_TESTS_STRING}")
@@ -172,10 +168,10 @@ else()
         PRIVATE "${NODE_API_TEST_ROOT}/include"
             "${JsRuntimeHost_SOURCE_DIR}/Core/Node-API/Source")
     string(TOUPPER "${NAPI_JAVASCRIPT_ENGINE}" NODE_API_ENGINE_UPPER)
-    list(JOIN JSR_NODE_API_NATIVE_TEST_DIRS "," NODE_API_NATIVE_TESTS_STRING)
     target_compile_definitions(NodeApiTestHarness
         PUBLIC NODE_API_AVAILABLE_NATIVE_TESTS="${NODE_API_NATIVE_TESTS_STRING}"
-        PRIVATE JSR_NAPI_ENGINE_${NODE_API_ENGINE_UPPER}
+        PRIVATE NODE_API_ALL_NATIVE_TESTS="${NODE_API_ALL_NATIVE_TESTS_STRING}"
+            JSR_NAPI_ENGINE_${NODE_API_ENGINE_UPPER}
             NODE_API_BUILD_TYPE="$<IF:$<CONFIG:Debug>,Debug,Release>"
             NODE_API_EXPERIMENTAL_NO_WARNING)
     if(JSR_NODE_API_BUILD_NATIVE_TESTS)

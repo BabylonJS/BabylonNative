@@ -1913,7 +1913,16 @@ napi_status napi_call_function(napi_env env,
   if (!JSValueIsObject(env->context, ToJSValue(func)) || !JSObjectIsFunction(env->context, ToJSObject(env, func))) {
     return napi_set_last_error(env, napi_function_expected);
   }
-  std::vector<JSValueRef> call_args(argc + 1);
+  // Avoid a heap allocation for the common small argument counts.
+  constexpr size_t kStackArgCount = 16;
+  JSValueRef stack_args[kStackArgCount];
+  std::vector<JSValueRef> heap_args;
+  const size_t call_argc = argc + 1;
+  JSValueRef* call_args = stack_args;
+  if (call_argc > kStackArgCount) {
+    heap_args.resize(call_argc);
+    call_args = heap_args.data();
+  }
   call_args[0] = ToJSValue(recv);
   for (size_t i = 0; i < argc; ++i) {
     call_args[i + 1] = ToJSValue(argv[i]);
@@ -1926,8 +1935,8 @@ napi_status napi_call_function(napi_env env,
     env->context,
     env->function_prototype_call,
     ToJSObject(env, func),
-    call_args.size(),
-    call_args.data(),
+    call_argc,
+    call_args,
     &exception)};
   CHECK_JSC(env, exception);
 

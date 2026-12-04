@@ -6,7 +6,7 @@
 
 namespace node_api_tests {
 
-std::string FormatString(const char *format, ...) noexcept {
+std::string FormatString(const char* format, ...) noexcept {
   va_list args1;
   va_start(args1, format);
   va_list args2;
@@ -19,20 +19,18 @@ std::string FormatString(const char *format, ...) noexcept {
   return result;
 }
 
-std::string ReplaceAll(
-    std::string str,
-    std::string_view from,
-    std::string_view to) noexcept {
+std::string ReplaceAll(std::string str,
+                       std::string_view from,
+                       std::string_view to) noexcept {
   std::string result = std::move(str);
-  if (from.empty())
-    return result;
+  if (from.empty()) return result;
   size_t start_pos = 0;
   while ((start_pos = result.find(from, start_pos)) != std::string::npos) {
     result.replace(start_pos, from.length(), to);
-    start_pos += to.length(); // In case if 'to' contains 'from', like
-                              // replacing 'x' with 'yx'
+    start_pos += to.length();  // In case if 'to' contains 'from', like
+                               // replacing 'x' with 'yx'
   }
   return result;
 }
 
-} // namespace node_api_tests
+}  // namespace node_api_tests

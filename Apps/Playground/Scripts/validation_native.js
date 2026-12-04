@@ -77,6 +77,11 @@
         // the defines; a cached effect can make the first check pass, so whenReadyAsync resolves
         // before the LTC download and area-lit surfaces render black.
         "wait-for-area-light-ltc": "wait for area-light LTC textures before rendering",
+        // The Babylon.js glTF TransmissionHelper classifies a new mesh two SetImmediate (1 ms timer)
+        // ticks after it is added, and scene.isReady() does not wait for it. When the timers fire
+        // after the first frame, the opaque render target misses the mesh and refraction shows only
+        // the background.
+        "wait-for-transmission-helper": "wait for the glTF transmission helper to classify every mesh before rendering",
         // Example relies on XMLHttpRequest events the native polyfill does not raise.
         "xhr-events": "raise XMLHttpRequest load events, and report URL-open failures as asynchronous error/loadend events",
         // Example loads an ES module (e.g. the SPZ decoder) through Tools.LoadScript's module path;
@@ -136,6 +141,8 @@
     const READINESS_RECONCILE_INTERVAL_MS = 100;
     // The LTC data is a network download, so bound the wait in time rather than render-loop ticks.
     const AREA_LIGHT_LTC_TIMEOUT_MS = 60 * 1000;
+    // Transmission-helper classification runs on timers, so bound the wait in time as well.
+    const TRANSMISSION_HELPER_TIMEOUT_MS = 60 * 1000;
     const utilityLayerOwners = new WeakMap();
     const dracoDecoderConfiguration = Object.assign({}, BABYLON.DracoDecoder.DefaultConfiguration);
     const dracoEncoderConfiguration = Object.assign({}, BABYLON.DracoEncoder.DefaultConfiguration);
@@ -963,6 +970,11 @@
     // BABYLON classes exposing a static ForceGLSL, discovered lazily once.
     let forceGlslOwners;
 
+    // Babylon.js's visualization config writes engine flags as true, 1 or "true".
+    function isConfigFlagSet(value) {
+        return value === true || value === 1 || value === "true";
+    }
+
     function getExclusionReason(t) {
         if (t.onlyVisual) {
             return "onlyVisual";
@@ -1418,6 +1430,25 @@
         return true;
     }
 
+    // Used by wait-for-transmission-helper. The helper puts every mesh that has a material in its
+    // opaque or transparent cache once classified; the opaque cache is the opaque render target's
+    // render list.
+    function areTransmissionMeshesClassified(scene) {
+        const helper = scene._transmissionHelper;
+        if (!helper || !helper._opaqueMeshesCache || !helper._transparentMeshesCache) {
+            return true;
+        }
+        for (let i = 0; i < scene.meshes.length; i++) {
+            const mesh = scene.meshes[i];
+            if (mesh.material &&
+                helper._opaqueMeshesCache.indexOf(mesh) === -1 &&
+                helper._transparentMeshesCache.indexOf(mesh) === -1) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     function getConvergenceScenes(scene) {
         const scenes = [scene];
         const virtualScenes = scene.getEngine()._virtualScenes;
@@ -1466,6 +1497,8 @@
         const primeEffectLayers = hasWorkaround(test, "prime-effect-layers");
         const waitForAreaLightLtc = hasWorkaround(test, "wait-for-area-light-ltc");
         let areaLightLtcWaitStart = 0;
+        const waitForTransmissionHelper = hasWorkaround(test, "wait-for-transmission-helper");
+        let transmissionHelperWaitStart = 0;
         // Effect-layer RTTs need one submitted frame before composition, even with renderCount=1.
         let effectLayerPrimed = false;
 
@@ -1549,6 +1582,22 @@
                             evaluated = true;
                             console.error("Scene '" + (test.title || "?") + "' area-light LTC textures did not become ready within " +
                                 AREA_LIGHT_LTC_TIMEOUT_MS + " ms.");
+                            failTest(done);
+                            return;
+                        }
+                        return;
+                    }
+
+                    if (waitForTransmissionHelper && frameIndex === 0 && !areTransmissionMeshesClassified(currentScene)) {
+                        if (!transmissionHelperWaitStart) {
+                            transmissionHelperWaitStart = Date.now();
+                            noteWorkaround(test, "wait-for-transmission-helper");
+                        }
+                        if (Date.now() - transmissionHelperWaitStart >= TRANSMISSION_HELPER_TIMEOUT_MS) {
+                            stopped = true;
+                            evaluated = true;
+                            console.error("Scene '" + (test.title || "?") + "' transmission helper did not classify all meshes within " +
+                                TRANSMISSION_HELPER_TIMEOUT_MS + " ms.");
                             failTest(done);
                             return;
                         }
@@ -2066,9 +2115,16 @@
         // set engine.useReverseDepthBuffer = true; left on, every later test renders
         // with a reversed depth test and depth-sensitive tests fail (e.g. "Sample
         // depth texture" rendered black). A test that needs it re-enables it in its
-        // own createScene.
+        // own createScene, or sets useReverseDepthBuffer in config.json the way
+        // Babylon.js's visualization tests do.
         if (typeof engine.useReverseDepthBuffer !== "undefined") {
-            engine.useReverseDepthBuffer = false;
+            engine.useReverseDepthBuffer = isConfigFlagSet(test.useReverseDepthBuffer);
+        }
+
+        // WebGPU compatibility mode, set per test like Babylon.js's visualization
+        // tests (useNonCompatibilityMode) so one test can't leak it into the next.
+        if (engine.isWebGPU && typeof engine.compatibilityMode !== "undefined") {
+            engine.compatibilityMode = !isConfigFlagSet(test.useNonCompatibilityMode);
         }
 
         // Reset snapshot rendering. "FAST snapshot CPU particles" (#AW6Q7E#0)
