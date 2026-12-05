@@ -23,6 +23,7 @@
 #include "XRMesh.h"
 #include "XRHand.h"
 #include "XREnabledFeatures.h"
+#include "XRRequestedFeatures.h"
 #include "NativeXrImpl.h"
 #include "XRSession.h"
 #include "XRFrame.h"
@@ -229,32 +230,6 @@ namespace Babylon
             return xr::SessionType::INVALID;
         }
 
-        // Reads XRSessionInit.requiredFeatures or XRSessionInit.optionalFeatures. Feature descriptors are
-        // stringified, as the WebXR spec does.
-        std::vector<std::string> GetRequestedFeatures(const Napi::Value& sessionInit, const char* listName)
-        {
-            std::vector<std::string> features{};
-            if (!sessionInit.IsObject())
-            {
-                return features;
-            }
-
-            const auto list{ sessionInit.As<Napi::Object>().Get(listName) };
-            if (!list.IsArray())
-            {
-                return features;
-            }
-
-            const auto array{ list.As<Napi::Array>() };
-            features.reserve(array.Length());
-            for (uint32_t idx = 0; idx < array.Length(); idx++)
-            {
-                features.push_back(array.Get(idx).ToString().Utf8Value());
-            }
-
-            return features;
-        }
-
         Napi::Array CreateFrozenStringArray(Napi::Env env, const std::vector<std::string>& strings)
         {
             auto array{ Napi::Array::New(env, strings.size()) };
@@ -300,6 +275,30 @@ namespace Babylon
 
         Napi::Promise XRSession::CreateAsync(const Napi::CallbackInfo& info, std::shared_ptr<Plugins::NativeXr::Impl> nativeXr)
         {
+            auto deferred{ Napi::Promise::Deferred::New(info.Env()) };
+            Napi::Object featureObject{};
+            std::vector<std::string> optionalFeatures{};
+            std::vector<std::string> requiredFeatures{};
+            try
+            {
+                const auto init = info[1];
+                if (!init.IsNull() && !init.IsUndefined())
+                {
+                    if (!init.IsObject() && !init.IsFunction())
+                    {
+                        throw Napi::TypeError::New(info.Env(), "XRSessionInit must be an object");
+                    }
+                    featureObject = init.As<Napi::Object>();
+                    optionalFeatures = GetRequestedFeatures(featureObject, "optionalFeatures");
+                    requiredFeatures = GetRequestedFeatures(featureObject, "requiredFeatures");
+                }
+            }
+            catch (const Napi::Error& error)
+            {
+                deferred.Reject(error.Value());
+                return deferred.Promise();
+            }
+
             auto jsSession{ Napi::Persistent(info.Env().Global().Get(JS_CLASS_NAME).As<Napi::Function>().New({info[0]})) };
             auto& session{ *XRSession::Unwrap(jsSession.Value()) };
             session.m_xr = std::move(nativeXr);
@@ -312,15 +311,14 @@ namespace Babylon
             // images to track are given when the session is created.
             // Unsupported features, required or not, are left out rather than failing the request.
             const auto enabledFeatures{ ResolveXREnabledFeatures(
-                GetRequestedFeatures(info[1], "requiredFeatures"),
-                GetRequestedFeatures(info[1], "optionalFeatures"),
+                requiredFeatures,
+                optionalFeatures,
                 xr::System::GetSupportedFeatures(ToSessionType(info[0].As<Napi::String>().Utf8Value())),
                 { xr::FeatureDescriptor::HIT_TEST, xr::FeatureDescriptor::ANCHORS, xr::FeatureDescriptor::FEATURE_POINTS,
                     xr::FeatureDescriptor::MESH_DETECTION, xr::FeatureDescriptor::PLANE_DETECTION }) };
             session.m_enabledFeatures = Napi::Persistent(CreateFrozenStringArray(info.Env(), enabledFeatures));
 
-            auto featureObject = info[1].As<Napi::Object>();
-            if (featureObject.Has("trackedImages"))
+            if (!featureObject.IsEmpty() && featureObject.Has("trackedImages"))
             {
                 const auto napiTrackedImages{ featureObject.Get("trackedImages").As<Napi::Array>() };
                 session.m_imageTrackingRequests.resize(napiTrackedImages.Length());
@@ -351,7 +349,6 @@ namespace Babylon
                 }
             }
 
-            auto deferred{ Napi::Promise::Deferred::New(info.Env()) };
             session.m_xr->BeginSessionAsync()
                 .then(session.m_runtimeScheduler, arcana::cancellation::none(),
                     [deferred, jsSession{ std::move(jsSession) }, env{ info.Env() }](const arcana::expected<void, std::exception_ptr>& result) {
