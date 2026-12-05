@@ -126,7 +126,7 @@ TEST(NativeXrEnabledFeatures, ReadsFeatureSequencesThroughTheJavaScriptIterator)
     runtime.Dispatch([&](Napi::Env env) {
         try
         {
-            env.Global().Set("readFeatures", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
+            env.Global().Set("readFeatures", Napi::Function::New(env, [](const Napi::CallbackInfo& info) -> Napi::Value {
                 const auto features = Babylon::Plugins::GetRequestedFeatures(info[0].As<Napi::Object>(), "optionalFeatures");
                 auto result = Napi::Array::New(info.Env(), features.size());
                 for (uint32_t i = 0; i < features.size(); ++i)
