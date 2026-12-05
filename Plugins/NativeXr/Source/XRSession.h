@@ -47,6 +47,7 @@ namespace Babylon
             std::vector<std::pair<std::string, Napi::FunctionReference>> m_eventNamesAndCallbacks{};
 
             Napi::Reference<Napi::Array> m_jsInputSources{};
+            Napi::Reference<Napi::Array> m_enabledFeatures{};
             std::map<xr::System::Session::Frame::InputSource::Identifier, Napi::ObjectReference> m_idToInputSource{};
             Napi::ObjectReference m_jsEyeTrackedSource{};
             std::vector<xr::System::Session::Frame::InputSource::Identifier> m_activeSelects{};
@@ -57,6 +58,11 @@ namespace Babylon
             Napi::Value GetInputSources(const Napi::CallbackInfo& /*info*/)
             {
                 return m_jsInputSources.Value();
+            }
+
+            Napi::Value GetEnabledFeatures(const Napi::CallbackInfo& /*info*/)
+            {
+                return m_enabledFeatures.Value();
             }
 
             void AddEventListener(const Napi::CallbackInfo& info)
