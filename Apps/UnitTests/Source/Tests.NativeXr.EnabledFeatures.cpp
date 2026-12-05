@@ -1,8 +1,15 @@
 #include "../../../Plugins/NativeXr/Source/XREnabledFeatures.h"
+#include "../../../Plugins/NativeXr/Source/XRRequestedFeatures.h"
 
+#include <Babylon/AppRuntime.h>
 #include <gtest/gtest.h>
+#include <napi/env.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <future>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -36,7 +43,7 @@ TEST(NativeXrEnabledFeatures, LeavesOutUnsupportedAndUnknownOptionalFeatures)
     const auto enabledFeatures = Babylon::Plugins::ResolveXREnabledFeatures(
         {}, {"local-floor", "hand-tracking", "not-a-feature", "image-tracking", "layers"}, SupportedWithoutMeshes, {});
 
-    EXPECT_EQ(enabledFeatures, (Features{"image-tracking"}));
+    EXPECT_EQ(enabledFeatures, (Features{"image-tracking", "viewer"}));
 }
 
 TEST(NativeXrEnabledFeatures, LeavesOutUnsupportedAndUnknownRequiredFeatures)
@@ -46,7 +53,7 @@ TEST(NativeXrEnabledFeatures, LeavesOutUnsupportedAndUnknownRequiredFeatures)
     const auto enabledFeatures = Babylon::Plugins::ResolveXREnabledFeatures(
         {"depth-sensing", "hit-test", "not-a-feature"}, {}, SupportedWithoutMeshes, {});
 
-    EXPECT_EQ(enabledFeatures, (Features{"hit-test"}));
+    EXPECT_EQ(enabledFeatures, (Features{"hit-test", "viewer"}));
 }
 
 TEST(NativeXrEnabledFeatures, DeduplicatesAcrossAndWithinLists)
@@ -57,7 +64,7 @@ TEST(NativeXrEnabledFeatures, DeduplicatesAcrossAndWithinLists)
         SupportedWithoutMeshes,
         {});
 
-    EXPECT_EQ(enabledFeatures, (Features{"anchors", "hit-test"}));
+    EXPECT_EQ(enabledFeatures, (Features{"anchors", "hit-test", "viewer"}));
 }
 
 TEST(NativeXrEnabledFeatures, ListsSupportedOnDemandFeaturesWithoutARequest)
@@ -65,7 +72,7 @@ TEST(NativeXrEnabledFeatures, ListsSupportedOnDemandFeaturesWithoutARequest)
     // A session created without features still serves hit tests and anchors, so an application that starts using
     // them later finds them listed.
     const auto withoutMeshes = Babylon::Plugins::ResolveXREnabledFeatures({}, {}, SupportedWithoutMeshes, OnDemandFeatures);
-    EXPECT_EQ(withoutMeshes, (Features{"hit-test", "anchors", "bjsfeature-points", "plane-detection"}));
+    EXPECT_EQ(withoutMeshes, (Features{"viewer", "hit-test", "anchors", "bjsfeature-points", "plane-detection"}));
 
     const auto withMeshes = Babylon::Plugins::ResolveXREnabledFeatures({}, {"viewer"}, SupportedWithMeshes, OnDemandFeatures);
     EXPECT_EQ(withMeshes, (Features{"viewer", "hit-test", "anchors", "bjsfeature-points", "mesh-detection", "plane-detection"}));
@@ -78,17 +85,20 @@ TEST(NativeXrEnabledFeatures, ListsImageTrackingOnlyWhenRequested)
     EXPECT_EQ(std::count(notRequested.begin(), notRequested.end(), "image-tracking"), 0);
 
     const auto requested = Babylon::Plugins::ResolveXREnabledFeatures({}, {"image-tracking"}, SupportedWithoutMeshes, OnDemandFeatures);
-    EXPECT_EQ(requested, (Features{"image-tracking", "hit-test", "anchors", "bjsfeature-points", "plane-detection"}));
+    EXPECT_EQ(requested, (Features{"image-tracking", "viewer", "hit-test", "anchors", "bjsfeature-points", "plane-detection"}));
 }
 
 TEST(NativeXrEnabledFeatures, LeavesOutUnsupportedOnDemandFeaturesEvenWhenRequired)
 {
     const auto withoutMeshes = Babylon::Plugins::ResolveXREnabledFeatures({"mesh-detection"}, {}, SupportedWithoutMeshes, OnDemandFeatures);
-    EXPECT_EQ(withoutMeshes, (Features{"hit-test", "anchors", "bjsfeature-points", "plane-detection"}));
+    EXPECT_EQ(withoutMeshes, (Features{"viewer", "hit-test", "anchors", "bjsfeature-points", "plane-detection"}));
 
     // A backend without hit testing or anchors lists neither, requested or not.
     const auto viewerOnly = Babylon::Plugins::ResolveXREnabledFeatures({"anchors"}, {"hit-test"}, {"viewer", "plane-detection"}, OnDemandFeatures);
-    EXPECT_EQ(viewerOnly, (Features{"plane-detection"}));
+    EXPECT_EQ(viewerOnly, (Features{"viewer", "plane-detection"}));
+
+    const auto noViewer = Babylon::Plugins::ResolveXREnabledFeatures({"viewer"}, {}, {"plane-detection"}, OnDemandFeatures);
+    EXPECT_EQ(noViewer, (Features{"plane-detection"}));
 }
 
 TEST(NativeXrEnabledFeatures, ListsRequestedOnDemandFeaturesOnce)
@@ -96,7 +106,7 @@ TEST(NativeXrEnabledFeatures, ListsRequestedOnDemandFeaturesOnce)
     const auto enabledFeatures = Babylon::Plugins::ResolveXREnabledFeatures(
         {"plane-detection", "anchors"}, {"mesh-detection", "bjsfeature-points", "hit-test"}, SupportedWithMeshes, OnDemandFeatures);
 
-    EXPECT_EQ(enabledFeatures, (Features{"plane-detection", "anchors", "mesh-detection", "bjsfeature-points", "hit-test"}));
+    EXPECT_EQ(enabledFeatures, (Features{"plane-detection", "anchors", "mesh-detection", "bjsfeature-points", "hit-test", "viewer"}));
 }
 
 TEST(NativeXrEnabledFeatures, UnsupportedSessionTypeListsNothing)
@@ -106,4 +116,73 @@ TEST(NativeXrEnabledFeatures, UnsupportedSessionTypeListsNothing)
         {"viewer"}, {"hit-test", "plane-detection"}, {}, OnDemandFeatures);
 
     EXPECT_TRUE(enabledFeatures.empty());
+}
+
+TEST(NativeXrEnabledFeatures, ReadsFeatureSequencesThroughTheJavaScriptIterator)
+{
+    std::promise<void> completed;
+    auto completion = completed.get_future();
+    Babylon::AppRuntime runtime{};
+    runtime.Dispatch([&](Napi::Env env) {
+        try
+        {
+            env.Global().Set("readFeatures", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
+                const auto features = Babylon::Plugins::GetRequestedFeatures(info[0].As<Napi::Object>(), "optionalFeatures");
+                auto result = Napi::Array::New(info.Env(), features.size());
+                for (uint32_t i = 0; i < features.size(); ++i)
+                {
+                    result.Set(i, Napi::String::New(info.Env(), features[i]));
+                }
+                return result;
+            }));
+            Napi::Eval(env, R"(
+                (function () {
+                    function expectFeatures(init, expected) {
+                        if (JSON.stringify(readFeatures(init)) !== JSON.stringify(expected)) {
+                            throw new Error("Unexpected feature list");
+                        }
+                    }
+                    expectFeatures({}, []);
+                    expectFeatures({ optionalFeatures: ["viewer", "image-tracking"] }, ["viewer", "image-tracking"]);
+                    expectFeatures({ optionalFeatures: new Set(["image-tracking", "viewer"]) }, ["image-tracking", "viewer"]);
+                    const array = ["ignored"];
+                    array[Symbol.iterator] = function* () {
+                        yield { toString() { return "viewer"; } };
+                        yield 7;
+                    };
+                    expectFeatures({ optionalFeatures: array }, ["viewer", "7"]);
+                    for (const optionalFeatures of [null, "viewer", { 0: "viewer", length: 1 },
+                        { [Symbol.iterator]: 1 }, { [Symbol.iterator]() { return 1; } },
+                        { [Symbol.iterator]() { return { next() { return 1; } }; } }, [Symbol("viewer")]]) {
+                        let error;
+                        try { readFeatures({ optionalFeatures }); } catch (caught) { error = caught; }
+                        if (!(error instanceof TypeError) || !error.message.includes("optionalFeatures")) {
+                            throw new Error("Expected a feature-list TypeError");
+                        }
+                    }
+                    const sentinel = new Error("broken iterator");
+                    let error;
+                    try {
+                        readFeatures({ optionalFeatures: { get [Symbol.iterator]() { throw sentinel; } } });
+                    } catch (caught) { error = caught; }
+                    if (error !== sentinel) { throw new Error("Lost the original iterator error"); }
+                })();
+            )", "native-xr-feature-sequences.js");
+            completed.set_value();
+        }
+        catch (const Napi::Error& error)
+        {
+            completed.set_exception(std::make_exception_ptr(std::runtime_error{std::string{error.what()} + "\n" + Napi::GetErrorString(error)}));
+        }
+        catch (...)
+        {
+            completed.set_exception(std::current_exception());
+        }
+    });
+    if (completion.wait_for(std::chrono::seconds{30}) != std::future_status::ready)
+    {
+        ADD_FAILURE() << "Timed out waiting for the XRSessionInit parser";
+        std::quick_exit(1);
+    }
+    EXPECT_NO_THROW(completion.get());
 }

@@ -14,6 +14,7 @@ namespace Babylon
         //    backend supports it;
         //  - a requested feature the backend does not support, or a string that names no feature, is left out. This
         //    applies to required features too: unlike the spec, an unsupported required feature does not fail the request.
+        //  - viewer is also listed by default when supported;
         //  - features that Babylon Native lets an application start using during the session without a request
         //    (onDemandFeatures) are listed whenever the backend supports them, requested or not. This is the one
         //    deliberate difference from the browser rule for which features are enabled.
@@ -25,19 +26,23 @@ namespace Babylon
             const std::vector<std::string>& onDemandFeatures)
         {
             std::vector<std::string> enabledFeatures{};
+            const auto enableFeature = [&](const std::string& feature) {
+                if (std::find(supportedFeatures.begin(), supportedFeatures.end(), feature) != supportedFeatures.end() &&
+                    std::find(enabledFeatures.begin(), enabledFeatures.end(), feature) == enabledFeatures.end())
+                {
+                    enabledFeatures.push_back(feature);
+                }
+            };
             const auto enableIfSupported = [&](const std::vector<std::string>& features) {
                 for (const auto& feature : features)
                 {
-                    if (std::find(supportedFeatures.begin(), supportedFeatures.end(), feature) != supportedFeatures.end() &&
-                        std::find(enabledFeatures.begin(), enabledFeatures.end(), feature) == enabledFeatures.end())
-                    {
-                        enabledFeatures.push_back(feature);
-                    }
+                    enableFeature(feature);
                 }
             };
 
             enableIfSupported(requiredFeatures);
             enableIfSupported(optionalFeatures);
+            enableFeature("viewer");
             enableIfSupported(onDemandFeatures);
             return enabledFeatures;
         }
