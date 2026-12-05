@@ -22,6 +22,15 @@ namespace Babylon::Graphics
         swapChain.nwh = winrt::get_abi(window);
     }
 
+    // WindowT is a WinRT smart pointer, so copies the device keeps already hold a reference.
+    void DeviceImpl::RetainWindow(WindowT)
+    {
+    }
+
+    void DeviceImpl::ReleaseWindow(WindowT)
+    {
+    }
+
     void DeviceImpl::ConfigureBgfxRenderType(bgfx::Init& /*init*/)
     {
     }

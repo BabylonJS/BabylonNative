@@ -141,6 +141,8 @@ namespace Babylon::Graphics
     DeviceImpl::~DeviceImpl()
     {
         DisableRendering();
+        ReleaseRetiredWindows();
+        ReleaseWindow(m_state.Window);
     }
 
     uintptr_t DeviceImpl::GetId() const
@@ -173,7 +175,21 @@ namespace Babylon::Graphics
     void DeviceImpl::UpdateWindow(WindowT window)
     {
         std::scoped_lock lock{m_state.Mutex};
-        m_state.Window = window;
+        if (window != m_state.Window)
+        {
+            // bgfx creates the window frame buffer when it executes the next frame, so the
+            // caller may release its own reference before bgfx has taken one.
+            RetainWindow(window);
+            if (m_state.Bgfx.Initialized)
+            {
+                m_state.RetiredWindows.push_back(m_state.Window);
+            }
+            else
+            {
+                ReleaseWindow(m_state.Window);
+            }
+            m_state.Window = window;
+        }
         ConfigureBgfxSwapChain(m_state.Bgfx.InitState.swapChain, window);
         m_state.Resolution.DevicePixelRatio = Babylon::Graphics::GetDevicePixelRatio(window);
         m_state.Bgfx.Dirty = true;
@@ -305,6 +321,7 @@ namespace Babylon::Graphics
                         bgfx::shutdown();
                         m_state.Bgfx.Initialized = false;
                         ++m_bgfxId;
+                        ReleaseRetiredWindows();
                     }
                     m_rendering = false;
                     m_renderThreadAffinity = {};
@@ -385,6 +402,7 @@ namespace Babylon::Graphics
             bgfx::shutdown();
             m_state.Bgfx.Initialized = false;
             m_bgfxId++;
+            ReleaseRetiredWindows();
 
             m_renderThreadAffinity = {};
         }
@@ -846,6 +864,19 @@ namespace Babylon::Graphics
         ResizeRenderSurface(m_state.Window, res.width, res.height);
     }
 
+    void DeviceImpl::ReleaseRetiredWindows()
+    {
+        std::vector<WindowT> retired;
+        {
+            std::scoped_lock lock{m_state.Mutex};
+            retired.swap(m_state.RetiredWindows);
+        }
+        for (auto& window : retired)
+        {
+            ReleaseWindow(window);
+        }
+    }
+
     void DeviceImpl::DestroyBackBuffer()
     {
         if (bgfx::isValid(m_windowFrameBuffer))
@@ -969,6 +1000,7 @@ namespace Babylon::Graphics
         const uint8_t frameFlags = m_captureNextFrame.exchange(false) ? BGFX_FRAME_DEBUG_CAPTURE : 0;
         ReleaseFrameVertexLayouts();
         uint32_t frameNumber{bgfx::frame(frameFlags)};
+        ReleaseRetiredWindows();
 
 #ifdef GRAPHICS_BACK_BUFFER_SUPPORT
         if (externalScreenShot && !m_bgfxCallback.IsDeviceLost())
