@@ -334,7 +334,7 @@ namespace Babylon
 
         Napi::Value XRSession::GetRenderTargetForEye(const std::string& eye) const
         {
-            return m_xr->GetRenderTargetForViewIndex(XREye::EyeToIndex(eye));
+            return m_xr->GetRenderTargetForViewIndex(XREye::EyeToIndex(eye, m_xrFrame.HasMonoscopicPrimaryView()));
         }
 
         void XRSession::SetRenderTextureFunctions(const Napi::Function& createFunction, const Napi::Function& destroyFunction)

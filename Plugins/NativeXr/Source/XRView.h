@@ -32,31 +32,25 @@ namespace Babylon
 
         XRView(const Napi::CallbackInfo& info)
             : Napi::ObjectWrap<XRView>{info}
-            , m_eyeIdx{0}
-            , m_eye{XREye::IndexToEye(m_eyeIdx)}
+            , m_eye{XREye::NONE}
             , m_projectionMatrix{Napi::Persistent(Napi::Float32Array::New(info.Env(), MATRIX_SIZE))}
             , m_rigidTransform{Napi::Persistent(XRRigidTransform::New(info.Env()))}
             , m_isFirstPersonObserver{false}
         {
         }
 
-        void Update(size_t eyeIdx, gsl::span<const float, 16> projectionMatrix, const xr::Space& space, bool isFirstPersonObserver)
+        void Update(size_t eyeIdx, const xr::System::Session::Frame::View& view)
         {
-            if (eyeIdx != m_eyeIdx)
-            {
-                m_eyeIdx = eyeIdx;
-                m_eye = XREye::IndexToEye(m_eyeIdx);
-            }
+            m_eye = XREye::IndexToEye(eyeIdx, view.IsMonoscopic);
 
-            std::memcpy(m_projectionMatrix.Value().Data(), projectionMatrix.data(), m_projectionMatrix.Value().ByteLength());
+            std::memcpy(m_projectionMatrix.Value().Data(), view.ProjectionMatrix.data(), m_projectionMatrix.Value().ByteLength());
 
-            XRRigidTransform::Unwrap(m_rigidTransform.Value())->Update(space, false);
+            XRRigidTransform::Unwrap(m_rigidTransform.Value())->Update(view.Space, false);
 
-            m_isFirstPersonObserver = isFirstPersonObserver;
+            m_isFirstPersonObserver = view.IsFirstPersonObserver;
         }
 
     private:
-        size_t m_eyeIdx{};
         gsl::czstring m_eye{};
         Napi::Reference<Napi::Float32Array> m_projectionMatrix{};
         Napi::ObjectReference m_rigidTransform{};
