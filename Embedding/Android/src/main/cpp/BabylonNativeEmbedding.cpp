@@ -517,8 +517,8 @@ Java_com_babylonjs_embedding_BabylonNative_viewAttach(
                       Babylon::Embedding::CoordinateUnits::Physical);
     }
 
-    // bgfx retains its own reference on the ANativeWindow for the
-    // surface-binding lifetime, so release our local acquire here.
+    // Graphics::Device retains its own reference on the ANativeWindow
+    // while it uses the surface, so release our local acquire here.
     ANativeWindow_release(window);
     return reinterpret_cast<jlong>(view);
 }
