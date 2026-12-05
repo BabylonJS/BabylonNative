@@ -1,5 +1,10 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+
 namespace Babylon
 {
     namespace Plugins
@@ -43,12 +48,12 @@ namespace Babylon
         static constexpr auto LEFT{"left"};
         static constexpr auto RIGHT{"right"};
 
-        static auto IndexToEye(size_t idx)
+        static auto IndexToEye(size_t idx, bool isMonoscopic)
         {
             switch (idx)
             {
                 case 0:
-                    return LEFT;
+                    return isMonoscopic ? NONE : LEFT;
                 case 1:
                     return RIGHT;
                 case 2:
@@ -58,7 +63,7 @@ namespace Babylon
             }
         }
 
-        static uint32_t EyeToIndex(const std::string& eye)
+        static uint32_t EyeToIndex(const std::string& eye, bool hasMonoscopicPrimaryView)
         {
             if (eye == LEFT)
             {
@@ -70,7 +75,7 @@ namespace Babylon
             }
             else if (eye == NONE)
             {
-                return 2;
+                return hasMonoscopicPrimaryView ? 0 : 2;
             }
             else
             {

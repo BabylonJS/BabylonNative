@@ -710,6 +710,7 @@ namespace xr {
             configuration.lightEstimationEnabled = false;
             configuration.worldAlignment = ARWorldAlignmentGravity;
 
+            ActiveFrameViews.front().IsMonoscopic = true;
             sessionDelegate = [[SessionDelegate new]init:&ActiveFrameViews metalContext:metalDevice];
             SystemImpl.XrContext->Session.delegate = sessionDelegate;
 
