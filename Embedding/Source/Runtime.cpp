@@ -121,6 +121,16 @@ namespace Babylon::Embedding
             };
         }
 
+#if BABYLON_NATIVE_PLUGIN_NATIVEXR
+        appRuntimeOptions.BeforeEnvironmentShutdown = [this] {
+            if (m_nativeXr)
+            {
+                m_nativeXr->ReleaseJavaScriptReferences();
+                m_nativeXr.reset();
+            }
+        };
+#endif
+
         m_appRuntime.emplace(std::move(appRuntimeOptions));
 
         // ScriptLoader's dispatcher captures &m_appRuntime, so ~ScriptLoader
@@ -137,11 +147,10 @@ namespace Babylon::Embedding
         //   1. SaveShaderCache: ~ViewImpl already ran ViewImpl::Suspend, so
         //      the engine is quiescent and a host-thread Save is race-free.
         //   2. ~ScriptLoader before ~AppRuntime (dispatcher captures it).
-        //   3. Canvas / NativeInput / NativeXr hold JS-thread-bound state;
-        //      drop them before joining the JS thread.
+        //   3. Drop the host handles for Canvas and NativeInput.
         //   4. NativeWebGPU drops its persistent N-API references and Dawn state
         //      on the JS thread.
-        //   5. ~AppRuntime joins the JS thread.
+        //   5. ~AppRuntime releases XR references on the JS thread and joins it.
         //   6. ShaderCache::Disable balances first-attach Enable.
         //   7. Device + DeviceUpdate last (JS thread referenced them).
         //
@@ -159,10 +168,6 @@ namespace Babylon::Embedding
 
 #if BABYLON_NATIVE_PLUGIN_NATIVEINPUT
         m_input = nullptr;
-#endif
-
-#if BABYLON_NATIVE_PLUGIN_NATIVEXR
-        m_nativeXr.reset();
 #endif
 
 #if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU

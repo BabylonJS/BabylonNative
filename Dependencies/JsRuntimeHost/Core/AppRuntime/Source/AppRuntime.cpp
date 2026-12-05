@@ -124,6 +124,10 @@ namespace Babylon
         RunDispatchLoop();
 
         Napi::HandleScope scope{env};
+        if (auto cleanup = std::move(m_options.BeforeEnvironmentShutdown))
+        {
+            cleanup();
+        }
         ShutdownEnvironment(env);
 
         if (m_impl->m_delayedTaskSchedulerRegistered)
