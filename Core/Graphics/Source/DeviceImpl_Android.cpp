@@ -12,6 +12,22 @@ namespace Babylon::Graphics
         swapChain.nwh = window;
     }
 
+    void DeviceImpl::RetainWindow(WindowT window)
+    {
+        if (window != nullptr)
+        {
+            ANativeWindow_acquire(window);
+        }
+    }
+
+    void DeviceImpl::ReleaseWindow(WindowT window)
+    {
+        if (window != nullptr)
+        {
+            ANativeWindow_release(window);
+        }
+    }
+
     void DeviceImpl::ConfigureBgfxRenderType(bgfx::Init& init)
     {
         // on Android, having no window or context set the renderer API to no op.

@@ -21,6 +21,7 @@
 #include <optional>
 #include <tuple>
 #include <unordered_map>
+#include <vector>
 
 #ifdef GRAPHICS_BACK_BUFFER_SUPPORT
 #include <winrt/base.h>
@@ -149,6 +150,18 @@ namespace Babylon::Graphics
         // (e.g. during construction), in which case there's nothing to size.
         void ResizeRenderSurface(WindowT window, uint32_t width, uint32_t height);
 
+        // Take and drop the device's reference on a reference-counted window (CAMetalLayer on
+        // Apple platforms, ANativeWindow on Android). No-ops for null and for other window types.
+        // Implemented per platform.
+        static void RetainWindow(WindowT window);
+        static void ReleaseWindow(WindowT window);
+
+        // Releases the windows that UpdateWindow replaced. bgfx runs on this thread, so once
+        // bgfx::frame or bgfx::shutdown returns it has executed every queued command that used
+        // them, and it holds its own reference on any window it still renders to. Call only on
+        // the render thread after bgfx::frame or bgfx::shutdown.
+        void ReleaseRetiredWindows();
+
         void UpdateBgfxState();
         void UpdateBgfxResolution();
         void UpdateBackBufferState();
@@ -235,8 +248,13 @@ namespace Babylon::Graphics
             // handle in Bgfx.InitState.swapChain is type-erased to void* and
             // can't be cast back to WindowT portably) so ResizeRenderSurface can
             // push the render resolution onto the surface. Null until
-            // UpdateWindow.
+            // UpdateWindow. The device holds a reference on it (see RetainWindow).
             WindowT Window{};
+
+            // Windows replaced while bgfx is initialized. bgfx may still have a queued
+            // createFrameBuffer that uses one of them, so their references are released by
+            // ReleaseRetiredWindows after the next bgfx::frame or bgfx::shutdown.
+            std::vector<WindowT> RetiredWindows{};
 
 #ifdef GRAPHICS_BACK_BUFFER_SUPPORT
             winrt::com_ptr<ID3D11RenderTargetView> BackBufferColor;

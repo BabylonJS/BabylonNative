@@ -13,6 +13,22 @@ namespace Babylon::Graphics
         swapChain.nwh = window;
     }
 
+    void DeviceImpl::RetainWindow(WindowT window)
+    {
+        if (window != nullptr)
+        {
+            window->retain();
+        }
+    }
+
+    void DeviceImpl::ReleaseWindow(WindowT window)
+    {
+        if (window != nullptr)
+        {
+            window->release();
+        }
+    }
+
     void DeviceImpl::ConfigureBgfxRenderType(bgfx::Init& /*init*/)
     {
     }

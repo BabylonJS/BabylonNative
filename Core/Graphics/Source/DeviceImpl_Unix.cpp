@@ -27,6 +27,15 @@ namespace Babylon::Graphics
         swapChain.nwh = reinterpret_cast<void*>(window);
     }
 
+    // X11 windows aren't reference counted; the caller keeps the window alive while the device uses it.
+    void DeviceImpl::RetainWindow(WindowT)
+    {
+    }
+
+    void DeviceImpl::ReleaseWindow(WindowT)
+    {
+    }
+
     void DeviceImpl::ConfigureBgfxRenderType(bgfx::Init& /*init*/)
     {
     }
