@@ -46,7 +46,7 @@ namespace
 
     // Formatter (https://console.spec.whatwg.org/#formatter) converts %s with %String%(current), and the
     // Printer prints the other arguments the same way. Unlike ECMAScript ToString, String gives a Symbol's
-    // description instead of throwing. Strings and numbers don't call into JavaScript.
+    // description instead of throwing. Strings already have the desired representation.
     std::string FormatString(const Conversions& conversions, const Napi::Value& value)
     {
         // Napi::Value::Type() would be one check, but aborts for a BigInt on JSI.
@@ -55,12 +55,7 @@ namespace
             return value.As<Napi::String>().Utf8Value();
         }
 
-        if (value.IsSymbol())
-        {
-            return conversions.String.Value().Call({value}).As<Napi::String>().Utf8Value();
-        }
-
-        return value.ToString().Utf8Value();
+        return conversions.String.Value().Call({value}).As<Napi::String>().Utf8Value();
     }
 
     // Formatter (https://console.spec.whatwg.org/#formatter): %d and %i convert with %parseInt%(current, 10)
@@ -75,10 +70,10 @@ namespace
 
         if (specifier == 'f')
         {
-            return conversions.ParseFloat.Value().Call({value}).ToString().Utf8Value();
+            return FormatString(conversions, conversions.ParseFloat.Value().Call({value}));
         }
 
-        return conversions.ParseInt.Value().Call({value, Napi::Number::New(value.Env(), 10)}).ToString().Utf8Value();
+        return FormatString(conversions, conversions.ParseInt.Value().Call({value, Napi::Number::New(value.Env(), 10)}));
     }
 
     void InvokeCallback(Babylon::Polyfills::Console::CallbackT callback, const Conversions& conversions, const Napi::CallbackInfo& info, Babylon::Polyfills::Console::LogLevel logLevel)
