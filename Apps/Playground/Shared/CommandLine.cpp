@@ -160,6 +160,12 @@ namespace
             "                              Disables the JavaScript debugger listener.\n",
             [](PlaygroundOptions& o, std::string_view, std::string&) { o.Headless = true; }},
 
+        FlagSpec{"--no-vsync", "", FlagKind::Boolean, "",
+            "Present frames without waiting for vsync.",
+            "                              Not yet applied by the Android, iOS,\n"
+            "                              visionOS or windowed macOS Playgrounds.\n",
+            [](PlaygroundOptions& o, std::string_view, std::string&) { o.VSync = false; }},
+
         FlagSpec{"--break-on-fail", "", FlagKind::Boolean, "",
             "Trigger debugger break on a failing test.", "",
             [](PlaygroundOptions& o, std::string_view, std::string&) { o.BreakOnFail = true; }},

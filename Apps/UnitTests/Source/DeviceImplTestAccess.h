@@ -43,5 +43,11 @@ namespace Babylon::Graphics
         {
             return device.m_readTextureRequests.size();
         }
+
+        static uint32_t ResetFlags(const DeviceImpl& device)
+        {
+            std::scoped_lock lock{device.m_state.Mutex};
+            return device.m_state.Bgfx.InitState.reset;
+        }
     };
 }

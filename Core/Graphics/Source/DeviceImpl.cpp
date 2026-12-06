@@ -110,7 +110,7 @@ namespace Babylon::Graphics
         // init.swapChain
         //
 
-        init.reset = BGFX_RESET_VSYNC | BGFX_RESET_MAXANISOTROPY | BGFX_RESET_FLIP_AFTER_RENDER;
+        init.reset = BGFX_RESET_MAXANISOTROPY | BGFX_RESET_FLIP_AFTER_RENDER;
         init.swapChain.maxFrameLatency = 1;
 
         // Babylon Native draws from dynamic buffers (see DynamicBufferPool) and never allocates transient buffers,
@@ -121,6 +121,7 @@ namespace Babylon::Graphics
         UpdateSize(config.Width, config.Height);
         UpdateMSAA(config.MSAASamples);
         UpdateAlphaPremultiplied(config.AlphaPremultiplied);
+        UpdateVSync(config.VSync);
 
         switch (config.BackBufferDepthStencilFormat)
         {
@@ -241,6 +242,15 @@ namespace Babylon::Graphics
         auto& init = m_state.Bgfx.InitState;
         init.swapChain.flags &= ~BGFX_SWAP_CHAIN_TRANSPARENT_BACKBUFFER;
         init.swapChain.flags |= enabled ? BGFX_SWAP_CHAIN_TRANSPARENT_BACKBUFFER : 0;
+        m_state.Bgfx.Dirty = true;
+    }
+
+    void DeviceImpl::UpdateVSync(bool enabled)
+    {
+        std::scoped_lock lock{m_state.Mutex};
+        auto& init = m_state.Bgfx.InitState;
+        init.reset &= ~BGFX_RESET_VSYNC;
+        init.reset |= enabled ? BGFX_RESET_VSYNC : 0;
         m_state.Bgfx.Dirty = true;
     }
 

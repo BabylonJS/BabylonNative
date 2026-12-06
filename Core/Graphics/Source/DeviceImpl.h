@@ -50,6 +50,7 @@ namespace Babylon::Graphics
         void UpdateMSAA(uint8_t value);
         uint8_t GetMSAASamples() const;
         void UpdateAlphaPremultiplied(bool enabled);
+        void UpdateVSync(bool enabled);
 
 #ifdef GRAPHICS_BACK_BUFFER_SUPPORT
         void UpdateBackBuffer(BackBufferColorT backBufferColor, BackBufferDepthStencilT backBufferDepthStencil);

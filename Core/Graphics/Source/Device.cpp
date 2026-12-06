@@ -39,6 +39,11 @@ namespace Babylon::Graphics
         m_impl->UpdateAlphaPremultiplied(enabled);
     }
 
+    void Device::UpdateVSync(bool enabled)
+    {
+        m_impl->UpdateVSync(enabled);
+    }
+
 #ifdef GRAPHICS_BACK_BUFFER_SUPPORT
     void Device::UpdateBackBuffer(BackBufferColorT backBufferColor, BackBufferDepthStencilT backBufferDepthStencil)
     {

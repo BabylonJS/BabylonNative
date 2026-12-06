@@ -32,6 +32,7 @@ namespace
 
         Babylon::Embedding::RuntimeOptions runtimeOptions{};
         runtimeOptions.enableDebugTrace = options.DebugTrace.value_or(false);
+        runtimeOptions.vsync = options.VSync;
         runtimeOptions.log = Playground::MakeLogCallback([](std::string_view message) {
             std::printf("%.*s\n", static_cast<int>(message.size()), message.data());
         });
