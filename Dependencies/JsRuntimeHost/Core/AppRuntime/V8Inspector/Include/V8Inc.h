@@ -2,7 +2,9 @@
 
 #include <stdint.h>
 
-#if INTPTR_MAX == INT64_MAX
+// The configuration of the V8 packages used on Windows and Android, unless the build gives V8's own (see
+// NAPI_V8_CONFIG_FROM_BUILD in Core/Node-API/CMakeLists.txt).
+#if INTPTR_MAX == INT64_MAX && !defined(NAPI_V8_CONFIG_FROM_BUILD)
 #ifndef V8_COMPRESS_POINTERS
 #define V8_COMPRESS_POINTERS 1
 #endif

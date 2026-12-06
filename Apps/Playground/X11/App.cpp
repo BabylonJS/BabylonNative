@@ -1,10 +1,3 @@
-#define XK_MISCELLANY
-#define XK_LATIN1
-#include <X11/keysymdef.h>
-#include <X11/Xlib.h> // will include X11 which #defines None... Don't mess with order of includes.
-#include <X11/Xutil.h>
-#include <unistd.h> // syscall
-#undef None
 #include <cstdio>
 #include <cstring>
 #include <iostream>
@@ -16,6 +9,16 @@
 #include <Shared/CommandLine.h>
 #include <Shared/Diagnostics.h>
 #include <Shared/PlaygroundScripts.h>
+
+// X11 headers come last: Xlib #defines True, False, Bool and Status, which break V8's headers
+// (and others) included after it, and None, which is undefined again for the code below.
+#define XK_MISCELLANY
+#define XK_LATIN1
+#include <X11/keysymdef.h>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <unistd.h> // syscall
+#undef None
 
 static const char* s_applicationName  = "BabylonNative Playground";
 static const char* s_applicationClass = "Playground";
