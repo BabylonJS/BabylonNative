@@ -289,8 +289,21 @@ BOOL InitInstance(HINSTANCE hInstance, int nCmdShow)
 {
     hInst = hInstance;
 
+    // --window-size sets the client area; the frame and the menu bar go around it.
+    int width = CW_USEDEFAULT;
+    int height = 0;
+    if (options.WindowWidth && options.WindowHeight)
+    {
+        RECT rect{0, 0, *options.WindowWidth, *options.WindowHeight};
+        if (AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, TRUE))
+        {
+            width = rect.right - rect.left;
+            height = rect.bottom - rect.top;
+        }
+    }
+
     HWND hWnd = CreateWindowW(szWindowClass, szTitle, WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT, 0, CW_USEDEFAULT, 0, nullptr, nullptr, hInstance, nullptr);
+        CW_USEDEFAULT, 0, width, height, nullptr, nullptr, hInstance, nullptr);
 
     if (!hWnd)
     {

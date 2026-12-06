@@ -20,7 +20,7 @@ namespace
         [NSApp finishLaunching];
 
         NSWindow* window = [[NSWindow alloc]
-            initWithContentRect:NSMakeRect(0, 0, 600, 400)
+            initWithContentRect:NSMakeRect(0, 0, options.WindowWidth.value_or(600), options.WindowHeight.value_or(400))
             styleMask:NSWindowStyleMaskBorderless
             backing:NSBackingStoreBuffered
             defer:NO];
