@@ -4,6 +4,8 @@
 
 #import <QuartzCore/QuartzCore.h>
 
+#include <gsl/util>
+
 #include <atomic>
 
 extern Babylon::Graphics::Configuration g_deviceConfig;
@@ -114,24 +116,43 @@ TEST(Device, ReleasesReplacedMetalLayerAfterNextFrame)
 
 TEST(Device, RendersToMetalLayerReleasedAfterConstruction)
 {
-#if defined(USE_NOOP_METAL_DEVICE)
-    GTEST_SKIP() << "Rendering to a CAMetalLayer needs a real Metal device";
-#endif
     std::atomic<bool> deallocated{false};
     @autoreleasepool
     {
         auto config = g_deviceConfig;
+
+        // Builds with the Noop Metal device leave g_deviceConfig.Device unset, so create the
+        // system device here to run this test there as well.
+        MTL::Device* ownedDevice = nullptr;
+        if (config.Device == nullptr)
+        {
+            ownedDevice = MTL::CreateSystemDefaultDevice();
+            if (ownedDevice == nullptr)
+            {
+                GTEST_SKIP() << "Rendering to a CAMetalLayer needs a Metal device";
+            }
+            config.Device = ownedDevice;
+        }
+        const auto releaseDevice = gsl::finally([ownedDevice] {
+            if (ownedDevice != nullptr)
+            {
+                ownedDevice->release();
+            }
+        });
+
         config.Window = CreateTrackedLayer(deallocated);
         config.Width = 32;
         config.Height = 24;
-        Babylon::Graphics::Device device{config};
-        ReleaseLayer(config.Window);
+        {
+            Babylon::Graphics::Device device{config};
+            ReleaseLayer(config.Window);
 
-        // The first frame executes the queued createFrameBuffer, which reads the layer.
-        ASSERT_FALSE(deallocated.load());
-        RenderFrame(device);
-        RenderFrame(device);
-        EXPECT_FALSE(deallocated.load());
+            // The first frame executes the queued createFrameBuffer, which reads the layer.
+            ASSERT_FALSE(deallocated.load());
+            RenderFrame(device);
+            RenderFrame(device);
+            EXPECT_FALSE(deallocated.load());
+        }
     }
     CommitImplicitTransaction();
     EXPECT_TRUE(deallocated.load());

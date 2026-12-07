@@ -81,9 +81,9 @@ namespace
     // destroyed; by then any Device bound to it holds its own reference.
     struct AndroidView
     {
-        AndroidView(Runtime& runtime, ANativeWindow* nativeWindow)
-            : window{nativeWindow}
-            , view{runtime, nativeWindow}
+        AndroidView(Runtime& runtime, std::unique_ptr<ANativeWindow, NativeWindowRelease> nativeWindow)
+            : window{std::move(nativeWindow)}
+            , view{runtime, window.get()}
         {
         }
 
@@ -508,17 +508,19 @@ Java_com_babylonjs_embedding_BabylonNative_viewAttach(
     {
         return 0;
     }
-    ANativeWindow* window = ANativeWindow_fromSurface(env, surface);
+    std::unique_ptr<ANativeWindow, NativeWindowRelease> window{ANativeWindow_fromSurface(env, surface)};
     if (window == nullptr)
     {
         return 0;
     }
-    // AndroidView takes over the reference from ANativeWindow_fromSurface,
-    // including when the View constructor throws.
+    ANativeWindow* nativeWindow = window.get();
+    // The local owner keeps the reference from ANativeWindow_fromSurface until
+    // AndroidView takes it, so it's released if the allocation or the View
+    // constructor throws.
     AndroidView* androidView = nullptr;
     try
     {
-        androidView = new AndroidView{*AsRuntime(runtimeHandle), window};
+        androidView = new AndroidView{*AsRuntime(runtimeHandle), std::move(window)};
     }
     catch (const std::exception&)
     {
@@ -534,8 +536,8 @@ Java_com_babylonjs_embedding_BabylonNative_viewAttach(
     // idempotent `Device::UpdateSize`. If the surface reports zero
     // (rare; surface not fully realized yet), skip and rely on the
     // host's `surfaceChanged` to deliver the first size.
-    const int32_t surfaceWidth = ANativeWindow_getWidth(window);
-    const int32_t surfaceHeight = ANativeWindow_getHeight(window);
+    const int32_t surfaceWidth = ANativeWindow_getWidth(nativeWindow);
+    const int32_t surfaceHeight = ANativeWindow_getHeight(nativeWindow);
     if (surfaceWidth > 0 && surfaceHeight > 0)
     {
         view->Resize(static_cast<uint32_t>(surfaceWidth),

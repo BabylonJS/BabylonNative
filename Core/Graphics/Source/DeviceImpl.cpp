@@ -53,6 +53,16 @@ namespace Babylon::Graphics
         std::scoped_lock lock{m_state.Mutex};
         m_state.Bgfx.Initialized = false;
 
+        // ~DeviceImpl doesn't run when the constructor throws, so drop the window reference
+        // UpdateWindow took if anything after it fails.
+        bool constructed = false;
+        const auto releaseWindowOnThrow = gsl::finally([this, &constructed] {
+            if (!constructed)
+            {
+                ReleaseWindow(m_state.Window);
+            }
+        });
+
         auto& init = m_state.Bgfx.InitState;
         init.callback = &m_bgfxCallback;
 
@@ -136,6 +146,8 @@ namespace Babylon::Graphics
                 init.swapChain.formatDepthStencil = bgfx::TextureFormat::D24S8;
                 break;
         }
+
+        constructed = true;
     }
 
     DeviceImpl::~DeviceImpl()
@@ -175,8 +187,17 @@ namespace Babylon::Graphics
     void DeviceImpl::UpdateWindow(WindowT window)
     {
         std::scoped_lock lock{m_state.Mutex};
+
+        // Everything that can throw runs before the window is retained, so a failure leaves the
+        // device's references unchanged.
+        const float devicePixelRatio = Babylon::Graphics::GetDevicePixelRatio(window);
         if (window != m_state.Window)
         {
+            if (m_state.Bgfx.Initialized)
+            {
+                m_state.RetiredWindows.reserve(m_state.RetiredWindows.size() + 1);
+            }
+
             // bgfx creates the window frame buffer when it executes the next frame, so the
             // caller may release its own reference before bgfx has taken one.
             RetainWindow(window);
@@ -191,7 +212,7 @@ namespace Babylon::Graphics
             m_state.Window = window;
         }
         ConfigureBgfxSwapChain(m_state.Bgfx.InitState.swapChain, window);
-        m_state.Resolution.DevicePixelRatio = Babylon::Graphics::GetDevicePixelRatio(window);
+        m_state.Resolution.DevicePixelRatio = devicePixelRatio;
         m_state.Bgfx.Dirty = true;
     }
 
