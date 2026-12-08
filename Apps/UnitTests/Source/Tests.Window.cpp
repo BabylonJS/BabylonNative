@@ -2,6 +2,7 @@
 
 #include <Babylon/AppRuntime.h>
 #include <Babylon/Polyfills/Window.h>
+#include <napi/env.h>
 
 #include <chrono>
 #include <future>
@@ -22,7 +23,7 @@ namespace
                 {
                     Babylon::Polyfills::Window::Initialize(env);
                 }
-                env.RunScript(script);
+                Napi::Eval(env, script);
                 completed.set_value("");
             }
             catch (const std::exception& ex)
@@ -63,7 +64,7 @@ TEST(WindowPolyfill, SelfAliasesGlobalThisAndPreservesExistingBinding)
             custom.Set("marker", Napi::Boolean::New(env, true));
             env.Global().Set("self", custom);
             Babylon::Polyfills::Window::Initialize(env);
-            env.RunScript(R"JS(
+            Napi::Eval(env, R"JS(
                 "use strict";
                 if (!self || self.marker !== true) {
                     throw new Error("Window::Initialize overwrote an existing globalThis.self binding");
