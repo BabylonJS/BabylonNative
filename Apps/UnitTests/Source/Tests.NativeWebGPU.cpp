@@ -273,13 +273,27 @@ TEST(NativeWebGPU, DocumentCreateElementNSAndVisibilityConformance)
             throw new Error("Expected createElementNS(null, 'canvas') not to create an HTML canvas");
         }
 
-        // Error handling per DOM §4.5 (validate QName and reserved namespace bindings before factory dispatch).
+        // WHATWG DOM valid element local name allows characters like '=' after a leading ASCII letter,
+        // and validate-and-extract splits qualifiedName only at the first colon.
+        const eqEl = document.createElement("a=b");
+        if (eqEl.localName !== "a=b" || eqEl.tagName !== "A=B" ||
+            eqEl.prefix !== null || eqEl.namespaceURI !== XHTML_NS) {
+            throw new Error("Expected document.createElement('a=b') to succeed per WHATWG DOM valid element local name");
+        }
+        const multiColon = document.createElementNS("urn:test", "a:b:c");
+        if (multiColon.prefix !== "a" || multiColon.localName !== "b:c" ||
+            multiColon.tagName !== "a:b:c" || multiColon.nodeName !== "a:b:c" ||
+            multiColon.namespaceURI !== "urn:test") {
+            throw new Error("Expected createElementNS('urn:test', 'a:b:c') to split at the first colon");
+        }
+
+        // Error handling per WHATWG DOM validate-and-extract before factory dispatch.
         let threwArgs = false;
         try { document.createElementNS(XHTML_NS); } catch (e) { threwArgs = e instanceof TypeError; }
         if (!threwArgs) {
             throw new Error("Expected TypeError when createElementNS is called with fewer than 2 arguments");
         }
-        for (const badName of ["", "bad name", "1invalid", ":foo", "foo:", "a:b:c"]) {
+        for (const badName of ["", "bad name", "1invalid", "a/b", "a>b", ":foo", "foo:", "a:1"]) {
             let threwInvalidChar = false;
             try {
                 document.createElementNS(XHTML_NS, badName);
@@ -288,6 +302,17 @@ TEST(NativeWebGPU, DocumentCreateElementNSAndVisibilityConformance)
             }
             if (!threwInvalidChar) {
                 throw new Error("Expected InvalidCharacterError for qualifiedName: " + JSON.stringify(badName));
+            }
+        }
+        for (const badLocalName of ["", "bad name", "1invalid", "a/b", "a>b"]) {
+            let threwInvalidChar = false;
+            try {
+                document.createElement(badLocalName);
+            } catch (e) {
+                threwInvalidChar = e && e.name === "InvalidCharacterError";
+            }
+            if (!threwInvalidChar) {
+                throw new Error("Expected InvalidCharacterError for createElement localName: " + JSON.stringify(badLocalName));
             }
         }
         for (const [ns, qname] of [
