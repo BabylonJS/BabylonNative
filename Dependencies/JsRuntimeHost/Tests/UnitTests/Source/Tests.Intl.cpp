@@ -4,26 +4,56 @@
 
 #include <chrono>
 #include <future>
+#include <memory>
 #include <string>
+#include <thread>
 
 namespace
 {
     void ExpectTrueInRuntime(const char* script)
     {
-        std::promise<std::string> result;
-        auto ready = result.get_future();
-        Babylon::AppRuntime runtime{};
-        runtime.Dispatch([&](Napi::Env env) {
+        // Run the full AppRuntime lifecycle on a separate thread so a stalled evaluation
+        // cannot block the gtest thread in AppRuntime::~AppRuntime() when the timeout fires.
+        auto completed = std::make_shared<std::promise<std::string>>();
+        auto ready = completed->get_future();
+        std::string scriptCopy{script};
+
+        std::thread testThread{[completed, scriptText = std::move(scriptCopy)]() {
+            std::string error;
             try
             {
-                result.set_value(Napi::Eval(env, script, "date-time-format.js").As<Napi::Boolean>().Value() ? "" : "predicate returned false");
+                Babylon::AppRuntime runtime{};
+                std::promise<std::string> evalResult;
+                auto evalFuture = evalResult.get_future();
+                runtime.Dispatch([&](Napi::Env env) {
+                    try
+                    {
+                        evalResult.set_value(
+                            Napi::Eval(env, scriptText.c_str(), "date-time-format.js").As<Napi::Boolean>().Value()
+                                ? ""
+                                : "predicate returned false");
+                    }
+                    catch (const std::exception& ex)
+                    {
+                        evalResult.set_value(ex.what());
+                    }
+                });
+                error = evalFuture.get();
             }
-            catch (const std::exception& error)
+            catch (const std::exception& ex)
             {
-                result.set_value(error.what());
+                error = ex.what();
             }
-        });
-        ASSERT_EQ(ready.wait_for(std::chrono::seconds{10}), std::future_status::ready);
+            completed->set_value(std::move(error));
+        }};
+
+        if (ready.wait_for(std::chrono::seconds{10}) != std::future_status::ready)
+        {
+            testThread.detach();
+            FAIL() << "Timed out waiting for Intl script evaluation and AppRuntime teardown within 10 seconds.";
+        }
+
+        testThread.join();
         EXPECT_EQ(ready.get(), "");
     }
 }
