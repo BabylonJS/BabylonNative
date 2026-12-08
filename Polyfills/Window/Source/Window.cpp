@@ -10,6 +10,7 @@ namespace Babylon::Polyfills::Internal
     namespace
     {
         constexpr auto JS_CLASS_NAME = "Window";
+        constexpr auto JS_SELF_NAME = "self";
         constexpr auto JS_A_TO_B_NAME = "atob";
         constexpr auto JS_ADD_EVENT_LISTENER_NAME = "addEventListener";
         constexpr auto JS_REMOVE_EVENT_LISTENER_NAME = "removeEventListener";
@@ -33,6 +34,11 @@ namespace Babylon::Polyfills::Internal
 
         Scheduling::Initialize(env);
 
+        if (global.Get(JS_SELF_NAME).IsUndefined())
+        {
+            global.Set(JS_SELF_NAME, global);
+        }
+
         if (global.Get(JS_A_TO_B_NAME).IsUndefined())
         {
             global.Set(JS_A_TO_B_NAME, Napi::Function::New(env, &Window::DecodeBase64, JS_A_TO_B_NAME));
@@ -50,10 +56,20 @@ namespace Babylon::Polyfills::Internal
 
         if (global.Get(JS_DEVICE_PIXEL_RATIO_NAME).IsUndefined())
         {
-            // Create an accessor to add to the window object to define window.devicePixelRatio
+            // CSSOM View declares Window.devicePixelRatio as [Replaceable]:
+            // configurable, enumerable, and assigning shadows the getter with a
+            // plain own data property without throwing in strict mode.
             Napi::Object descriptor{Napi::Object::New(env)};
             descriptor.Set("enumerable", Napi::Value::From(env, true));
-            descriptor.Set("get", Napi::Function::New(env, &Window::GetDevicePixelRatio, JS_DEVICE_PIXEL_RATIO_NAME, &jsWindow));
+            descriptor.Set("configurable", Napi::Value::From(env, true));
+            descriptor.Set("get", Napi::Function::New(env, &Window::GetDevicePixelRatio, JS_DEVICE_PIXEL_RATIO_NAME));
+            descriptor.Set("set", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
+                Napi::Value value = info.Length() > 0 ? info[0] : info.Env().Undefined();
+                info.This().As<Napi::Object>().DefineProperty(Napi::PropertyDescriptor::Value(
+                    JS_DEVICE_PIXEL_RATIO_NAME,
+                    value,
+                    static_cast<napi_property_attributes>(napi_writable | napi_enumerable | napi_configurable)));
+            }));
             Napi::Object object{global.Get("Object").As<Napi::Object>()};
             Napi::Function defineProperty{object.Get("defineProperty").As<Napi::Function>()};
             defineProperty.Call(object, {global, Napi::String::New(env, JS_DEVICE_PIXEL_RATIO_NAME), descriptor});
