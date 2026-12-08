@@ -4,7 +4,7 @@ description: Build a component's platform test project and publish its artifacts
 inputs:
   component:
     required: true
-    description: Component whose test project is built (JsRuntimeHost)
+    description: Component whose test project is built (JsRuntimeHost or BabylonNative)
   platform:
     required: true
     description: Android or iOS
@@ -29,6 +29,10 @@ runs:
         JS_ENGINE: ${{ inputs.js-engine }}
       run: |
         case "$COMPONENT/$PLATFORM" in
+          BabylonNative/Android)
+            project=Apps/UnitTests/Android
+            echo "gradle-project=$project" >> "$GITHUB_OUTPUT"
+            ;;
           JsRuntimeHost/Android)
             project=Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android
             echo "gradle-project=$project" >> "$GITHUB_OUTPUT"

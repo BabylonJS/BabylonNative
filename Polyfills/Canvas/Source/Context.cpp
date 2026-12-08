@@ -806,12 +806,14 @@ namespace Babylon::Polyfills::Internal
             }
             if (*m_defaultFontId >= CanvasConstants::MIN_NANOVG_RESOURCE_INDEX)
             {
+                nvgFontSize(*m_nvg, m_state.font.Size());
                 nvgFontFaceId(*m_nvg, *m_defaultFontId);
                 return true;
             }
 #endif
             return false;
         }
+        nvgFontSize(*m_nvg, m_state.font.Size());
         if (m_state.currentFontId >= CanvasConstants::MIN_NANOVG_RESOURCE_INDEX)
         {
             nvgFontFaceId(*m_nvg, m_state.currentFontId);

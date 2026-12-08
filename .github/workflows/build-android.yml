@@ -170,6 +170,21 @@ jobs:
           platform: Android
           js-engine: ${{ inputs.js-engine }}
 
+      - name: Build BabylonNative unit-test artifacts
+        id: build-babylon-native-unit-test-artifacts
+        if: ${{ !cancelled() && !inputs.nativewebgpu && inputs.js-engine == 'V8' && steps.build-playground.outcome == 'success' && steps.build-unit-test-artifacts.outcome == 'success' }}
+        uses: ./.github/actions/build-mobile-tests
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_MAXSIZE: 500M
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        with:
+          component: BabylonNative
+          platform: Android
+          js-engine: ${{ inputs.js-engine }}
+
       - name: Stop unit-test artifact metrics
         if: ${{ always() && steps.artifact-metrics-start.outcome == 'success' }}
         shell: pwsh
