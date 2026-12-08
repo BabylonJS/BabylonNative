@@ -12,9 +12,9 @@ namespace
 {
     void RunWindowTest(const char* script, bool initializeWindow = true)
     {
-        Babylon::AppRuntime runtime{};
         std::promise<std::string> completed;
         auto future = completed.get_future();
+        Babylon::AppRuntime runtime{};
 
         runtime.Dispatch([&](Napi::Env env) {
             try
@@ -39,7 +39,9 @@ namespace
     }
 }
 
-// HTML Standard (WindowOrWorkerGlobalScope.self) / WPT html/browsers/the-window-object/window-properties.https.html
+// HTML Standard ([Replaceable] readonly attribute WindowProxy self).
+// Original descriptor assertions match WPT html/browsers/the-window-object/window-properties.https.html;
+// replacement, borrowed-receiver rejection, deletion, and existing-binding preservation are added here.
 TEST(WindowPolyfill, SelfAliasesGlobalThisAndPreservesExistingBinding)
 {
     RunWindowTest(R"JS(
@@ -49,14 +51,44 @@ TEST(WindowPolyfill, SelfAliasesGlobalThisAndPreservesExistingBinding)
             throw new Error("Expected global self === global object");
         }
         const desc = Object.getOwnPropertyDescriptor(root, "self");
-        if (!desc || !desc.enumerable || !desc.configurable) {
-            throw new Error("Expected enumerable, configurable globalThis.self");
+        if (!desc || desc.enumerable !== true || desc.configurable !== true || typeof desc.get !== "function" || typeof desc.set !== "function") {
+            throw new Error("Expected [Replaceable] accessor descriptor on globalThis.self");
+        }
+        const foreign = {};
+        let getterThrew = false;
+        try {
+            desc.get.call(foreign);
+        } catch (e) {
+            getterThrew = e instanceof TypeError;
+        }
+        if (!getterThrew) {
+            throw new Error("Expected borrowed self getter on non-window receiver to throw TypeError");
+        }
+        let setterThrew = false;
+        try {
+            desc.set.call(foreign, 123);
+        } catch (e) {
+            setterThrew = e instanceof TypeError;
+        }
+        if (!setterThrew || "self" in foreign) {
+            throw new Error("Expected borrowed self setter on non-window receiver to throw TypeError without mutating receiver");
+        }
+        root.self = "replaced";
+        if (self !== "replaced") {
+            throw new Error("Expected replaced self === 'replaced', got " + self);
+        }
+        const replaced = Object.getOwnPropertyDescriptor(root, "self");
+        if (!replaced || replaced.value !== "replaced" || !replaced.writable || !replaced.enumerable || !replaced.configurable) {
+            throw new Error("Expected replaced self to be a writable/enumerable/configurable data property");
+        }
+        if (!delete root.self || "self" in root) {
+            throw new Error("Expected self to be configurable/deletable");
         }
     )JS");
 
-    Babylon::AppRuntime runtime{};
     std::promise<std::string> completed;
     auto future = completed.get_future();
+    Babylon::AppRuntime runtime{};
     runtime.Dispatch([&](Napi::Env env) {
         try
         {
@@ -64,12 +96,15 @@ TEST(WindowPolyfill, SelfAliasesGlobalThisAndPreservesExistingBinding)
             custom.Set("marker", Napi::Boolean::New(env, true));
             env.Global().Set("self", custom);
             Babylon::Polyfills::Window::Initialize(env);
-            Napi::Eval(env, R"JS(
+            Napi::Eval(
+                env,
+                R"JS(
                 "use strict";
                 if (!self || self.marker !== true) {
                     throw new Error("Window::Initialize overwrote an existing globalThis.self binding");
                 }
-            )JS", "window_test.js");
+            )JS",
+                "window_test.js");
             completed.set_value("");
         }
         catch (const std::exception& ex)
@@ -81,7 +116,9 @@ TEST(WindowPolyfill, SelfAliasesGlobalThisAndPreservesExistingBinding)
     EXPECT_EQ(future.get(), "");
 }
 
-// CSSOM View ([Replaceable] readonly attribute double devicePixelRatio) / WPT css/cssom-view/window-devicePixelRatio.html
+// CSSOM View ([Replaceable] readonly attribute double devicePixelRatio).
+// Original descriptor assertions match WPT html/browsers/the-window-object/window-properties.https.html;
+// strict-mode assignment replacement, borrowed-receiver rejection, deletion, and no-device 1.0 fallback are added here.
 TEST(WindowPolyfill, DevicePixelRatioDefaultsToOneAndIsReplaceable)
 {
     RunWindowTest(R"JS(
@@ -93,6 +130,26 @@ TEST(WindowPolyfill, DevicePixelRatioDefaultsToOneAndIsReplaceable)
         const desc = Object.getOwnPropertyDescriptor(root, "devicePixelRatio");
         if (!desc || desc.enumerable !== true || desc.configurable !== true || typeof desc.get !== "function" || typeof desc.set !== "function") {
             throw new Error("Expected [Replaceable] accessor descriptor on devicePixelRatio");
+        }
+        // Borrowed getter/setter on a non-window receiver must throw TypeError without mutating receiver.
+        const foreign = {};
+        let getterThrew = false;
+        try {
+            desc.get.call(foreign);
+        } catch (e) {
+            getterThrew = e instanceof TypeError;
+        }
+        if (!getterThrew) {
+            throw new Error("Expected borrowed devicePixelRatio getter on non-window receiver to throw TypeError");
+        }
+        let setterThrew = false;
+        try {
+            desc.set.call(foreign, 2.5);
+        } catch (e) {
+            setterThrew = e instanceof TypeError;
+        }
+        if (!setterThrew || "devicePixelRatio" in foreign) {
+            throw new Error("Expected borrowed devicePixelRatio setter on non-window receiver to throw TypeError without mutating receiver");
         }
         // Strict-mode assignment must replace the accessor with a writable, enumerable, configurable data property.
         root.devicePixelRatio = 2.5;
