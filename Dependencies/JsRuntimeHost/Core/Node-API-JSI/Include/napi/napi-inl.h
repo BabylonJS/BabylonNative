@@ -1574,6 +1574,11 @@ inline Error Error::New(napi_env env, const std::exception_ptr& exception_ptr) {
     std::rethrow_exception(exception_ptr);
   } catch (const Napi::Error& error) {
     return error;
+  } catch (const jsi::JSError& error) {
+    if (error.value().isObject()) {
+      return Error{env, jsi::Value{env->rt, error.value()}};
+    }
+    return Error::New(env, error);
   } catch (const std::exception& exception) {
     return Error::New(env, exception);
   }

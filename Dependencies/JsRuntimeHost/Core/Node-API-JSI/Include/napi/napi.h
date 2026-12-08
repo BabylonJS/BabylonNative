@@ -86,8 +86,15 @@ using napi_env = napi_env__*;
   try {
 
 #define NAPI_CATCH() \
+  } catch (const Napi::Error&) { \
+    throw; \
+  } catch (const facebook::jsi::JSError& error) { \
+    if (error.value().isObject()) { \
+      throw Napi::Error{_env, facebook::jsi::Value{_env->rt, error.value()}}; \
+    } \
+    throw Napi::Error::New(_env, error); \
   } catch (const std::exception& exception) { \
-    throw Error::New(_env, exception); \
+    throw Napi::Error::New(_env, exception); \
   }
 
 ////////////////////////////////////////////////////////////////////////////////
