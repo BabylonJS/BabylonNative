@@ -43,10 +43,11 @@ TEST(WindowPolyfill, SelfAliasesGlobalThisAndPreservesExistingBinding)
 {
     RunWindowTest(R"JS(
         "use strict";
-        if (self !== globalThis) {
-            throw new Error("Expected globalThis.self === globalThis");
+        const root = Function("return this")();
+        if (self !== root) {
+            throw new Error("Expected global self === global object");
         }
-        const desc = Object.getOwnPropertyDescriptor(globalThis, "self");
+        const desc = Object.getOwnPropertyDescriptor(root, "self");
         if (!desc || !desc.enumerable || !desc.configurable) {
             throw new Error("Expected enumerable, configurable globalThis.self");
         }
@@ -87,20 +88,21 @@ TEST(WindowPolyfill, DevicePixelRatioDefaultsToOneAndIsReplaceable)
         if (devicePixelRatio !== 1) {
             throw new Error("Expected default devicePixelRatio === 1, got " + devicePixelRatio);
         }
-        const desc = Object.getOwnPropertyDescriptor(globalThis, "devicePixelRatio");
+        const root = Function("return this")();
+        const desc = Object.getOwnPropertyDescriptor(root, "devicePixelRatio");
         if (!desc || desc.enumerable !== true || desc.configurable !== true || typeof desc.get !== "function" || typeof desc.set !== "function") {
             throw new Error("Expected [Replaceable] accessor descriptor on devicePixelRatio");
         }
         // Strict-mode assignment must replace the accessor with a writable, enumerable, configurable data property.
-        globalThis.devicePixelRatio = 2.5;
+        root.devicePixelRatio = 2.5;
         if (devicePixelRatio !== 2.5) {
             throw new Error("Expected replaced devicePixelRatio === 2.5, got " + devicePixelRatio);
         }
-        const replaced = Object.getOwnPropertyDescriptor(globalThis, "devicePixelRatio");
+        const replaced = Object.getOwnPropertyDescriptor(root, "devicePixelRatio");
         if (!replaced || replaced.value !== 2.5 || !replaced.writable || !replaced.enumerable || !replaced.configurable) {
             throw new Error("Expected replaced devicePixelRatio to be a writable/enumerable/configurable data property");
         }
-        if (!delete globalThis.devicePixelRatio || "devicePixelRatio" in globalThis) {
+        if (!delete root.devicePixelRatio || "devicePixelRatio" in root) {
             throw new Error("Expected devicePixelRatio to be configurable/deletable");
         }
     )JS");
