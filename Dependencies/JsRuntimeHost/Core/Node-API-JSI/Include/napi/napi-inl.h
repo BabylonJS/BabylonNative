@@ -299,7 +299,9 @@ inline T Value::As() const {
 }
 
 inline Boolean Value::ToBoolean() const {
+  NAPI_TRY()
   return {_env, _env->boolean_func.call(_env->rt, _value)};
+  NAPI_CATCH()
 }
 
 inline Number Value::ToNumber() const {
@@ -322,7 +324,9 @@ inline Number Value::ToNumber() const {
 }
 
 inline String Value::ToString() const {
+  NAPI_TRY()
   return {_env, {_env->rt, _value.toString(_env->rt)}};
+  NAPI_CATCH()
 }
 
 inline Object Value::ToObject() const {
