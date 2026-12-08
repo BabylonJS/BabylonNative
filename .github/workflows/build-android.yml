@@ -111,6 +111,14 @@ jobs:
           platform: Android
           js-engine: ${{ inputs.js-engine }}
 
+      - name: Build BabylonNative unit-test artifacts
+        if: ${{ !inputs.nativewebgpu && inputs.js-engine == 'V8' }}
+        uses: ./.github/actions/build-mobile-tests
+        with:
+          component: BabylonNative
+          platform: Android
+          js-engine: ${{ inputs.js-engine }}
+
       - name: Save ccache
         if: ${{ github.event_name == 'push' && success() }}
         uses: actions/cache/save@v5
