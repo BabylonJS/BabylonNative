@@ -26,11 +26,12 @@ namespace Babylon::Graphics
         // Custom device to use instead of creating one internally.
         DeviceT Device{};
 
-        // The platform specific window. The device holds its own reference on a reference-counted
-        // window (CAMetalLayer on Apple platforms, ANativeWindow on Android) until the window is
-        // replaced and the next frame completes, or until the device is destroyed, so the caller
-        // may release its reference once the device is constructed. Other window types must stay
-        // valid while the device uses them.
+        // The platform specific window. On every platform, the caller keeps the window valid until
+        // the device is destroyed, or until UpdateWindow replaces it and the next
+        // FinishRenderingCurrentFrame returns. As a safety net, the device also holds its own
+        // reference on reference-counted windows (CAMetalLayer on Apple platforms, ANativeWindow on
+        // Android), so a window released too early stays alive instead of being used after it's
+        // freed. Window handles on other platforms can't be retained.
         WindowT Window{};
 
 #ifdef GRAPHICS_BACK_BUFFER_SUPPORT
