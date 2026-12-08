@@ -4296,45 +4296,57 @@ namespace Babylon::Plugins::NativeWebGPU
             static constexpr const char* kXhtmlNamespace = "http://www.w3.org/1999/xhtml";
             static constexpr const char* kXmlNamespace = "http://www.w3.org/XML/1998/namespace";
             static constexpr const char* kXmlnsNamespace = "http://www.w3.org/2000/xmlns/";
-            auto isXmlNameStartByte = [](unsigned char c) -> bool {
-                return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c >= 0x80;
+            auto isForbiddenDomNameByte = [](unsigned char c) -> bool {
+                return c == '\0' || c == '\t' || c == '\n' || c == '\f' || c == '\r' || c == ' ' || c == '/' || c == '>';
             };
-            auto isXmlNameByte = [](unsigned char c) -> bool {
-                return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c >= 0x80;
-            };
-            auto isValidNcName = [isXmlNameStartByte, isXmlNameByte](const std::string& s) -> bool {
-                if (s.empty() || !isXmlNameStartByte(static_cast<unsigned char>(s[0])))
+            // WHATWG DOM "valid namespace prefix" (§1.4).
+            auto isValidNamespacePrefix = [isForbiddenDomNameByte](const std::string& s) -> bool {
+                if (s.empty())
                 {
                     return false;
                 }
-                for (size_t i = 1; i < s.size(); ++i)
+                for (unsigned char c : s)
                 {
-                    if (!isXmlNameByte(static_cast<unsigned char>(s[i])))
+                    if (isForbiddenDomNameByte(c))
                     {
                         return false;
                     }
                 }
                 return true;
             };
-            auto isValidXmlName = [isXmlNameStartByte, isXmlNameByte](const std::string& s) -> bool {
+            // WHATWG DOM "valid element local name" (§1.4):
+            // /^(?:[A-Za-z][^\0\t\n\f\r />]*|[:_\u0080-\u{10FFFF}][A-Za-z0-9-.:_\u0080-\u{10FFFF}]*)$/u
+            auto isValidElementLocalName = [isForbiddenDomNameByte](const std::string& s) -> bool {
                 if (s.empty())
                 {
                     return false;
                 }
                 const unsigned char first = static_cast<unsigned char>(s[0]);
-                if (!isXmlNameStartByte(first) && first != ':')
+                if ((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z'))
                 {
-                    return false;
-                }
-                for (size_t i = 1; i < s.size(); ++i)
-                {
-                    const unsigned char c = static_cast<unsigned char>(s[i]);
-                    if (!isXmlNameByte(c) && c != ':')
+                    for (size_t i = 1; i < s.size(); ++i)
                     {
-                        return false;
+                        if (isForbiddenDomNameByte(static_cast<unsigned char>(s[i])))
+                        {
+                            return false;
+                        }
                     }
+                    return true;
                 }
-                return true;
+                if (first == ':' || first == '_' || first >= 0x80)
+                {
+                    for (size_t i = 1; i < s.size(); ++i)
+                    {
+                        const unsigned char c = static_cast<unsigned char>(s[i]);
+                        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == ':' || c == '_' || c >= 0x80;
+                        if (!ok)
+                        {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+                return false;
             };
             auto applyElementMetadata = [](Napi::Env env, Napi::Object el, const std::string& ns, const std::string& prefix, const std::string& localName) {
                 const std::string qualifiedName = prefix.empty() ? localName : (prefix + ":" + localName);
@@ -4404,7 +4416,7 @@ namespace Babylon::Plugins::NativeWebGPU
                 applyElementMetadata(env, el, ns, prefix, localName);
                 return el;
             };
-            auto createElementNSImpl = [isValidNcName, createElementWithMetadata](const Napi::CallbackInfo& info) -> Napi::Value {
+            auto createElementNSImpl = [isValidNamespacePrefix, isValidElementLocalName, createElementWithMetadata](const Napi::CallbackInfo& info) -> Napi::Value {
                 Napi::Env env = info.Env();
                 if (info.Length() < 2)
                 {
@@ -4412,29 +4424,30 @@ namespace Babylon::Plugins::NativeWebGPU
                 }
                 const std::string ns = IsNullish(info[0]) ? std::string{} : info[0].ToString().Utf8Value();
                 const std::string qname = info[1].ToString().Utf8Value();
+                // WHATWG DOM "validate and extract": split at the first colon only.
                 const size_t colon = qname.find(':');
                 std::string prefix;
                 std::string localName;
                 if (colon == std::string::npos)
                 {
                     localName = qname;
-                    if (!isValidNcName(localName))
-                    {
-                        auto err = Napi::Error::New(env, "Document.createElementNS: invalid qualifiedName '" + qname + "'");
-                        err.Value().Set("name", "InvalidCharacterError");
-                        throw err;
-                    }
                 }
                 else
                 {
                     prefix = qname.substr(0, colon);
                     localName = qname.substr(colon + 1);
-                    if (localName.find(':') != std::string::npos || !isValidNcName(prefix) || !isValidNcName(localName))
+                    if (!isValidNamespacePrefix(prefix))
                     {
-                        auto err = Napi::Error::New(env, "Document.createElementNS: invalid qualifiedName '" + qname + "'");
+                        auto err = Napi::Error::New(env, "Document.createElementNS: invalid prefix in qualifiedName '" + qname + "'");
                         err.Value().Set("name", "InvalidCharacterError");
                         throw err;
                     }
+                }
+                if (!isValidElementLocalName(localName))
+                {
+                    auto err = Napi::Error::New(env, "Document.createElementNS: invalid localName in qualifiedName '" + qname + "'");
+                    err.Value().Set("name", "InvalidCharacterError");
+                    throw err;
                 }
                 if (!prefix.empty() && ns.empty())
                 {
@@ -4487,10 +4500,10 @@ namespace Babylon::Plugins::NativeWebGPU
             if (global.Get("document").IsUndefined())
             {
                 Napi::Object document = Napi::Object::New(env);
-                SetMethod(document, "createElement", [isValidXmlName, createElementWithMetadata](const Napi::CallbackInfo& info) -> Napi::Value {
+                SetMethod(document, "createElement", [isValidElementLocalName, createElementWithMetadata](const Napi::CallbackInfo& info) -> Napi::Value {
                     Napi::Env env = info.Env();
                     std::string tag = info.Length() > 0 && !info[0].IsUndefined() ? info[0].ToString().Utf8Value() : "";
-                    if (!isValidXmlName(tag))
+                    if (!isValidElementLocalName(tag))
                     {
                         auto err = Napi::Error::New(env, "Document.createElement: invalid localName '" + tag + "'");
                         err.Value().Set("name", "InvalidCharacterError");
