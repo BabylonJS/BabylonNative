@@ -64,11 +64,16 @@ namespace Babylon::Polyfills::Internal
             descriptor.Set("configurable", Napi::Value::From(env, true));
             descriptor.Set("get", Napi::Function::New(env, &Window::GetDevicePixelRatio, JS_DEVICE_PIXEL_RATIO_NAME));
             descriptor.Set("set", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
-                Napi::Value value = info.Length() > 0 ? info[0] : info.Env().Undefined();
-                info.This().As<Napi::Object>().DefineProperty(Napi::PropertyDescriptor::Value(
-                    JS_DEVICE_PIXEL_RATIO_NAME,
-                    value,
-                    static_cast<napi_property_attributes>(napi_writable | napi_enumerable | napi_configurable)));
+                Napi::Env env{info.Env()};
+                Napi::Value value = info.Length() > 0 ? info[0] : env.Undefined();
+                Napi::Object dataDescriptor{Napi::Object::New(env)};
+                dataDescriptor.Set("value", value);
+                dataDescriptor.Set("writable", Napi::Value::From(env, true));
+                dataDescriptor.Set("enumerable", Napi::Value::From(env, true));
+                dataDescriptor.Set("configurable", Napi::Value::From(env, true));
+                Napi::Object object{env.Global().Get("Object").As<Napi::Object>()};
+                Napi::Function defineProperty{object.Get("defineProperty").As<Napi::Function>()};
+                defineProperty.Call(object, {info.This(), Napi::String::New(env, JS_DEVICE_PIXEL_RATIO_NAME), dataDescriptor});
             }));
             Napi::Object object{global.Get("Object").As<Napi::Object>()};
             Napi::Function defineProperty{object.Get("defineProperty").As<Napi::Function>()};
