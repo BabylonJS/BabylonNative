@@ -2936,6 +2936,12 @@ namespace Babylon::Plugins::NativeWebGPU
                     throw Napi::Error::New(env, "copyExternalImageToTexture: missing source");
                 }
                 Napi::Object bmp = bmpVal.As<Napi::Object>();
+                if (bmp.Get("__closed").StrictEquals(Napi::Boolean::New(env, true)))
+                {
+                    auto err = Napi::Error::New(env, "copyExternalImageToTexture: ImageBitmap is closed");
+                    err.Value().Set("name", "InvalidStateError");
+                    throw err;
+                }
                 // A NanoVG-backed 2D canvas keeps its content on the GPU; flush and
                 // mirror it into __pixels so the upload path below sees it.
                 Babylon::Plugins::Internal::SyncDawnCanvasPixels(env, bmp);
@@ -3890,9 +3896,34 @@ namespace Babylon::Plugins::NativeWebGPU
             return value;
         }
 
-        Napi::Object MakeCanvas(Napi::Env env, uint32_t width, uint32_t height)
+        void SetPrototypeFromGlobal(Napi::Env env, Napi::Object target, const char* ctorName)
+        {
+            Napi::Value ctorVal = env.Global().Get(ctorName);
+            if (!ctorVal.IsFunction())
+            {
+                return;
+            }
+            Napi::Value protoVal = ctorVal.As<Napi::Object>().Get("prototype");
+            if (!protoVal.IsObject())
+            {
+                return;
+            }
+            Napi::Object objectCtor = env.Global().Get("Object").As<Napi::Object>();
+            objectCtor.Get("setPrototypeOf").As<Napi::Function>().Call(objectCtor, {target, protoVal});
+        }
+
+        Napi::Object MakeCanvas(Napi::Env env, uint32_t width, uint32_t height, bool isOffscreen = false)
         {
             Napi::Object canvas = Napi::Object::New(env);
+            SetPrototypeFromGlobal(env, canvas, isOffscreen ? "OffscreenCanvas" : "HTMLCanvasElement");
+            if (!isOffscreen)
+            {
+                Napi::Value docVal = env.Global().Get("document");
+                if (docVal.IsObject())
+                {
+                    canvas.Set("ownerDocument", docVal);
+                }
+            }
             canvas.Set("width", Napi::Number::New(env, width));
             canvas.Set("height", Napi::Number::New(env, height));
             canvas.Set("clientWidth", Napi::Number::New(env, width));
@@ -4089,13 +4120,45 @@ namespace Babylon::Plugins::NativeWebGPU
             return canvas;
         }
 
-        // Decode an encoded-image ArrayBuffer/TypedArray into an ImageBitmap-like
-        // object {width,height,__pixels(RGBA8 ArrayBuffer),close} via bimg.
-        Napi::Object DecodeToBitmap(Napi::Env env, Napi::Value abVal)
+        void FlipRgbaRowsInPlace(uint8_t* data, uint32_t width, uint32_t height)
+        {
+            if (data == nullptr || width == 0 || height < 2)
+            {
+                return;
+            }
+            const size_t rowBytes = static_cast<size_t>(width) * 4u;
+            for (uint32_t y = 0; y < height / 2; ++y)
+            {
+                uint8_t* top = data + static_cast<size_t>(y) * rowBytes;
+                uint8_t* bottom = data + static_cast<size_t>(height - 1u - y) * rowBytes;
+                std::swap_ranges(top, top + rowBytes, bottom);
+            }
+        }
+
+        Napi::Object MakeImageBitmapFromRgba(Napi::Env env, uint32_t width, uint32_t height, const uint8_t* rgba, size_t byteLength, bool flipY)
         {
             Napi::Object bmp = Napi::Object::New(env);
-            SetMethod(bmp, "close", Noop);
+            SetPrototypeFromGlobal(env, bmp, "ImageBitmap");
+            Napi::ArrayBuffer ab = Napi::ArrayBuffer::New(env, byteLength);
+            if (byteLength > 0 && rgba != nullptr)
+            {
+                std::memcpy(ab.Data(), rgba, byteLength);
+                if (flipY)
+                {
+                    FlipRgbaRowsInPlace(static_cast<uint8_t*>(ab.Data()), width, height);
+                }
+            }
+            bmp.Set("width", Napi::Number::New(env, width));
+            bmp.Set("height", Napi::Number::New(env, height));
+            bmp.Set("__pixels", ab);
+            bmp.Set("__closed", Napi::Boolean::New(env, false));
+            return bmp;
+        }
 
+        // Decode an encoded-image ArrayBuffer/TypedArray into an ImageBitmap
+        // {width,height,__pixels(RGBA8 ArrayBuffer)} via bimg.
+        Napi::Object DecodeToBitmap(Napi::Env env, Napi::Value abVal, bool flipY = false)
+        {
             Bytes in = GetBytes(abVal);
             int w = 0;
             int h = 0;
@@ -4104,12 +4167,7 @@ namespace Babylon::Plugins::NativeWebGPU
             {
                 throw Napi::Error::New(env, "createImageBitmap: the source image cannot be decoded");
             }
-            Napi::ArrayBuffer ab = Napi::ArrayBuffer::New(env, rgba.size());
-            std::memcpy(ab.Data(), rgba.data(), rgba.size());
-            bmp.Set("width", Napi::Number::New(env, w));
-            bmp.Set("height", Napi::Number::New(env, h));
-            bmp.Set("__pixels", ab);
-            return bmp;
+            return MakeImageBitmapFromRgba(env, static_cast<uint32_t>(w), static_cast<uint32_t>(h), rgba.data(), rgba.size(), flipY);
         }
 
         // Resolve `src` (ArrayBuffer / TypedArray view / {arrayBuffer()} / blob URL
@@ -4246,6 +4304,50 @@ namespace Babylon::Plugins::NativeWebGPU
             }
 
             // ---- canvas / document / window / location shims -----------------
+            if (global.Get("HTMLCanvasElement").IsUndefined())
+            {
+                global.Set("HTMLCanvasElement", Napi::Function::New(env, [](const Napi::CallbackInfo& info) -> Napi::Value {
+                    throw Napi::TypeError::New(info.Env(), "Illegal constructor");
+                }));
+            }
+            if (global.Get("ImageBitmap").IsUndefined())
+            {
+                Napi::Function imageBitmapCtor = Napi::Function::New(env, [](const Napi::CallbackInfo& info) -> Napi::Value {
+                    throw Napi::TypeError::New(info.Env(), "Illegal constructor");
+                });
+                Napi::Value protoVal = imageBitmapCtor.Get("prototype");
+                if (protoVal.IsObject())
+                {
+                    Napi::Object proto = protoVal.As<Napi::Object>();
+                    SetMethod(proto, "close", [](const Napi::CallbackInfo& info) -> Napi::Value {
+                        Napi::Env env = info.Env();
+                        if (!info.This().IsObject())
+                        {
+                            throw Napi::TypeError::New(env, "Illegal invocation");
+                        }
+                        Napi::Object self = info.This().As<Napi::Object>();
+                        self.Set("width", Napi::Number::New(env, 0));
+                        self.Set("height", Napi::Number::New(env, 0));
+                        self.Set("__pixels", env.Null());
+                        self.Set("__closed", Napi::Boolean::New(env, true));
+                        return env.Undefined();
+                    });
+                }
+                global.Set("ImageBitmap", imageBitmapCtor);
+            }
+            if (global.Get("location").IsUndefined())
+            {
+                Napi::Object location = Napi::Object::New(env);
+                location.Set("href", Napi::String::New(env, "file:///"));
+                location.Set("origin", Napi::String::New(env, "file://"));
+                location.Set("protocol", Napi::String::New(env, "file:"));
+                location.Set("host", Napi::String::New(env, ""));
+                location.Set("hostname", Napi::String::New(env, ""));
+                location.Set("pathname", Napi::String::New(env, "/"));
+                location.Set("search", Napi::String::New(env, ""));
+                location.Set("hash", Napi::String::New(env, ""));
+                global.Set("location", location);
+            }
             if (global.Get("document").IsUndefined())
             {
                 Napi::Object document = Napi::Object::New(env);
@@ -4422,6 +4524,24 @@ namespace Babylon::Plugins::NativeWebGPU
                             return env.Null();
                         });
                     }
+                    if (document.Get("defaultView").IsUndefined())
+                    {
+                        document.Set("defaultView", global);
+                    }
+                    if (document.Get("baseURI").IsUndefined())
+                    {
+                        std::string baseUri = "file:///";
+                        Napi::Value locVal = global.Get("location");
+                        if (locVal.IsObject())
+                        {
+                            Napi::Value hrefVal = locVal.As<Napi::Object>().Get("href");
+                            if (hrefVal.IsString())
+                            {
+                                baseUri = hrefVal.As<Napi::String>().Utf8Value();
+                            }
+                        }
+                        document.Set("baseURI", Napi::String::New(env, baseUri));
+                    }
                 }
             }
             if (global.Get("OffscreenCanvas").IsUndefined())
@@ -4429,7 +4549,7 @@ namespace Babylon::Plugins::NativeWebGPU
                 global.Set("OffscreenCanvas", Napi::Function::New(env, [](const Napi::CallbackInfo& info) -> Napi::Value {
                     const uint32_t w = info.Length() > 0 && info[0].IsNumber() ? info[0].As<Napi::Number>().Uint32Value() : 1;
                     const uint32_t h = info.Length() > 1 && info[1].IsNumber() ? info[1].As<Napi::Number>().Uint32Value() : 1;
-                    return MakeCanvas(info.Env(), w, h);
+                    return MakeCanvas(info.Env(), w, h, true);
                 }));
             }
             if (!global.Get("addEventListener").IsFunction())
@@ -4440,19 +4560,24 @@ namespace Babylon::Plugins::NativeWebGPU
             {
                 SetMethod(global, "removeEventListener", Noop);
             }
-
-            if (global.Get("location").IsUndefined())
+            if (!global.Get("matchMedia").IsFunction())
             {
-                Napi::Object location = Napi::Object::New(env);
-                location.Set("href", Napi::String::New(env, "file:///"));
-                location.Set("origin", Napi::String::New(env, "file://"));
-                location.Set("protocol", Napi::String::New(env, "file:"));
-                location.Set("host", Napi::String::New(env, ""));
-                location.Set("hostname", Napi::String::New(env, ""));
-                location.Set("pathname", Napi::String::New(env, "/"));
-                location.Set("search", Napi::String::New(env, ""));
-                location.Set("hash", Napi::String::New(env, ""));
-                global.Set("location", location);
+                SetMethod(global, "matchMedia", [](const Napi::CallbackInfo& info) -> Napi::Value {
+                    Napi::Env env = info.Env();
+                    const std::string query = info.Length() > 0 && !info[0].IsUndefined() ? info[0].ToString().Utf8Value() : "";
+                    Napi::Object mql = Napi::Object::New(env);
+                    mql.Set("media", Napi::String::New(env, query));
+                    mql.Set("matches", Napi::Boolean::New(env, false));
+                    mql.Set("onchange", env.Null());
+                    SetMethod(mql, "addEventListener", Noop);
+                    SetMethod(mql, "removeEventListener", Noop);
+                    SetMethod(mql, "addListener", Noop);
+                    SetMethod(mql, "removeListener", Noop);
+                    SetMethod(mql, "dispatchEvent", [](const Napi::CallbackInfo& info) -> Napi::Value {
+                        return Napi::Boolean::New(info.Env(), false);
+                    });
+                    return mql;
+                });
             }
 
             // ---- image decoding shims ----------------------------------------
@@ -4462,17 +4587,84 @@ namespace Babylon::Plugins::NativeWebGPU
                     Napi::Env env = info.Env();
                     Napi::Value src = info.Length() > 0 ? info[0] : env.Undefined();
                     auto deferred = Napi::Promise::Deferred::New(env);
-                    if (src.IsObject() && src.As<Napi::Object>().Get("__pixels").IsArrayBuffer())
+                    bool flipY = false;
+                    Napi::Value optionsVal = env.Undefined();
+                    if (info.Length() >= 2 && info[1].IsObject())
                     {
-                        deferred.Resolve(src);
-                        return deferred.Promise();
+                        optionsVal = info[1];
+                    }
+                    else if (info.Length() >= 6 && info[5].IsObject())
+                    {
+                        optionsVal = info[5];
+                    }
+                    if (optionsVal.IsObject())
+                    {
+                        Napi::Value orientVal = optionsVal.As<Napi::Object>().Get("imageOrientation");
+                        if (!orientVal.IsUndefined())
+                        {
+                            const std::string orient = orientVal.ToString().Utf8Value();
+                            if (orient == "flipY")
+                            {
+                                flipY = true;
+                            }
+                            else if (orient != "from-image" && orient != "none")
+                            {
+                                deferred.Reject(Napi::TypeError::New(env, "createImageBitmap: invalid imageOrientation '" + orient + "'").Value());
+                                return deferred.Promise();
+                            }
+                        }
+                    }
+                    if (src.IsObject())
+                    {
+                        Napi::Object srcObj = src.As<Napi::Object>();
+                        if (srcObj.Get("__closed").StrictEquals(Napi::Boolean::New(env, true)))
+                        {
+                            auto err = Napi::Error::New(env, "createImageBitmap: source ImageBitmap is closed");
+                            err.Value().Set("name", "InvalidStateError");
+                            deferred.Reject(err.Value());
+                            return deferred.Promise();
+                        }
+                        Babylon::Plugins::Internal::SyncDawnCanvasPixels(env, srcObj);
+                        Napi::Value pxVal = srcObj.Get("__pixels");
+                        if (pxVal.IsArrayBuffer())
+                        {
+                            const uint32_t w = PropU32(srcObj, "width", 0);
+                            const uint32_t h = PropU32(srcObj, "height", 0);
+                            Bytes px = GetBytes(pxVal);
+                            if (px.data == nullptr || w == 0 || h == 0 || static_cast<uint64_t>(w) * h * 4u > px.size)
+                            {
+                                auto err = Napi::Error::New(env, "createImageBitmap: source has invalid pixel storage");
+                                err.Value().Set("name", "InvalidStateError");
+                                deferred.Reject(err.Value());
+                                return deferred.Promise();
+                            }
+                            deferred.Resolve(MakeImageBitmapFromRgba(env, w, h, px.data, static_cast<size_t>(w) * h * 4u, flipY));
+                            return deferred.Promise();
+                        }
+                        // ImageData-like source: { data: Uint8ClampedArray/TypedArray, width, height }
+                        Napi::Value dataVal = srcObj.Get("data");
+                        if (dataVal.IsTypedArray() && srcObj.Get("width").IsNumber() && srcObj.Get("height").IsNumber())
+                        {
+                            const uint32_t w = PropU32(srcObj, "width", 0);
+                            const uint32_t h = PropU32(srcObj, "height", 0);
+                            Bytes px = GetBytes(dataVal);
+                            if (px.data == nullptr || w == 0 || h == 0 || static_cast<uint64_t>(w) * h * 4u > px.size)
+                            {
+                                auto err = Napi::Error::New(env, "createImageBitmap: ImageData buffer is too small");
+                                err.Value().Set("name", "InvalidStateError");
+                                deferred.Reject(err.Value());
+                                return deferred.Promise();
+                            }
+                            deferred.Resolve(MakeImageBitmapFromRgba(env, w, h, px.data, static_cast<size_t>(w) * h * 4u, flipY));
+                            return deferred.Promise();
+                        }
                     }
                     Napi::Value p = ToArrayBuffer(env, src);
-                    Napi::Function onAb = Napi::Function::New(env, [deferred](const Napi::CallbackInfo& info) -> Napi::Value {
+                    Napi::Function onAb = Napi::Function::New(env, [deferred, flipY](const Napi::CallbackInfo& info) -> Napi::Value {
                         Napi::Env env = info.Env();
                         try
                         {
-                            deferred.Resolve(DecodeToBitmap(env, info.Length() > 0 ? info[0] : env.Undefined()));
+                            deferred.Resolve(DecodeToBitmap(env, info.Length() > 0 ? info[0] : env.Undefined(), flipY));
                         }
                         catch (const Napi::Error& error)
                         {
@@ -4494,6 +4686,7 @@ namespace Babylon::Plugins::NativeWebGPU
                 Napi::Function imageCtor = Napi::Function::New(env, [](const Napi::CallbackInfo& info) -> Napi::Value {
                     Napi::Env env = info.Env();
                     Napi::Object img = Napi::Object::New(env);
+                    SetPrototypeFromGlobal(env, img, "Image");
                     img.Set("width", Napi::Number::New(env, 0));
                     img.Set("height", Napi::Number::New(env, 0));
                     img.Set("naturalWidth", Napi::Number::New(env, 0));
