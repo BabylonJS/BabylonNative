@@ -68,7 +68,6 @@ jobs:
           force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -no-boot-anim -no-audio -gpu swiftshader_indirect
           script: |
-            set -euo pipefail
             bash .github/scripts/run-android-runtime-tests.sh test-artifacts JavaScriptCore V8 QuickJS
             bash .github/scripts/run-android-runtime-tests.sh --component BabylonNative --package com.babylonnative.unittests babylon-native-test-artifacts V8
       - name: Upload test results
