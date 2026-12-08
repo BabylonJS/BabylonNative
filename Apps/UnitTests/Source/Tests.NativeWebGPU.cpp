@@ -278,7 +278,6 @@ TEST(NativeWebGPU, CanvasContextConfigureGetConfigurationAndUnconfigure)
             { device, format: "not-a-format" },
             { device, format, alphaMode: "invalid" },
             { device, format, colorSpace: "rec2020" },
-            { device, format, toneMapping: { mode: "hdr" } },
             { device, format, viewFormats: "bgra8unorm" },
             { device, format, viewFormats: {} },
             { device, format, viewFormats: new Set(["not-a-format"]) },
@@ -293,26 +292,23 @@ TEST(NativeWebGPU, CanvasContextConfigureGetConfigurationAndUnconfigure)
                 throw new Error("Expected TypeError for invalid configuration: " + JSON.stringify(bad));
             }
         }
-        // Unsupported colorSpace and extended toneMapping must fail rather than advertise unimplemented support.
-        for (const unsupported of [
-            { device, format, colorSpace: "display-p3" },
-            { device, format, toneMapping: { mode: "extended" } },
-        ]) {
-            let threwNotSupported = false;
-            try {
-                ctx.configure(unsupported);
-            } catch (e) {
-                threwNotSupported = e && e.name === "NotSupportedError";
-            }
-            if (!threwNotSupported) {
-                throw new Error("Expected NotSupportedError for unsupported configuration: " + JSON.stringify(unsupported));
-            }
+        // Unsupported colorSpace must fail rather than advertise unimplemented support.
+        let threwNotSupported = false;
+        try {
+            ctx.configure({ device, format, colorSpace: "display-p3" });
+        } catch (e) {
+            threwNotSupported = e && e.name === "NotSupportedError";
+        }
+        if (!threwNotSupported) {
+            throw new Error("Expected NotSupportedError for unsupported colorSpace 'display-p3'");
         }
         if (ctx.getConfiguration() !== null) {
             throw new Error("Failed configure() calls must not leave context configured");
         }
 
         // viewFormats accepts any iterable (such as Set), not only Array.
+        // Unsupported toneMapping options (e.g. { mode: "extended" }) are ignored per WebGPU spec
+        // and omitted from getConfiguration().
         ctx.configure({
             device,
             format,
@@ -320,7 +316,7 @@ TEST(NativeWebGPU, CanvasContextConfigureGetConfigurationAndUnconfigure)
             viewFormats: new Set(),
             alphaMode: "opaque",
             colorSpace: "srgb",
-            toneMapping: { mode: "standard" },
+            toneMapping: { mode: "extended" },
         });
 
         const cfg = ctx.getConfiguration();
