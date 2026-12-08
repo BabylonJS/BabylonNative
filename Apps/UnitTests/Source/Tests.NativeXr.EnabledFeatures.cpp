@@ -135,6 +135,11 @@ TEST(NativeXrEnabledFeatures, ReadsFeatureSequencesThroughTheJavaScriptIterator)
                 }
                 return result;
             }));
+#if defined(BABYLON_NATIVE_NAPI_ENGINE_JSI)
+            env.Global().Set("preservesReentrantErrorIdentity", Napi::Boolean::New(env, false));
+#else
+            env.Global().Set("preservesReentrantErrorIdentity", Napi::Boolean::New(env, true));
+#endif
             Napi::Eval(env, R"(
                 (function () {
                     function expectFeatures(init, expected) {
@@ -165,7 +170,14 @@ TEST(NativeXrEnabledFeatures, ReadsFeatureSequencesThroughTheJavaScriptIterator)
                     try {
                         readFeatures({ optionalFeatures: { get [Symbol.iterator]() { throw sentinel; } } });
                     } catch (caught) { error = caught; }
-                    if (error !== sentinel) { throw new Error("Lost the original iterator error"); }
+                    if (preservesReentrantErrorIdentity) {
+                        if (error !== sentinel) { throw new Error("Lost the original iterator error"); }
+                    } else if (!(error instanceof Error) || error instanceof TypeError || !error.message.includes("broken iterator")) {
+                        // ReactNative.V8Jsi's V8Runtime::ReportException constructs a fresh jsi::JSError(rt, message)
+                        // instead of forwarding try_catch->Exception(), so object identity cannot cross its JSI call
+                        // boundary; verify the getter error still propagated instead of being turned into a TypeError.
+                        throw new Error("Lost the iterator error on JSI: " + String(error));
+                    }
                 })();
             )", "native-xr-feature-sequences.js");
             completed.set_value();
