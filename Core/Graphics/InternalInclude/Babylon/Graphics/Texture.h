@@ -13,6 +13,12 @@ namespace Babylon::Graphics
     class Texture final
     {
     public:
+        // Cached sampler bindings follow recreated external textures without owning them.
+        struct ExternalBinding
+        {
+            const Texture* Value{};
+        };
+
         Texture(DeviceContext& deviceContext);
         ~Texture();
 
@@ -58,6 +64,7 @@ namespace Babylon::Graphics
         uint16_t Depth() const;
         bgfx::TextureFormat::Enum Format() const;
         uint64_t Flags() const;
+        const std::shared_ptr<ExternalBinding>& GetExternalBinding() const;
         bgfx::TextureFormat::Enum BlitFormat() const;
         uint64_t BlitFlags() const;
         uint32_t SamplerFlags() const;
@@ -105,6 +112,7 @@ namespace Babylon::Graphics
         bgfx::TextureHandle m_handle{bgfx::kInvalidHandle};
         bool m_ownsHandle{false};
         std::shared_ptr<void> m_nativeTextureOwner{};
+        std::shared_ptr<ExternalBinding> m_externalBinding{};
         uint16_t m_width{0};
         uint16_t m_height{0};
         bool m_hasMips{false};

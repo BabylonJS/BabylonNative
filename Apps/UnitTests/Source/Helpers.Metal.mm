@@ -45,6 +45,19 @@ namespace Helpers
         return texture;
     }
 
+    Babylon::Graphics::TextureT CreateOutputOnlyTexture(Babylon::Graphics::DeviceT device, uint32_t width, uint32_t height)
+    {
+        MTL::TextureDescriptor* descriptor = MTL::TextureDescriptor::texture2DDescriptor(
+            MTL::PixelFormatRGBA8Unorm, width, height, false);
+        descriptor->setUsage(MTL::TextureUsageRenderTarget);
+        MTL::Texture* texture = device->newTexture(descriptor);
+        if (texture == nullptr)
+        {
+            throw std::runtime_error{"Failed to create a render-target-only Metal texture"};
+        }
+        return texture;
+    }
+
     void DestroyTexture(Babylon::Graphics::TextureT texture)
     {
         texture->release();
