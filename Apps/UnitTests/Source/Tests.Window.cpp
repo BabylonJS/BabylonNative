@@ -23,7 +23,7 @@ namespace
                 {
                     Babylon::Polyfills::Window::Initialize(env);
                 }
-                Napi::Eval(env, script);
+                Napi::Eval(env, script, "window_test.js");
                 completed.set_value("");
             }
             catch (const std::exception& ex)
@@ -69,7 +69,7 @@ TEST(WindowPolyfill, SelfAliasesGlobalThisAndPreservesExistingBinding)
                 if (!self || self.marker !== true) {
                     throw new Error("Window::Initialize overwrote an existing globalThis.self binding");
                 }
-            )JS");
+            )JS", "window_test.js");
             completed.set_value("");
         }
         catch (const std::exception& ex)
