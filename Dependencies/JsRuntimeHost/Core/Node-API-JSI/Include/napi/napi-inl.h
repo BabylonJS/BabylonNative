@@ -298,15 +298,21 @@ inline T Value::As() const {
 }
 
 inline Boolean Value::ToBoolean() const {
+  NAPI_TRY()
   return {_env, _env->boolean_func.call(_env->rt, _value)};
+  NAPI_CATCH()
 }
 
 inline Number Value::ToNumber() const {
+  NAPI_TRY()
   return {_env, _env->number_func.call(_env->rt, _value)};
+  NAPI_CATCH()
 }
 
 inline String Value::ToString() const {
+  NAPI_TRY()
   return {_env, {_env->rt, _value.toString(_env->rt)}};
+  NAPI_CATCH()
 }
 
 inline Object Value::ToObject() const {

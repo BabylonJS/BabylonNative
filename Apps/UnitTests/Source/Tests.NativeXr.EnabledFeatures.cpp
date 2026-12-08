@@ -6,6 +6,7 @@
 #include <napi/env.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <future>
@@ -121,6 +122,7 @@ TEST(NativeXrEnabledFeatures, UnsupportedSessionTypeListsNothing)
 TEST(NativeXrEnabledFeatures, ReadsFeatureSequencesThroughTheJavaScriptIterator)
 {
     std::promise<void> completed;
+    std::atomic<bool> settled{false};
     auto completion = completed.get_future();
     Babylon::AppRuntime runtime{};
     runtime.Dispatch([&](Napi::Env env) {
@@ -178,22 +180,216 @@ TEST(NativeXrEnabledFeatures, ReadsFeatureSequencesThroughTheJavaScriptIterator)
                         // boundary; verify the getter error still propagated instead of being turned into a TypeError.
                         throw new Error("Lost the iterator error on JSI: " + String(error));
                     }
+
+                    // Verify throwing getters on optionalFeatures, next, done, value, and throwing toString() propagate.
+                    const throwingCases = [
+                        ["optionalFeatures getter", { get optionalFeatures() { throw new Error("boom optionalFeatures"); } }, "boom optionalFeatures"],
+                        ["next getter", { optionalFeatures: { [Symbol.iterator]() { return { get next() { throw new Error("boom next"); } }; } } }, "boom next"],
+                        ["done getter", { optionalFeatures: { [Symbol.iterator]() { return { next() { return { get done() { throw new Error("boom done"); } }; } }; } } }, "boom done"],
+                        ["value getter", { optionalFeatures: { [Symbol.iterator]() { return { next() { return { done: false, get value() { throw new Error("boom value"); } }; } }; } } }, "boom value"],
+                        ["element toString", { optionalFeatures: [{ toString() { throw new Error("boom toString"); } }] }, "boom toString"],
+                    ];
+                    for (const [label, init, expectedMessage] of throwingCases) {
+                        let caught;
+                        try {
+                            readFeatures(init);
+                        } catch (err) {
+                            caught = err;
+                        }
+                        if (!(caught instanceof Error) || caught instanceof TypeError || !caught.message.includes(expectedMessage)) {
+                            throw new Error("Expected " + label + " error (" + expectedMessage + "), got: " + String(caught));
+                        }
+                    }
                 })();
             )", "native-xr-feature-sequences.js");
             completed.set_value();
         }
         catch (const Napi::Error& error)
         {
-            completed.set_exception(std::make_exception_ptr(std::runtime_error{std::string{error.what()} + "\n" + Napi::GetErrorString(error)}));
+            if (!settled.exchange(true))
+            {
+                completed.set_exception(std::make_exception_ptr(std::runtime_error{std::string{error.what()} + "\n" + Napi::GetErrorString(error)}));
+            }
         }
         catch (...)
         {
-            completed.set_exception(std::current_exception());
+            if (!settled.exchange(true))
+            {
+                completed.set_exception(std::current_exception());
+            }
         }
     });
     if (completion.wait_for(std::chrono::seconds{30}) != std::future_status::ready)
     {
         ADD_FAILURE() << "Timed out waiting for the XRSessionInit parser";
+        std::quick_exit(1);
+    }
+    EXPECT_NO_THROW(completion.get());
+}
+
+TEST(NativeXrEnabledFeatures, RejectsRequestSessionPromiseWhenFeatureAccessorsOrToStringThrow)
+{
+    std::promise<void> completed;
+    std::atomic<bool> settled{false};
+    auto completion = completed.get_future();
+    Babylon::AppRuntime runtime{};
+    runtime.Dispatch([&](Napi::Env env) {
+        try
+        {
+            const auto toJsArray = [](Napi::Env e, const std::vector<std::string>& items) {
+                auto arr = Napi::Array::New(e, items.size());
+                for (uint32_t i = 0; i < items.size(); ++i)
+                {
+                    arr.Set(i, Napi::String::New(e, items[i]));
+                }
+                return arr;
+            };
+            env.Global().Set("requestSession", Napi::Function::New(env, [toJsArray](const Napi::CallbackInfo& info) -> Napi::Value {
+                auto deferred{ Napi::Promise::Deferred::New(info.Env()) };
+                Babylon::Plugins::XRRequestedSessionFeatures requested{};
+                if (!Babylon::Plugins::TryParseRequestedFeaturesForSession(info.Env(), info[1], deferred, requested))
+                {
+                    return deferred.Promise();
+                }
+                auto result = Napi::Object::New(info.Env());
+                result.Set("optionalFeatures", toJsArray(info.Env(), requested.OptionalFeatures));
+                result.Set("requiredFeatures", toJsArray(info.Env(), requested.RequiredFeatures));
+                deferred.Resolve(result);
+                return deferred.Promise();
+            }));
+            env.Global().Set("__completeTest", Napi::Function::New(env, [&completed, &settled](const Napi::CallbackInfo& info) -> Napi::Value {
+                if (!settled.exchange(true))
+                {
+                    if (info.Length() > 0 && !info[0].IsUndefined() && !info[0].IsNull())
+                    {
+                        completed.set_exception(std::make_exception_ptr(std::runtime_error{info[0].ToString().Utf8Value()}));
+                    }
+                    else
+                    {
+                        completed.set_value();
+                    }
+                }
+                return info.Env().Undefined();
+            }));
+            Napi::Eval(env, R"(
+                (function () {
+                    function expectRejection(label, init, checkError) {
+                        let promise;
+                        try {
+                            promise = requestSession("immersive-ar", init);
+                        } catch (syncError) {
+                            return Promise.reject(new Error(label + " threw synchronously instead of rejecting: " + String(syncError)));
+                        }
+                        if (!promise || typeof promise.then !== "function") {
+                            return Promise.reject(new Error(label + " did not return a Promise"));
+                        }
+                        return promise.then(
+                            () => { throw new Error(label + " unexpectedly resolved"); },
+                            (reason) => { checkError(reason); }
+                        );
+                    }
+
+                    const checks = [
+                        requestSession("immersive-ar", {
+                            optionalFeatures: ["viewer", 7, { toString() { return "anchors"; } }],
+                            requiredFeatures: new Set(["hit-test"]),
+                        }).then((res) => {
+                            if (JSON.stringify(res.optionalFeatures) !== '["viewer","7","anchors"]' ||
+                                JSON.stringify(res.requiredFeatures) !== '["hit-test"]') {
+                                throw new Error("Unexpected resolved features: " + JSON.stringify(res));
+                            }
+                        }),
+                        expectRejection("non-object init", 42, (err) => {
+                            if (!(err instanceof TypeError)) { throw new Error("Expected TypeError for non-object init, got: " + String(err)); }
+                        }),
+                        expectRejection("optionalFeatures getter", {
+                            get optionalFeatures() { throw new Error("reject optionalFeatures"); },
+                        }, (err) => {
+                            if (!(err instanceof Error) || err instanceof TypeError || !err.message.includes("reject optionalFeatures")) {
+                                throw new Error("Unexpected optionalFeatures rejection: " + String(err));
+                            }
+                        }),
+                        expectRejection("requiredFeatures getter", {
+                            get requiredFeatures() { throw new Error("reject requiredFeatures"); },
+                        }, (err) => {
+                            if (!(err instanceof Error) || err instanceof TypeError || !err.message.includes("reject requiredFeatures")) {
+                                throw new Error("Unexpected requiredFeatures rejection: " + String(err));
+                            }
+                        }),
+                        expectRejection("Symbol.iterator getter", {
+                            optionalFeatures: { get [Symbol.iterator]() { throw new Error("reject iterator"); } },
+                        }, (err) => {
+                            if (!(err instanceof Error) || err instanceof TypeError || !err.message.includes("reject iterator")) {
+                                throw new Error("Unexpected iterator rejection: " + String(err));
+                            }
+                        }),
+                        expectRejection("next getter", {
+                            optionalFeatures: { [Symbol.iterator]() { return { get next() { throw new Error("reject next"); } }; } },
+                        }, (err) => {
+                            if (!(err instanceof Error) || err instanceof TypeError || !err.message.includes("reject next")) {
+                                throw new Error("Unexpected next rejection: " + String(err));
+                            }
+                        }),
+                        expectRejection("done getter", {
+                            optionalFeatures: { [Symbol.iterator]() { return { next() { return { get done() { throw new Error("reject done"); } }; } }; } },
+                        }, (err) => {
+                            if (!(err instanceof Error) || err instanceof TypeError || !err.message.includes("reject done")) {
+                                throw new Error("Unexpected done rejection: " + String(err));
+                            }
+                        }),
+                        expectRejection("value getter", {
+                            optionalFeatures: { [Symbol.iterator]() { return { next() { return { done: false, get value() { throw new Error("reject value"); } }; } }; } },
+                        }, (err) => {
+                            if (!(err instanceof Error) || err instanceof TypeError || !err.message.includes("reject value")) {
+                                throw new Error("Unexpected value rejection: " + String(err));
+                            }
+                        }),
+                        expectRejection("element toString", {
+                            optionalFeatures: [{ toString() { throw new Error("reject toString"); } }],
+                        }, (err) => {
+                            if (!(err instanceof Error) || err instanceof TypeError || !err.message.includes("reject toString")) {
+                                throw new Error("Unexpected toString rejection: " + String(err));
+                            }
+                        }),
+                        expectRejection("element Symbol.toPrimitive", {
+                            optionalFeatures: [{ [Symbol.toPrimitive]() { throw new Error("reject toPrimitive"); } }],
+                        }, (err) => {
+                            if (!(err instanceof Error) || err instanceof TypeError || !err.message.includes("reject toPrimitive")) {
+                                throw new Error("Unexpected toPrimitive rejection: " + String(err));
+                            }
+                        }),
+                        expectRejection("Symbol element", {
+                            optionalFeatures: [Symbol("viewer")],
+                        }, (err) => {
+                            if (!(err instanceof TypeError)) { throw new Error("Expected TypeError for Symbol element, got: " + String(err)); }
+                        }),
+                    ];
+
+                    Promise.all(checks).then(
+                        () => __completeTest(null),
+                        (err) => __completeTest(err && err.stack ? String(err.stack) : String(err))
+                    );
+                })();
+            )", "native-xr-request-session-rejection.js");
+        }
+        catch (const Napi::Error& error)
+        {
+            if (!settled.exchange(true))
+            {
+                completed.set_exception(std::make_exception_ptr(std::runtime_error{std::string{error.what()} + "\n" + Napi::GetErrorString(error)}));
+            }
+        }
+        catch (...)
+        {
+            if (!settled.exchange(true))
+            {
+                completed.set_exception(std::current_exception());
+            }
+        }
+    });
+    if (completion.wait_for(std::chrono::seconds{30}) != std::future_status::ready)
+    {
+        ADD_FAILURE() << "Timed out waiting for requestSession rejection tests";
         std::quick_exit(1);
     }
     EXPECT_NO_THROW(completion.get());

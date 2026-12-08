@@ -276,26 +276,9 @@ namespace Babylon
         Napi::Promise XRSession::CreateAsync(const Napi::CallbackInfo& info, std::shared_ptr<Plugins::NativeXr::Impl> nativeXr)
         {
             auto deferred{ Napi::Promise::Deferred::New(info.Env()) };
-            Napi::Object featureObject{};
-            std::vector<std::string> optionalFeatures{};
-            std::vector<std::string> requiredFeatures{};
-            try
+            XRRequestedSessionFeatures requestedFeatures{};
+            if (!TryParseRequestedFeaturesForSession(info.Env(), info[1], deferred, requestedFeatures))
             {
-                const auto init = info[1];
-                if (!init.IsNull() && !init.IsUndefined())
-                {
-                    if (!init.IsObject() && !init.IsFunction())
-                    {
-                        throw Napi::TypeError::New(info.Env(), "XRSessionInit must be an object");
-                    }
-                    featureObject = init.As<Napi::Object>();
-                    optionalFeatures = GetRequestedFeatures(featureObject, "optionalFeatures");
-                    requiredFeatures = GetRequestedFeatures(featureObject, "requiredFeatures");
-                }
-            }
-            catch (const Napi::Error& error)
-            {
-                deferred.Reject(error.Value());
                 return deferred.Promise();
             }
 
@@ -311,13 +294,14 @@ namespace Babylon
             // images to track are given when the session is created.
             // Unsupported features, required or not, are left out rather than failing the request.
             const auto enabledFeatures{ ResolveXREnabledFeatures(
-                requiredFeatures,
-                optionalFeatures,
+                requestedFeatures.RequiredFeatures,
+                requestedFeatures.OptionalFeatures,
                 xr::System::GetSupportedFeatures(ToSessionType(info[0].As<Napi::String>().Utf8Value())),
                 { xr::FeatureDescriptor::HIT_TEST, xr::FeatureDescriptor::ANCHORS, xr::FeatureDescriptor::FEATURE_POINTS,
                     xr::FeatureDescriptor::MESH_DETECTION, xr::FeatureDescriptor::PLANE_DETECTION }) };
             session.m_enabledFeatures = Napi::Persistent(CreateFrozenStringArray(info.Env(), enabledFeatures));
 
+            const auto& featureObject{ requestedFeatures.FeatureObject };
             if (!featureObject.IsEmpty() && featureObject.Has("trackedImages"))
             {
                 const auto napiTrackedImages{ featureObject.Get("trackedImages").As<Napi::Array>() };
