@@ -15,6 +15,48 @@ namespace Babylon::Polyfills::Internal
         constexpr auto JS_ADD_EVENT_LISTENER_NAME = "addEventListener";
         constexpr auto JS_REMOVE_EVENT_LISTENER_NAME = "removeEventListener";
         constexpr auto JS_DEVICE_PIXEL_RATIO_NAME = "devicePixelRatio";
+
+        void ThrowIfInvalidWindowGetterReceiver(const Napi::CallbackInfo& info)
+        {
+            Napi::Env env{info.Env()};
+            Napi::Value receiver{info.This()};
+            if (!receiver.IsUndefined() && !receiver.IsNull() && !receiver.StrictEquals(env.Global()))
+            {
+                throw Napi::TypeError::New(env, "Illegal invocation");
+            }
+        }
+
+        void DefineReplaceableGlobalProperty(Napi::Env env, Napi::Object global, const char* name, Napi::Function getter)
+        {
+            Napi::Object descriptor{Napi::Object::New(env)};
+            descriptor.Set("enumerable", Napi::Value::From(env, true));
+            descriptor.Set("configurable", Napi::Value::From(env, true));
+            descriptor.Set("get", getter);
+            descriptor.Set(
+                "set",
+                Napi::Function::New(
+                    env,
+                    [name](const Napi::CallbackInfo& info) {
+                        Napi::Env env{info.Env()};
+                        Napi::Object globalObj{env.Global()};
+                        if (!info.This().StrictEquals(globalObj))
+                        {
+                            throw Napi::TypeError::New(env, "Illegal invocation");
+                        }
+                        Napi::Value value = info.Length() > 0 ? info[0] : env.Undefined();
+                        Napi::Object dataDescriptor{Napi::Object::New(env)};
+                        dataDescriptor.Set("value", value);
+                        dataDescriptor.Set("writable", Napi::Value::From(env, true));
+                        dataDescriptor.Set("enumerable", Napi::Value::From(env, true));
+                        dataDescriptor.Set("configurable", Napi::Value::From(env, true));
+                        Napi::Object object{globalObj.Get("Object").As<Napi::Object>()};
+                        Napi::Function defineProperty{object.Get("defineProperty").As<Napi::Function>()};
+                        defineProperty.Call(object, {globalObj, Napi::String::New(env, name), dataDescriptor});
+                    }));
+            Napi::Object object{global.Get("Object").As<Napi::Object>()};
+            Napi::Function defineProperty{object.Get("defineProperty").As<Napi::Function>()};
+            defineProperty.Call(object, {global, Napi::String::New(env, name), descriptor});
+        }
     }
 
     void Window::Initialize(Napi::Env env)
@@ -36,7 +78,20 @@ namespace Babylon::Polyfills::Internal
 
         if (global.Get(JS_SELF_NAME).IsUndefined())
         {
-            global.Set(JS_SELF_NAME, global);
+            // HTML declares Window.self as [Replaceable]: configurable,
+            // enumerable accessor returning the global Window object whose
+            // setter replaces the own property with a plain data property.
+            DefineReplaceableGlobalProperty(
+                env,
+                global,
+                JS_SELF_NAME,
+                Napi::Function::New(
+                    env,
+                    [](const Napi::CallbackInfo& info) -> Napi::Value {
+                        ThrowIfInvalidWindowGetterReceiver(info);
+                        return info.Env().Global();
+                    },
+                    JS_SELF_NAME));
         }
 
         if (global.Get(JS_A_TO_B_NAME).IsUndefined())
@@ -59,25 +114,11 @@ namespace Babylon::Polyfills::Internal
             // CSSOM View declares Window.devicePixelRatio as [Replaceable]:
             // configurable, enumerable, and assigning shadows the getter with a
             // plain own data property without throwing in strict mode.
-            Napi::Object descriptor{Napi::Object::New(env)};
-            descriptor.Set("enumerable", Napi::Value::From(env, true));
-            descriptor.Set("configurable", Napi::Value::From(env, true));
-            descriptor.Set("get", Napi::Function::New(env, &Window::GetDevicePixelRatio, JS_DEVICE_PIXEL_RATIO_NAME));
-            descriptor.Set("set", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
-                Napi::Env env{info.Env()};
-                Napi::Value value = info.Length() > 0 ? info[0] : env.Undefined();
-                Napi::Object dataDescriptor{Napi::Object::New(env)};
-                dataDescriptor.Set("value", value);
-                dataDescriptor.Set("writable", Napi::Value::From(env, true));
-                dataDescriptor.Set("enumerable", Napi::Value::From(env, true));
-                dataDescriptor.Set("configurable", Napi::Value::From(env, true));
-                Napi::Object object{env.Global().Get("Object").As<Napi::Object>()};
-                Napi::Function defineProperty{object.Get("defineProperty").As<Napi::Function>()};
-                defineProperty.Call(object, {info.This(), Napi::String::New(env, JS_DEVICE_PIXEL_RATIO_NAME), dataDescriptor});
-            }));
-            Napi::Object object{global.Get("Object").As<Napi::Object>()};
-            Napi::Function defineProperty{object.Get("defineProperty").As<Napi::Function>()};
-            defineProperty.Call(object, {global, Napi::String::New(env, JS_DEVICE_PIXEL_RATIO_NAME), descriptor});
+            DefineReplaceableGlobalProperty(
+                env,
+                global,
+                JS_DEVICE_PIXEL_RATIO_NAME,
+                Napi::Function::New(env, &Window::GetDevicePixelRatio, JS_DEVICE_PIXEL_RATIO_NAME));
         }
     }
 
@@ -112,6 +153,7 @@ namespace Babylon::Polyfills::Internal
 
     Napi::Value Window::GetDevicePixelRatio(const Napi::CallbackInfo& info)
     {
+        ThrowIfInvalidWindowGetterReceiver(info);
         auto env{info.Env()};
         try
         {
