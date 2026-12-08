@@ -191,3 +191,107 @@ TEST(NativeWebGPU, UncapturedGpuErrorsAreCounted)
         }
     )JS");
 }
+
+// DOM Standard (Document.createElement / Document.createElementNS) & Page Visibility
+// WPT dom/nodes/Document-createElementNS.html, dom/nodes/Document-createElement.html,
+// page-visibility/idlharness.window.html
+TEST(NativeWebGPU, DocumentCreateElementNSAndVisibilityConformance)
+{
+    RunWebGPUTest(R"JS(
+        "use strict";
+        const XHTML_NS = "http://www.w3.org/1999/xhtml";
+        const SVG_NS = "http://www.w3.org/2000/svg";
+
+        // Page Visibility state defaults on active native surface.
+        if (document.hidden !== false) {
+            throw new Error("Expected document.hidden === false, got " + document.hidden);
+        }
+        if (document.visibilityState !== "visible") {
+            throw new Error("Expected document.visibilityState === 'visible', got " + document.visibilityState);
+        }
+
+        // createElement() in an HTML document ASCII-lowercases localName.
+        const upperCanvas = document.createElement("CANVAS");
+        if (upperCanvas.tagName !== "CANVAS" || upperCanvas.localName !== "canvas" ||
+            upperCanvas.namespaceURI !== XHTML_NS || !upperCanvas.getContext("webgpu")) {
+            throw new Error("Expected document.createElement('CANVAS') to return an HTML canvas");
+        }
+
+        // createElementNS() is case-sensitive and requires the XHTML namespace for HTML elements.
+        const nsCanvas = document.createElementNS(XHTML_NS, "canvas");
+        if (nsCanvas.tagName !== "CANVAS" || nsCanvas.localName !== "canvas" ||
+            nsCanvas.namespaceURI !== XHTML_NS || !nsCanvas.getContext("webgpu")) {
+            throw new Error("Expected document.createElementNS(XHTML_NS, 'canvas') to return an HTML canvas");
+        }
+        const nsImg = document.createElementNS(XHTML_NS, "img");
+        if (!nsImg || typeof nsImg !== "object") {
+            throw new Error("Expected document.createElementNS(XHTML_NS, 'img') to return an Image");
+        }
+
+        // Uppercase or non-XHTML namespace must NOT create an HTML canvas.
+        const wrongCase = document.createElementNS(XHTML_NS, "CANVAS");
+        if (wrongCase.getContext("webgpu") !== null || wrongCase.localName !== "CANVAS") {
+            throw new Error("Expected createElementNS(XHTML_NS, 'CANVAS') to be case-sensitive");
+        }
+        const svgCanvas = document.createElementNS(SVG_NS, "canvas");
+        if (svgCanvas.getContext("webgpu") !== null || svgCanvas.namespaceURI !== SVG_NS) {
+            throw new Error("Expected createElementNS(SVG_NS, 'canvas') not to create an HTML canvas");
+        }
+        const nullNsCanvas = document.createElementNS(null, "canvas");
+        if (nullNsCanvas.getContext("webgpu") !== null || nullNsCanvas.namespaceURI !== null) {
+            throw new Error("Expected createElementNS(null, 'canvas') not to create an HTML canvas");
+        }
+
+        // Error handling per DOM §4.5.
+        let threwArgs = false;
+        try { document.createElementNS(XHTML_NS); } catch (e) { threwArgs = e instanceof TypeError; }
+        if (!threwArgs) {
+            throw new Error("Expected TypeError when createElementNS is called with fewer than 2 arguments");
+        }
+        let threwNs = false;
+        try { document.createElementNS(null, "svg:rect"); } catch (e) { threwNs = e && e.name === "NamespaceError"; }
+        if (!threwNs) {
+            throw new Error("Expected NamespaceError for prefixed qualifiedName with null namespace");
+        }
+    )JS");
+}
+
+// WebGPU §4.2 WGSLLanguageFeatures (setlike<DOMString>) / WebGPU CTS webgpu:idl
+TEST(NativeWebGPU, WgslLanguageFeaturesIsIterableSetLike)
+{
+    RunWebGPUTest(R"JS(
+        "use strict";
+        const features = navigator.gpu.wgslLanguageFeatures;
+        if (!features || typeof features.has !== "function" ||
+            typeof features.forEach !== "function" ||
+            typeof features.keys !== "function" ||
+            typeof features.values !== "function" ||
+            typeof features.entries !== "function" ||
+            typeof features[Symbol.iterator] !== "function" ||
+            typeof features.size !== "number") {
+            throw new Error("Expected navigator.gpu.wgslLanguageFeatures to implement setlike<DOMString>");
+        }
+        const spread = [...features];
+        if (spread.length !== features.size) {
+            throw new Error("Expected spread length to match wgslLanguageFeatures.size");
+        }
+        for (const name of spread) {
+            if (typeof name !== "string" || !features.has(name)) {
+                throw new Error("Invalid wgslLanguageFeatures entry: " + name);
+            }
+        }
+        let seen = 0;
+        features.forEach((value, key) => {
+            if (value !== key || !features.has(value)) {
+                throw new Error("Inconsistent wgslLanguageFeatures.forEach entry");
+            }
+            ++seen;
+        });
+        if (seen !== features.size) {
+            throw new Error("wgslLanguageFeatures.forEach count mismatch");
+        }
+        if (features.has("not-a-real-wgsl-language-feature")) {
+            throw new Error("Unexpected unknown WGSL language feature reported as supported");
+        }
+    )JS");
+}
