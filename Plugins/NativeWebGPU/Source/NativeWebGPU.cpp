@@ -3611,9 +3611,9 @@ namespace Babylon::Plugins::NativeWebGPU
             SetMethod(gpu, "getPreferredCanvasFormat", [](const Napi::CallbackInfo& info) -> Napi::Value {
                 return Napi::String::New(info.Env(), textureFormatStr(g_state.surfaceFormat));
             });
-            // WebGPU GPU.wgslLanguageFeatures is a setlike<DOMString>. Back it
-            // with a real JS Set populated from Dawn's instance features so
-            // has/size/forEach/values/entries/Symbol.iterator all conform.
+            // WebGPU GPU.wgslLanguageFeatures is a readonly setlike<DOMString>.
+            // Keep the backing Set private inside a closure populated from Dawn's
+            // instance features and expose only read operations (no add/delete/clear).
             {
                 struct WgslFeatureEntry
                 {
@@ -3622,24 +3622,42 @@ namespace Babylon::Plugins::NativeWebGPU
                 };
                 static const WgslFeatureEntry kWgslFeatures[] = {
                     {"readonly_and_readwrite_storage_textures", WGPUWGSLLanguageFeatureName_ReadonlyAndReadwriteStorageTextures},
-                    {"packed_4x8_integer_dot_product",          WGPUWGSLLanguageFeatureName_Packed4x8IntegerDotProduct},
-                    {"unrestricted_pointer_parameters",         WGPUWGSLLanguageFeatureName_UnrestrictedPointerParameters},
-                    {"pointer_composite_access",                WGPUWGSLLanguageFeatureName_PointerCompositeAccess},
-                    {"uniform_buffer_standard_layout",          WGPUWGSLLanguageFeatureName_UniformBufferStandardLayout},
-                    {"subgroup_id",                             WGPUWGSLLanguageFeatureName_SubgroupId},
-                    {"texture_and_sampler_let",                 WGPUWGSLLanguageFeatureName_TextureAndSamplerLet},
+                    {"packed_4x8_integer_dot_product", WGPUWGSLLanguageFeatureName_Packed4x8IntegerDotProduct},
+                    {"unrestricted_pointer_parameters", WGPUWGSLLanguageFeatureName_UnrestrictedPointerParameters},
+                    {"pointer_composite_access", WGPUWGSLLanguageFeatureName_PointerCompositeAccess},
+                    {"uniform_buffer_standard_layout", WGPUWGSLLanguageFeatureName_UniformBufferStandardLayout},
+                    {"subgroup_id", WGPUWGSLLanguageFeatureName_SubgroupId},
+                    {"texture_and_sampler_let", WGPUWGSLLanguageFeatureName_TextureAndSamplerLet},
                 };
-                Napi::Function setCtor = env.Global().Get("Set").As<Napi::Function>();
-                Napi::Object wlf = setCtor.New({}).As<Napi::Object>();
-                Napi::Function add = wlf.Get("add").As<Napi::Function>();
+                Napi::Array featureNames = Napi::Array::New(env);
+                uint32_t featureCount = 0;
                 for (const auto& entry : kWgslFeatures)
                 {
                     if (g_state.instance && wgpuInstanceHasWGSLLanguageFeature(g_state.instance, entry.feature))
                     {
-                        add.Call(wlf, {Napi::String::New(env, entry.name)});
+                        featureNames.Set(featureCount++, Napi::String::New(env, entry.name));
                     }
                 }
-                gpu.Set("wgslLanguageFeatures", wlf);
+                static const char* kReadonlySetFactory =
+                    "(function(names){"
+                    "const backing=new Set(names);"
+                    "const view={"
+                    "get size(){return backing.size;},"
+                    "has(v){return backing.has(v);},"
+                    "keys(){return backing.keys();},"
+                    "values(){return backing.values();},"
+                    "entries(){return backing.entries();},"
+                    "forEach(cb,thisArg){backing.forEach(function(v,k){cb.call(thisArg,v,k,view);});},"
+                    "[Symbol.iterator](){return backing[Symbol.iterator]();}"
+                    "};"
+                    "return Object.freeze(view);"
+                    "})";
+                Napi::Function makeReadonlySet = env.RunScript(kReadonlySetFactory).As<Napi::Function>();
+                Napi::Value wlf = makeReadonlySet.Call({featureNames});
+                gpu.DefineProperty(Napi::PropertyDescriptor::Value(
+                    "wgslLanguageFeatures",
+                    wlf,
+                    static_cast<napi_property_attributes>(napi_enumerable | napi_configurable)));
             }
             navigator.Set("gpu", gpu);
 
@@ -3918,7 +3936,9 @@ namespace Babylon::Plugins::NativeWebGPU
         {
             Napi::Object canvas = Napi::Object::New(env);
             canvas.Set("tagName", Napi::String::New(env, "CANVAS"));
+            canvas.Set("nodeName", Napi::String::New(env, "CANVAS"));
             canvas.Set("localName", Napi::String::New(env, "canvas"));
+            canvas.Set("prefix", env.Null());
             canvas.Set("namespaceURI", Napi::String::New(env, "http://www.w3.org/1999/xhtml"));
             canvas.Set("width", Napi::Number::New(env, width));
             canvas.Set("height", Napi::Number::New(env, height));
@@ -4273,19 +4293,66 @@ namespace Babylon::Plugins::NativeWebGPU
             }
 
             // ---- canvas / document / window / location shims -----------------
-            constexpr const char* kXhtmlNamespace = "http://www.w3.org/1999/xhtml";
-            auto makeGenericElement = [](Napi::Env env, const std::string& localName, const std::string& ns) -> Napi::Object {
-                Napi::Object el = Napi::Object::New(env);
-                el.Set("localName", Napi::String::New(env, localName));
-                std::string tagName = localName;
+            static constexpr const char* kXhtmlNamespace = "http://www.w3.org/1999/xhtml";
+            static constexpr const char* kXmlNamespace = "http://www.w3.org/XML/1998/namespace";
+            static constexpr const char* kXmlnsNamespace = "http://www.w3.org/2000/xmlns/";
+            auto isXmlNameStartByte = [](unsigned char c) -> bool {
+                return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c >= 0x80;
+            };
+            auto isXmlNameByte = [](unsigned char c) -> bool {
+                return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c >= 0x80;
+            };
+            auto isValidNcName = [isXmlNameStartByte, isXmlNameByte](const std::string& s) -> bool {
+                if (s.empty() || !isXmlNameStartByte(static_cast<unsigned char>(s[0])))
+                {
+                    return false;
+                }
+                for (size_t i = 1; i < s.size(); ++i)
+                {
+                    if (!isXmlNameByte(static_cast<unsigned char>(s[i])))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            auto isValidXmlName = [isXmlNameStartByte, isXmlNameByte](const std::string& s) -> bool {
+                if (s.empty())
+                {
+                    return false;
+                }
+                const unsigned char first = static_cast<unsigned char>(s[0]);
+                if (!isXmlNameStartByte(first) && first != ':')
+                {
+                    return false;
+                }
+                for (size_t i = 1; i < s.size(); ++i)
+                {
+                    const unsigned char c = static_cast<unsigned char>(s[i]);
+                    if (!isXmlNameByte(c) && c != ':')
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            auto applyElementMetadata = [](Napi::Env env, Napi::Object el, const std::string& ns, const std::string& prefix, const std::string& localName) {
+                const std::string qualifiedName = prefix.empty() ? localName : (prefix + ":" + localName);
+                std::string tagName = qualifiedName;
                 if (ns == "http://www.w3.org/1999/xhtml")
                 {
                     std::transform(tagName.begin(), tagName.end(), tagName.begin(), [](unsigned char c) {
                         return c >= 'a' && c <= 'z' ? static_cast<char>(c - ('a' - 'A')) : static_cast<char>(c);
                     });
                 }
-                el.Set("tagName", Napi::String::New(env, tagName));
                 el.Set("namespaceURI", ns.empty() ? env.Null() : Napi::Value(Napi::String::New(env, ns)));
+                el.Set("prefix", prefix.empty() ? env.Null() : Napi::Value(Napi::String::New(env, prefix)));
+                el.Set("localName", Napi::String::New(env, localName));
+                el.Set("tagName", Napi::String::New(env, tagName));
+                el.Set("nodeName", Napi::String::New(env, tagName));
+            };
+            auto makeGenericElement = [](Napi::Env env) -> Napi::Object {
+                Napi::Object el = Napi::Object::New(env);
                 el.Set("style", Napi::Object::New(env));
                 el.Set("clientWidth", Napi::Number::New(env, 0));
                 el.Set("clientHeight", Napi::Number::New(env, 0));
@@ -4313,7 +4380,31 @@ namespace Babylon::Plugins::NativeWebGPU
                 });
                 return el;
             };
-            auto createElementNSImpl = [makeGenericElement](const Napi::CallbackInfo& info) -> Napi::Value {
+            auto createElementWithMetadata = [makeGenericElement, applyElementMetadata](Napi::Env env, const std::string& ns, const std::string& prefix, const std::string& localName) -> Napi::Object {
+                Napi::Object el;
+                if (ns == "http://www.w3.org/1999/xhtml")
+                {
+                    if (localName == "canvas")
+                    {
+                        el = MakeCanvas(env, 1280, 720);
+                    }
+                    else if (localName == "img")
+                    {
+                        el = env.Global().Get("Image").As<Napi::Function>().New({});
+                    }
+                    else
+                    {
+                        el = makeGenericElement(env);
+                    }
+                }
+                else
+                {
+                    el = makeGenericElement(env);
+                }
+                applyElementMetadata(env, el, ns, prefix, localName);
+                return el;
+            };
+            auto createElementNSImpl = [isValidNcName, createElementWithMetadata](const Napi::CallbackInfo& info) -> Napi::Value {
                 Napi::Env env = info.Env();
                 if (info.Length() < 2)
                 {
@@ -4321,57 +4412,98 @@ namespace Babylon::Plugins::NativeWebGPU
                 }
                 const std::string ns = IsNullish(info[0]) ? std::string{} : info[0].ToString().Utf8Value();
                 const std::string qname = info[1].ToString().Utf8Value();
-                if (qname.empty())
-                {
-                    auto err = Napi::Error::New(env, "Document.createElementNS: qualifiedName must not be empty");
-                    err.Value().Set("name", "InvalidCharacterError");
-                    throw err;
-                }
                 const size_t colon = qname.find(':');
-                const std::string localName = (colon == std::string::npos) ? qname : qname.substr(colon + 1);
-                if (colon != std::string::npos && ns.empty())
+                std::string prefix;
+                std::string localName;
+                if (colon == std::string::npos)
+                {
+                    localName = qname;
+                    if (!isValidNcName(localName))
+                    {
+                        auto err = Napi::Error::New(env, "Document.createElementNS: invalid qualifiedName '" + qname + "'");
+                        err.Value().Set("name", "InvalidCharacterError");
+                        throw err;
+                    }
+                }
+                else
+                {
+                    prefix = qname.substr(0, colon);
+                    localName = qname.substr(colon + 1);
+                    if (localName.find(':') != std::string::npos || !isValidNcName(prefix) || !isValidNcName(localName))
+                    {
+                        auto err = Napi::Error::New(env, "Document.createElementNS: invalid qualifiedName '" + qname + "'");
+                        err.Value().Set("name", "InvalidCharacterError");
+                        throw err;
+                    }
+                }
+                if (!prefix.empty() && ns.empty())
                 {
                     auto err = Napi::Error::New(env, "Document.createElementNS: prefixed name requires a non-null namespace");
                     err.Value().Set("name", "NamespaceError");
                     throw err;
                 }
-                if (ns == "http://www.w3.org/1999/xhtml")
+                if (prefix == "xml" && ns != kXmlNamespace)
                 {
-                    if (localName == "canvas")
-                    {
-                        return MakeCanvas(env, 1280, 720);
-                    }
-                    if (localName == "img")
-                    {
-                        return env.Global().Get("Image").As<Napi::Function>().New({});
-                    }
+                    auto err = Napi::Error::New(env, "Document.createElementNS: 'xml' prefix requires the XML namespace");
+                    err.Value().Set("name", "NamespaceError");
+                    throw err;
                 }
-                return makeGenericElement(env, localName, ns);
+                if ((qname == "xmlns" || prefix == "xmlns") && ns != kXmlnsNamespace)
+                {
+                    auto err = Napi::Error::New(env, "Document.createElementNS: 'xmlns' requires the XMLNS namespace");
+                    err.Value().Set("name", "NamespaceError");
+                    throw err;
+                }
+                if (ns == kXmlnsNamespace && qname != "xmlns" && prefix != "xmlns")
+                {
+                    auto err = Napi::Error::New(env, "Document.createElementNS: XMLNS namespace requires 'xmlns' name or prefix");
+                    err.Value().Set("name", "NamespaceError");
+                    throw err;
+                }
+                return createElementWithMetadata(env, ns, prefix, localName);
+            };
+            auto ensureDocumentVisibility = [](Napi::Env env, Napi::Object document) {
+                Napi::Value hiddenVal = document.Get("hidden");
+                Napi::Value stateVal = document.Get("visibilityState");
+                const bool hasHidden = !hiddenVal.IsUndefined();
+                const bool hasState = !stateVal.IsUndefined();
+                if (!hasHidden && !hasState)
+                {
+                    document.Set("hidden", Napi::Boolean::New(env, false));
+                    document.Set("visibilityState", Napi::String::New(env, "visible"));
+                }
+                else if (hasHidden && !hasState)
+                {
+                    const bool isHidden = hiddenVal.ToBoolean().Value();
+                    document.Set("visibilityState", Napi::String::New(env, isHidden ? "hidden" : "visible"));
+                }
+                else if (!hasHidden && hasState)
+                {
+                    const std::string state = stateVal.ToString().Utf8Value();
+                    document.Set("hidden", Napi::Boolean::New(env, state != "visible"));
+                }
             };
 
             if (global.Get("document").IsUndefined())
             {
                 Napi::Object document = Napi::Object::New(env);
-                SetMethod(document, "createElement", [makeGenericElement](const Napi::CallbackInfo& info) -> Napi::Value {
+                SetMethod(document, "createElement", [isValidXmlName, createElementWithMetadata](const Napi::CallbackInfo& info) -> Napi::Value {
                     Napi::Env env = info.Env();
-                    std::string tag = info.Length() > 0 && info[0].IsString() ? info[0].As<Napi::String>().Utf8Value() : "";
+                    std::string tag = info.Length() > 0 && !info[0].IsUndefined() ? info[0].ToString().Utf8Value() : "";
+                    if (!isValidXmlName(tag))
+                    {
+                        auto err = Napi::Error::New(env, "Document.createElement: invalid localName '" + tag + "'");
+                        err.Value().Set("name", "InvalidCharacterError");
+                        throw err;
+                    }
                     // HTML documents ASCII-lowercase localName in createElement().
                     std::transform(tag.begin(), tag.end(), tag.begin(), [](unsigned char c) {
                         return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : static_cast<char>(c);
                     });
-                    if (tag == "canvas")
-                    {
-                        return MakeCanvas(env, 1280, 720);
-                    }
-                    if (tag == "img")
-                    {
-                        return env.Global().Get("Image").As<Napi::Function>().New({});
-                    }
-                    return makeGenericElement(env, tag, kXhtmlNamespace);
+                    return createElementWithMetadata(env, kXhtmlNamespace, std::string{}, tag);
                 });
                 SetMethod(document, "createElementNS", createElementNSImpl);
-                document.Set("hidden", Napi::Boolean::New(env, false));
-                document.Set("visibilityState", Napi::String::New(env, "visible"));
+                ensureDocumentVisibility(env, document);
                 SetMethod(document, "addEventListener", Noop);
                 SetMethod(document, "removeEventListener", Noop);
                 SetMethod(document, "getElementById", [](const Napi::CallbackInfo& info) -> Napi::Value {
@@ -4511,14 +4643,7 @@ namespace Babylon::Plugins::NativeWebGPU
                     {
                         SetMethod(document, "createElementNS", createElementNSImpl);
                     }
-                    if (document.Get("hidden").IsUndefined())
-                    {
-                        document.Set("hidden", Napi::Boolean::New(env, false));
-                    }
-                    if (document.Get("visibilityState").IsUndefined())
-                    {
-                        document.Set("visibilityState", Napi::String::New(env, "visible"));
-                    }
+                    ensureDocumentVisibility(env, document);
                 }
             }
             if (global.Get("OffscreenCanvas").IsUndefined())

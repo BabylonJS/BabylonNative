@@ -12,14 +12,18 @@ extern Babylon::Graphics::Configuration g_deviceConfig;
 
 namespace
 {
-    void RunWebGPUTest(const char* script)
+    void RunWebGPUTestWithPreInit(const char* preInitScript, const char* script)
     {
-        Babylon::AppRuntime runtime{};
         std::promise<std::string> completed;
         auto future = completed.get_future();
+        Babylon::AppRuntime runtime{};
         runtime.Dispatch([&](Napi::Env env) {
             try
             {
+                if (preInitScript != nullptr)
+                {
+                    env.RunScript(preInitScript);
+                }
                 Babylon::Plugins::NativeWebGPU::Initialize(env, g_deviceConfig.Window, 16, 16);
                 env.Global().Set("_testDone", Napi::Function::New(env, [&](const Napi::CallbackInfo& info) {
                     completed.set_value(info[0].ToString().Utf8Value());
@@ -42,6 +46,11 @@ namespace
         });
         disposed.get_future().get();
         EXPECT_EQ(error, "");
+    }
+
+    void RunWebGPUTest(const char* script)
+    {
+        RunWebGPUTestWithPreInit(nullptr, script);
     }
 }
 
@@ -200,9 +209,11 @@ TEST(NativeWebGPU, DocumentCreateElementNSAndVisibilityConformance)
     RunWebGPUTest(R"JS(
         "use strict";
         const XHTML_NS = "http://www.w3.org/1999/xhtml";
+        const XML_NS = "http://www.w3.org/XML/1998/namespace";
+        const XMLNS_NS = "http://www.w3.org/2000/xmlns/";
         const SVG_NS = "http://www.w3.org/2000/svg";
 
-        // Page Visibility state defaults on active native surface.
+        // Page Visibility state defaults on active native surface when neither property exists.
         if (document.hidden !== false) {
             throw new Error("Expected document.hidden === false, got " + document.hidden);
         }
@@ -213,50 +224,120 @@ TEST(NativeWebGPU, DocumentCreateElementNSAndVisibilityConformance)
         // createElement() in an HTML document ASCII-lowercases localName.
         const upperCanvas = document.createElement("CANVAS");
         if (upperCanvas.tagName !== "CANVAS" || upperCanvas.localName !== "canvas" ||
-            upperCanvas.namespaceURI !== XHTML_NS || !upperCanvas.getContext("webgpu")) {
+            upperCanvas.prefix !== null || upperCanvas.namespaceURI !== XHTML_NS ||
+            !upperCanvas.getContext("2d")) {
             throw new Error("Expected document.createElement('CANVAS') to return an HTML canvas");
         }
 
         // createElementNS() is case-sensitive and requires the XHTML namespace for HTML elements.
         const nsCanvas = document.createElementNS(XHTML_NS, "canvas");
         if (nsCanvas.tagName !== "CANVAS" || nsCanvas.localName !== "canvas" ||
-            nsCanvas.namespaceURI !== XHTML_NS || !nsCanvas.getContext("webgpu")) {
+            nsCanvas.prefix !== null || nsCanvas.namespaceURI !== XHTML_NS ||
+            !nsCanvas.getContext("2d")) {
             throw new Error("Expected document.createElementNS(XHTML_NS, 'canvas') to return an HTML canvas");
         }
         const nsImg = document.createElementNS(XHTML_NS, "img");
-        if (!nsImg || typeof nsImg !== "object") {
-            throw new Error("Expected document.createElementNS(XHTML_NS, 'img') to return an Image");
+        if (!nsImg || typeof nsImg !== "object" ||
+            nsImg.tagName !== "IMG" || nsImg.localName !== "img" ||
+            nsImg.prefix !== null || nsImg.namespaceURI !== XHTML_NS) {
+            throw new Error("Expected document.createElementNS(XHTML_NS, 'img') to return an Image with HTML metadata");
+        }
+
+        // Prefixed qualified names preserve prefix and qualified tagName/nodeName.
+        const prefixed = document.createElementNS("urn:test", "p:thing");
+        if (prefixed.prefix !== "p" || prefixed.localName !== "thing" ||
+            prefixed.tagName !== "p:thing" || prefixed.nodeName !== "p:thing" ||
+            prefixed.namespaceURI !== "urn:test") {
+            throw new Error("Expected prefixed createElementNS to preserve prefix and qualified tagName");
+        }
+        const prefixedHtmlCanvas = document.createElementNS(XHTML_NS, "p:canvas");
+        if (prefixedHtmlCanvas.prefix !== "p" || prefixedHtmlCanvas.localName !== "canvas" ||
+            prefixedHtmlCanvas.tagName !== "P:CANVAS" || prefixedHtmlCanvas.namespaceURI !== XHTML_NS) {
+            throw new Error("Expected prefixed XHTML canvas to preserve uppercase qualified tagName");
         }
 
         // Uppercase or non-XHTML namespace must NOT create an HTML canvas.
         const wrongCase = document.createElementNS(XHTML_NS, "CANVAS");
-        if (wrongCase.getContext("webgpu") !== null || wrongCase.localName !== "CANVAS") {
+        if (wrongCase.getContext("2d") !== null || wrongCase.getContext("webgpu") !== null ||
+            wrongCase.localName !== "CANVAS" || wrongCase.tagName !== "CANVAS") {
             throw new Error("Expected createElementNS(XHTML_NS, 'CANVAS') to be case-sensitive");
         }
         const svgCanvas = document.createElementNS(SVG_NS, "canvas");
-        if (svgCanvas.getContext("webgpu") !== null || svgCanvas.namespaceURI !== SVG_NS) {
+        if (svgCanvas.getContext("2d") !== null || svgCanvas.getContext("webgpu") !== null ||
+            svgCanvas.namespaceURI !== SVG_NS) {
             throw new Error("Expected createElementNS(SVG_NS, 'canvas') not to create an HTML canvas");
         }
         const nullNsCanvas = document.createElementNS(null, "canvas");
-        if (nullNsCanvas.getContext("webgpu") !== null || nullNsCanvas.namespaceURI !== null) {
+        if (nullNsCanvas.getContext("2d") !== null || nullNsCanvas.getContext("webgpu") !== null ||
+            nullNsCanvas.namespaceURI !== null) {
             throw new Error("Expected createElementNS(null, 'canvas') not to create an HTML canvas");
         }
 
-        // Error handling per DOM §4.5.
+        // Error handling per DOM §4.5 (validate QName and reserved namespace bindings before factory dispatch).
         let threwArgs = false;
         try { document.createElementNS(XHTML_NS); } catch (e) { threwArgs = e instanceof TypeError; }
         if (!threwArgs) {
             throw new Error("Expected TypeError when createElementNS is called with fewer than 2 arguments");
         }
-        let threwNs = false;
-        try { document.createElementNS(null, "svg:rect"); } catch (e) { threwNs = e && e.name === "NamespaceError"; }
-        if (!threwNs) {
-            throw new Error("Expected NamespaceError for prefixed qualifiedName with null namespace");
+        for (const badName of ["", "bad name", "1invalid", ":foo", "foo:", "a:b:c"]) {
+            let threwInvalidChar = false;
+            try {
+                document.createElementNS(XHTML_NS, badName);
+            } catch (e) {
+                threwInvalidChar = e && e.name === "InvalidCharacterError";
+            }
+            if (!threwInvalidChar) {
+                throw new Error("Expected InvalidCharacterError for qualifiedName: " + JSON.stringify(badName));
+            }
+        }
+        for (const [ns, qname] of [
+            [null, "svg:rect"],
+            [XHTML_NS, "xml:canvas"],
+            [XHTML_NS, "xmlns"],
+            [XHTML_NS, "xmlns:a"],
+            [XMLNS_NS, "canvas"],
+        ]) {
+            let threwNs = false;
+            try {
+                document.createElementNS(ns, qname);
+            } catch (e) {
+                threwNs = e && e.name === "NamespaceError";
+            }
+            if (!threwNs) {
+                throw new Error("Expected NamespaceError for (" + ns + ", " + qname + ")");
+            }
+        }
+        // Valid xml/xmlns namespace bindings succeed.
+        const xmlEl = document.createElementNS(XML_NS, "xml:lang");
+        if (xmlEl.prefix !== "xml" || xmlEl.localName !== "lang" || xmlEl.namespaceURI !== XML_NS) {
+            throw new Error("Expected valid xml: prefix with XML namespace to succeed");
         }
     )JS");
+
+    // Partial host document: derive missing visibilityState from hidden: true.
+    RunWebGPUTestWithPreInit(
+        "globalThis.document = { hidden: true };",
+        R"JS(
+            "use strict";
+            if (document.hidden !== true || document.visibilityState !== "hidden") {
+                throw new Error("Expected visibilityState='hidden' derived from host hidden=true, got " +
+                    document.hidden + "/" + document.visibilityState);
+            }
+        )JS");
+
+    // Partial host document: derive missing hidden from visibilityState: "hidden".
+    RunWebGPUTestWithPreInit(
+        "globalThis.document = { visibilityState: 'hidden' };",
+        R"JS(
+            "use strict";
+            if (document.hidden !== true || document.visibilityState !== "hidden") {
+                throw new Error("Expected hidden=true derived from host visibilityState='hidden', got " +
+                    document.hidden + "/" + document.visibilityState);
+            }
+        )JS");
 }
 
-// WebGPU §4.2 WGSLLanguageFeatures (setlike<DOMString>) / WebGPU CTS webgpu:idl
+// WebGPU §4.2 WGSLLanguageFeatures (readonly setlike<DOMString>) / WebGPU CTS webgpu:idl
 TEST(NativeWebGPU, WgslLanguageFeaturesIsIterableSetLike)
 {
     RunWebGPUTest(R"JS(
@@ -269,7 +350,25 @@ TEST(NativeWebGPU, WgslLanguageFeaturesIsIterableSetLike)
             typeof features.entries !== "function" ||
             typeof features[Symbol.iterator] !== "function" ||
             typeof features.size !== "number") {
-            throw new Error("Expected navigator.gpu.wgslLanguageFeatures to implement setlike<DOMString>");
+            throw new Error("Expected navigator.gpu.wgslLanguageFeatures to implement readonly setlike<DOMString>");
+        }
+        // Must be read-only: no mutating Set methods and frozen view.
+        if ("add" in features || "delete" in features || "clear" in features) {
+            throw new Error("Expected navigator.gpu.wgslLanguageFeatures to omit mutating Set methods");
+        }
+        let threwOnMutate = false;
+        try {
+            features.size = 0;
+        } catch (e) {
+            threwOnMutate = e instanceof TypeError;
+        }
+        if (!threwOnMutate) {
+            throw new Error("Expected mutating wgslLanguageFeatures.size to throw TypeError in strict mode");
+        }
+        // Dawn unconditionally supports standard WGSL language features such as
+        // readonly_and_readwrite_storage_textures; verify non-empty reported capabilities.
+        if (features.size === 0 || !features.has("readonly_and_readwrite_storage_textures")) {
+            throw new Error("Expected Dawn to report readonly_and_readwrite_storage_textures in wgslLanguageFeatures");
         }
         const spread = [...features];
         if (spread.length !== features.size) {
@@ -281,8 +380,8 @@ TEST(NativeWebGPU, WgslLanguageFeaturesIsIterableSetLike)
             }
         }
         let seen = 0;
-        features.forEach((value, key) => {
-            if (value !== key || !features.has(value)) {
+        features.forEach((value, key, collection) => {
+            if (value !== key || !features.has(value) || collection !== features) {
                 throw new Error("Inconsistent wgslLanguageFeatures.forEach entry");
             }
             ++seen;
