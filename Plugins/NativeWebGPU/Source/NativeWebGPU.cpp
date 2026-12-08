@@ -3669,31 +3669,8 @@ namespace Babylon::Plugins::NativeWebGPU
                     }
                 }
 
-                Napi::Value tmVal = desc.Get("toneMapping");
-                if (!IsNullish(tmVal))
-                {
-                    if (!tmVal.IsObject())
-                    {
-                        throw Napi::TypeError::New(env, "GPUCanvasContext.configure: configuration.toneMapping must be an object");
-                    }
-                    Napi::Value modeVal = tmVal.As<Napi::Object>().Get("mode");
-                    if (!modeVal.IsUndefined())
-                    {
-                        if (!modeVal.IsString())
-                        {
-                            throw Napi::TypeError::New(env, "GPUCanvasContext.configure: toneMapping.mode must be a string");
-                        }
-                        const std::string toneMappingMode = modeVal.As<Napi::String>().Utf8Value();
-                        if (toneMappingMode == "extended")
-                        {
-                            throw MakeNotSupportedError(env, "GPUCanvasContext.configure: toneMapping.mode 'extended' is not supported");
-                        }
-                        if (toneMappingMode != "standard")
-                        {
-                            throw Napi::TypeError::New(env, "GPUCanvasContext.configure: invalid toneMapping.mode '" + toneMappingMode + "'");
-                        }
-                    }
-                }
+                // Tone mapping is not supported on this surface, so per WebGPU spec the
+                // dictionary member is omitted from getConfiguration() and ignored in configure().
 
                 std::string alphaMode = "opaque";
                 Napi::Value amVal = desc.Get("alphaMode");
