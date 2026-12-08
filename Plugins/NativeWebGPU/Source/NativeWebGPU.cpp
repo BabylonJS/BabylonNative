@@ -3684,7 +3684,8 @@ namespace Babylon::Plugins::NativeWebGPU
                 g_state.surfaceFormat = f;
                 g_surfaceUsage = WGPUTextureUsage(requestedUsage | static_cast<uint32_t>(WGPUTextureUsage_CopySrc));
                 g_surfaceAlphaMode = (alphaMode == "premultiplied")
-                    ? WGPUCompositeAlphaMode_Premultiplied : WGPUCompositeAlphaMode_Opaque;
+                                         ? WGPUCompositeAlphaMode_Premultiplied
+                                         : WGPUCompositeAlphaMode_Opaque;
 
                 g_surfaceConfig.device = Napi::Persistent(devVal.As<Napi::Object>());
                 g_surfaceConfig.requestedUsage = requestedUsage;
