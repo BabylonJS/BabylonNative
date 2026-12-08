@@ -84,6 +84,7 @@ set(SOURCES
     "Source/Tests.ShaderCompilation.cpp"
     "Source/Tests.ShaderCompilation.FragCoord.cpp"
     "Source/Tests.UniformPadding.cpp"
+    "Source/Tests.Window.cpp"
     "Source/Helpers.h"
     "Source/DeviceImplTestAccess.h"
     "Source/Helpers.${GRAPHICS_API}.${BABYLON_NATIVE_PLATFORM_IMPL_EXT}")

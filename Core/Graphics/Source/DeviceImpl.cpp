@@ -262,10 +262,19 @@ namespace Babylon::Graphics
 
     DeviceImpl& DeviceImpl::GetFromJavaScript(Napi::Env env)
     {
-        return *JsRuntime::NativeObject::GetFromJavaScript(env)
-                    .Get(JS_GRAPHICS_NAME)
-                    .As<Napi::External<DeviceImpl>>()
-                    .Data();
+        Napi::Value value{JsRuntime::NativeObject::GetFromJavaScript(env).Get(JS_GRAPHICS_NAME)};
+        if (!value.IsExternal())
+        {
+            throw Napi::Error::New(env, "Graphics device is not initialized.");
+        }
+
+        auto* impl{value.As<Napi::External<DeviceImpl>>().Data()};
+        if (impl == nullptr)
+        {
+            throw Napi::Error::New(env, "Graphics device is not initialized.");
+        }
+
+        return *impl;
     }
 
     Napi::Value DeviceImpl::CreateContext(Napi::Env env)
