@@ -201,8 +201,10 @@ namespace Babylon::Graphics
     {
         std::scoped_lock lock{m_state.Mutex};
 
-        // Everything that can throw runs before the window is retained, so a failure leaves the
-        // device's references unchanged.
+        // The pixel-ratio query and the RetiredWindows reservation run before the window is
+        // retained, so if either throws, the device's references are unchanged.
+        // ConfigureBgfxSwapChain runs after the new window is current and can also throw (Vulkan
+        // on X11, when XOpenDisplay fails).
         const float devicePixelRatio = Babylon::Graphics::GetDevicePixelRatio(window);
         if (window != m_state.Window)
         {
