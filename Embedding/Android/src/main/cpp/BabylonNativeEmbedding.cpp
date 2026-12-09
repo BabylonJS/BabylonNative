@@ -79,8 +79,8 @@ namespace
     // layer owns this reference for the View's lifetime. The window is
     // declared BEFORE the View so it's released AFTER the View is
     // destroyed. The Runtime's Device stays bound to the window until the
-    // next View attaches, which is safe only because Graphics::Device holds
-    // its own ANativeWindow reference on Android.
+    // next View attaches and renders a frame; the Runtime holds its own
+    // ANativeWindow reference for that time.
     struct AndroidView
     {
         AndroidView(Runtime& runtime, std::unique_ptr<ANativeWindow, NativeWindowRelease> nativeWindow)

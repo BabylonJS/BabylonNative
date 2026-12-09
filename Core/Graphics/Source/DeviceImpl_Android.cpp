@@ -20,12 +20,14 @@ namespace Babylon::Graphics
         }
     }
 
-    void DeviceImpl::ReleaseWindow(WindowT window)
+    bool DeviceImpl::ReleaseWindow(WindowT window)
     {
+        // ANativeWindow has no reference count query, so misuse can't be detected here.
         if (window != nullptr)
         {
             ANativeWindow_release(window);
         }
+        return false;
     }
 
     void DeviceImpl::ConfigureBgfxRenderType(bgfx::Init& init)

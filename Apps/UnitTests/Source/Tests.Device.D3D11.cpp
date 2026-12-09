@@ -3,6 +3,7 @@
 #include <Babylon/Graphics/Device.h>
 
 #include "Helpers.h"
+#include "DeviceImplTestAccess.h"
 
 #include <winrt/base.h>
 
@@ -69,6 +70,9 @@ namespace
 
 TEST(Device, BackBuffer)
 {
+    // The caller keeps the device and every view alive past the device, so none may be reported.
+    Babylon::Graphics::ReleasedByCallerReports reports;
+
     winrt::com_ptr<ID3D11Device> d3dDevice = CreateDevice();
 
     constexpr SIZE dimensions[] = {
@@ -92,17 +96,50 @@ TEST(Device, BackBuffer)
     config.Width = dimensions[0].cx;
     config.Height = dimensions[0].cy;
 
-    Babylon::Graphics::Device device{config};
-
-    for (size_t i = 1; i < std::size(dimensions); ++i)
     {
-        device.StartRenderingCurrentFrame();
+        Babylon::Graphics::Device device{config};
 
-        device.UpdateBackBuffer(renderTargetTextures[i].View.get());
-        device.UpdateSize(dimensions[i].cx, dimensions[i].cy);
+        for (size_t i = 1; i < std::size(dimensions); ++i)
+        {
+            device.StartRenderingCurrentFrame();
 
-        device.FinishRenderingCurrentFrame();
+            device.UpdateBackBuffer(renderTargetTextures[i].View.get());
+            device.UpdateSize(dimensions[i].cx, dimensions[i].cy);
+
+            device.FinishRenderingCurrentFrame();
+        }
     }
+
+    EXPECT_EQ(reports.Total(), 0u);
+}
+
+// The device keeps its own reference on Configuration::Device, so a device the caller releases
+// too early stays alive, and the device reports the misuse when it drops the last reference.
+TEST(Device, ReportsDeviceReleasedByCaller)
+{
+    using CallerObject = Babylon::Graphics::ReleasedByCallerReports::CallerObject;
+    Babylon::Graphics::ReleasedByCallerReports reports;
+
+    winrt::com_ptr<ID3D11Device> d3dDevice = CreateDevice();
+
+    Babylon::Graphics::Configuration config{};
+    config.Device = d3dDevice.get();
+    config.Width = 32;
+    config.Height = 24;
+
+    {
+        Babylon::Graphics::Device device{config};
+        device.StartRenderingCurrentFrame();
+        device.FinishRenderingCurrentFrame();
+
+        d3dDevice = nullptr;
+        device.StartRenderingCurrentFrame();
+        device.FinishRenderingCurrentFrame();
+        EXPECT_EQ(reports.Total(), 0u);
+    }
+
+    EXPECT_EQ(reports.Count(CallerObject::Device), 1u);
+    EXPECT_EQ(reports.Total(), 1u);
 }
 
 // Verifies that UpdateDevice throws when called while rendering is enabled.

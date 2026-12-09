@@ -7,6 +7,7 @@
 #include <Babylon/Graphics/Texture.h>
 
 #include "Helpers.h"
+#include "DeviceImplTestAccess.h"
 
 #include <winrt/base.h>
 
@@ -286,6 +287,9 @@ namespace
 
 TEST(Device, ExternalBackBufferCaptureAndUpdate)
 {
+    using CallerObject = Babylon::Graphics::ReleasedByCallerReports::CallerObject;
+    Babylon::Graphics::ReleasedByCallerReports reports;
+
     winrt::com_ptr<ID3D11Device> d3dDevice = CreateDevice();
     auto first = CreateTestRenderTargetTexture(
         d3dDevice.get(),
@@ -300,20 +304,30 @@ TEST(Device, ExternalBackBufferCaptureAndUpdate)
     config.Width = 64;
     config.Height = 48;
 
-    Babylon::Graphics::Device device{config};
-    Babylon::AppRuntime runtime{};
-    auto& context = GetContext(device, runtime);
+    {
+        Babylon::Graphics::Device device{config};
+        Babylon::AppRuntime runtime{};
+        auto& context = GetContext(device, runtime);
 
-    first = {};
-    ExpectSolidColor(ClearAndCapture(device, context, 0x2050a0ff), 64, 48, 0x2050a0ff);
+        // Releasing the views while the device uses them breaks the lifetime contract. The
+        // device's own references keep them alive, and it reports each one when it drops the
+        // last reference.
+        first = {};
+        ExpectSolidColor(ClearAndCapture(device, context, 0x2050a0ff), 64, 48, 0x2050a0ff);
+        EXPECT_EQ(reports.Total(), 0u);
 
-    auto second = CreateTestRenderTargetTexture(d3dDevice.get(), 32, 24);
-    device.UpdateBackBuffer(second.View.get());
-    device.UpdateSize(32, 24);
-    second = {};
-    ApplyPendingBackBufferUpdate(device);
+        auto second = CreateTestRenderTargetTexture(d3dDevice.get(), 32, 24);
+        device.UpdateBackBuffer(second.View.get());
+        device.UpdateSize(32, 24);
+        second = {};
+        ApplyPendingBackBufferUpdate(device);
+        EXPECT_EQ(reports.Count(CallerObject::BackBufferColor), 1u);
 
-    ExpectSolidColor(ClearAndCapture(device, context, 0x804020ff), 32, 24, 0x804020ff);
+        ExpectSolidColor(ClearAndCapture(device, context, 0x804020ff), 32, 24, 0x804020ff);
+    }
+
+    EXPECT_EQ(reports.Count(CallerObject::BackBufferColor), 2u);
+    EXPECT_EQ(reports.Total(), 2u);
 }
 
 TEST(Device, BackBufferPreservesViewSubresourceFormatAndDepthFlags)

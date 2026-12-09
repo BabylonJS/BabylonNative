@@ -15,8 +15,9 @@ namespace Babylon::Graphics
     {
     }
 
-    void DeviceImpl::ReleaseWindow(WindowT)
+    bool DeviceImpl::ReleaseWindow(WindowT)
     {
+        return false;
     }
 
     void DeviceImpl::ConfigureBgfxRenderType(bgfx::Init& /*init*/)
