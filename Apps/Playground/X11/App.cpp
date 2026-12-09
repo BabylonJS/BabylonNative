@@ -42,6 +42,7 @@ namespace
         {
             runtimeOptions.enableDebugTrace = *options.DebugTrace;
         }
+        runtimeOptions.vsync = options.VSync;
         runtimeOptions.log = Playground::MakeLogCallback([](std::string_view text) {
             std::cout << text << std::endl;
         });

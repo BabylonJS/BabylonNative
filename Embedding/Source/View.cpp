@@ -189,6 +189,7 @@ namespace Babylon::Embedding
             config.Width = lw;
             config.Height = lh;
             config.MSAASamples = m_runtime.m_options.msaaSamples;
+            config.VSync = m_runtime.m_options.vsync;
 
             m_runtime.m_device.emplace(config);
         }

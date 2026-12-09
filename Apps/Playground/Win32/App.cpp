@@ -100,6 +100,7 @@ namespace
         Babylon::Embedding::RuntimeOptions runtimeOptions{};
         runtimeOptions.enableDebugger = !options.Headless;
         runtimeOptions.enableDebugTrace = options.DebugTrace.value_or(true);
+        runtimeOptions.vsync = options.VSync;
         runtimeOptions.log = Playground::MakeLogCallback([](std::string_view text) {
             std::string line{text};
             line.push_back('\n');

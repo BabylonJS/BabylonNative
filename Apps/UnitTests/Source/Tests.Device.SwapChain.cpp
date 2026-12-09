@@ -7,12 +7,15 @@
 #include <Babylon/Graphics/FrameBuffer.h>
 #include <gsl/util>
 
+#include "DeviceImplTestAccess.h"
+
 #include <array>
 #include <atomic>
 #include <functional>
 #include <future>
 #include <memory>
 #include <optional>
+#include <utility>
 
 #ifdef _WIN32
 #include <Windows.h>
@@ -212,6 +215,50 @@ TEST(Device, SwapChainIsRecreatedAfterRenderingIsReenabled)
     device.DisableRendering();
     ExpectSolidColor(ClearAndCapture(device, context, 0x00ff00ff), 32, 24, 0x00ff00ff);
     EXPECT_NE(context.GetDeviceId(), id);
+}
+
+TEST(Device, VSyncFollowsConfigurationAndUpdates)
+{
+    using namespace Babylon::Graphics;
+    {
+        DeviceImpl device{g_deviceConfig};
+        EXPECT_NE(DeviceImplTestAccess::ResetFlags(device) & BGFX_RESET_VSYNC, 0u);
+    }
+
+    auto config = g_deviceConfig;
+    config.VSync = false;
+    DeviceImpl device{config};
+    const auto flags = DeviceImplTestAccess::ResetFlags(device);
+    EXPECT_EQ(flags & BGFX_RESET_VSYNC, 0u);
+
+    device.UpdateVSync(true);
+    EXPECT_EQ(DeviceImplTestAccess::ResetFlags(device), flags | BGFX_RESET_VSYNC);
+    device.UpdateVSync(false);
+    EXPECT_EQ(DeviceImplTestAccess::ResetFlags(device), flags);
+}
+
+TEST(Device, SwapChainPresentsAcrossVSyncChanges)
+{
+    auto config = g_deviceConfig;
+    config.Width = 32;
+    config.Height = 24;
+    config.VSync = false;
+    TestDevice device{config};
+    Babylon::AppRuntime runtime{};
+    auto& context = GetContext(device, runtime);
+    ExpectSolidColor(ClearAndCapture(device, context, 0xff0000ff), 32, 24, 0xff0000ff);
+    const auto id = context.GetDeviceId();
+
+    for (const auto [vsync, color] : std::array<std::pair<bool, uint32_t>, 2>{{{true, 0x00ff00ff}, {false, 0x0000ffff}}})
+    {
+        // Like other swap chain settings, the change applies at the next frame boundary.
+        device.UpdateVSync(vsync);
+        device.StartRenderingCurrentFrame();
+        device.FinishRenderingCurrentFrame();
+        ExpectSolidColor(ClearAndCapture(device, context, color), 32, 24, color);
+    }
+    EXPECT_EQ(context.GetDeviceId(), id);
+    EXPECT_FALSE(device.IsDeviceLost());
 }
 
 #if defined(_WIN32) && defined(BABYLON_NATIVE_GRAPHICS_API_D3D12) && defined(__ID3D12InfoQueue1_INTERFACE_DEFINED__)

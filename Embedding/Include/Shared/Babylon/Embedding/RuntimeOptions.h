@@ -15,6 +15,11 @@ namespace Babylon::Embedding
         // Anything else disables MSAA.
         uint8_t msaaSamples{4};
 
+        // Wait for the display's vertical sync when presenting. Turn it off
+        // to present as soon as a frame is done (offline rendering, render
+        // jobs, automated tests, benchmarks, host-paced rendering).
+        bool vsync{true};
+
         // Enable the JavaScript debugger. Only implemented for V8 and Chakra.
         bool enableDebugger{false};
 

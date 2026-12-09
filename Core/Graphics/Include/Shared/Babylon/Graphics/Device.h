@@ -57,6 +57,11 @@ namespace Babylon::Graphics
         // Format to use when creating the depth/stencil texture for the back buffer.
         // Specify DepthStencilFormat::None to not create a depth/stencil texture.
         DepthStencilFormat BackBufferDepthStencilFormat{DepthStencilFormat::Depth24Stencil8};
+
+        // When enabled, presenting waits for the display's vertical sync. Disable it to present as soon as a frame
+        // is done, for example to render offline (video frames, render jobs, automated tests), to benchmark or to
+        // pace frames in the host.
+        bool VSync{true};
     };
 
     class DeviceImpl;
@@ -111,6 +116,9 @@ namespace Babylon::Graphics
         void UpdateSize(size_t width, size_t height);
         void UpdateMSAA(uint8_t value);
         void UpdateAlphaPremultiplied(bool enabled);
+
+        // Turns waiting for vertical sync on or off. Takes effect at the next frame boundary.
+        void UpdateVSync(bool enabled);
 
 #ifdef GRAPHICS_BACK_BUFFER_SUPPORT
         // Retains the supplied views while in use. Changes take effect at the next frame boundary.

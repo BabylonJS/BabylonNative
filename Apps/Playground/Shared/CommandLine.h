@@ -17,6 +17,7 @@ struct PlaygroundOptions
     bool GenerateReferences = false;
     bool RunOnce = false;
     bool IncludeExcluded = false;
+    bool VSync = true;
 
     std::optional<bool> SaveResults;
     std::optional<bool> DebugTrace;

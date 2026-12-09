@@ -45,6 +45,10 @@ build/macOS/Apps/Playground/RelWithDebInfo/Playground.app/Contents/MacOS/Playgro
   --headless --test-index=140,159,167 app:///Scripts/validation_native.js
 ```
 
+`--no-vsync` presents frames without waiting for the display's vertical sync (the
+`VSync` setting of `Babylon::Graphics::Configuration`, `vsync` in
+`Babylon::Embedding::RuntimeOptions`), for benchmarks and other uncapped runs.
+
 Use `--list` to list tests (it implies `--headless`), or add `--include-excluded` to compare an
 excluded test against its existing reference. The runner exits nonzero on failure;
 omit the test filters to run the automatically selected suite. `--once` runs only
