@@ -274,12 +274,33 @@ namespace Babylon::Plugins
         }
 
     private:
+        uint64_t GetTextureFlags(bgfx::TextureFormat::Enum format, uint64_t flags) const override
+        {
+            // Format caps are only available once rendering starts. Validate when creating
+            // a bgfx wrapper, including replacements, rather than when retaining the native texture.
+            if ((flags & BGFX_TEXTURE_RT) != 0 &&
+                (format == bgfx::TextureFormat::Unknown ||
+                    (bgfx::getCaps()->formats[format] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER) == 0))
+            {
+                if ((flags & BGFX_TEXTURE_RT_WRITE_ONLY) != 0)
+                {
+                    throw std::runtime_error{"Render-target-only external textures require framebuffer format support"};
+                }
+                flags &= ~BGFX_TEXTURE_RT;
+            }
+            return flags;
+        }
+
         static void GetInfo(Graphics::TextureT ptr, std::optional<Graphics::TextureFormatT> overrideFormat, Info& info)
         {
             if (ptr->textureType() != MTL::TextureType2D && ptr->textureType() != MTL::TextureType2DMultisample)
             {
                 throw std::runtime_error{"Unsupported texture type"};
             }
+
+            const auto usage = ptr->usage();
+            const bool unrestricted = usage == MTL::TextureUsageUnknown;
+            const bool sampled = !ptr->isFramebufferOnly() && (unrestricted || (usage & MTL::TextureUsageShaderRead) != 0);
 
             // Pinned bgfx uses imported Metal textures as resolve targets, not MSAA attachments.
             if (ptr->sampleCount() > 1)
@@ -291,11 +312,6 @@ namespace Babylon::Plugins
             info.Height = static_cast<uint16_t>(ptr->height());
             info.MipLevels = static_cast<uint16_t>(ptr->mipmapLevelCount());
             info.NumLayers = static_cast<uint16_t>(ptr->arrayLength());
-
-            if ((ptr->usage() & MTL::TextureUsageRenderTarget) != 0)
-            {
-                info.Flags |= BGFX_TEXTURE_RT;
-            }
 
             const auto targetFormat = overrideFormat.has_value() ? overrideFormat.value() : ptr->pixelFormat();
             for (size_t i = 0; i < BX_COUNTOF(s_textureFormat); ++i)
@@ -310,6 +326,21 @@ namespace Babylon::Plugins
                     }
                     break;
                 }
+            }
+
+            // Metal can expand Unknown usage to include RenderTarget even for sampled-only formats.
+            const bool renderTarget = unrestricted || (usage & MTL::TextureUsageRenderTarget) != 0;
+            if (!sampled)
+            {
+                if (!renderTarget)
+                {
+                    throw std::runtime_error{"Render-target-only external textures require render-target usage"};
+                }
+                info.Flags |= BGFX_TEXTURE_RT_WRITE_ONLY;
+            }
+            if (renderTarget)
+            {
+                info.Flags |= BGFX_TEXTURE_RT;
             }
         }
 

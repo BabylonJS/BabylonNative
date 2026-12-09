@@ -200,6 +200,11 @@ namespace Babylon::Plugins
                 throw std::runtime_error{"Unsupported texture type"};
             }
 
+            if ((desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) != 0)
+            {
+                throw std::runtime_error{"Direct3D 12 resources with D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE are not supported"};
+            }
+
             info.Width = static_cast<uint16_t>(desc.Width);
             info.Height = static_cast<uint16_t>(desc.Height);
             info.MipLevels = static_cast<uint16_t>(desc.MipLevels);
