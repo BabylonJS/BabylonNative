@@ -330,8 +330,42 @@ TEST(Device, ExternalBackBufferCaptureAndUpdate)
     EXPECT_EQ(reports.Total(), 2u);
 }
 
+// The device keeps its own reference on Configuration::Device, so a device the caller releases
+// too early stays alive, and the device reports the misuse when it drops the last reference.
+// This lives here rather than in Tests.Device.D3D11.cpp because the install test also builds that
+// file, against the public headers only.
+TEST(Device, ReportsDeviceReleasedByCaller)
+{
+    using CallerObject = Babylon::Graphics::ReleasedByCallerReports::CallerObject;
+    Babylon::Graphics::ReleasedByCallerReports reports;
+
+    winrt::com_ptr<ID3D11Device> d3dDevice = CreateDevice();
+
+    Babylon::Graphics::Configuration config{};
+    config.Device = d3dDevice.get();
+    config.Width = 32;
+    config.Height = 24;
+
+    {
+        Babylon::Graphics::Device device{config};
+        device.StartRenderingCurrentFrame();
+        device.FinishRenderingCurrentFrame();
+
+        d3dDevice = nullptr;
+        device.StartRenderingCurrentFrame();
+        device.FinishRenderingCurrentFrame();
+        EXPECT_EQ(reports.Total(), 0u);
+    }
+
+    EXPECT_EQ(reports.Count(CallerObject::Device), 1u);
+    EXPECT_EQ(reports.Total(), 1u);
+}
+
 TEST(Device, BackBufferPreservesViewSubresourceFormatAndDepthFlags)
 {
+    // The caller keeps the device and both views alive past the device, so none may be reported.
+    Babylon::Graphics::ReleasedByCallerReports reports;
+
     winrt::com_ptr<ID3D11Device> d3dDevice = CreateDevice();
     auto color = CreateArrayMipRenderTarget(d3dDevice.get());
     auto depth = CreateArrayMipDepthTexture(d3dDevice.get());
@@ -347,10 +381,13 @@ TEST(Device, BackBufferPreservesViewSubresourceFormatAndDepthFlags)
     config.Width = 16;
     config.Height = 8;
 
-    Babylon::Graphics::Device device{config};
-    Babylon::AppRuntime runtime{};
-    auto& context = GetContext(device, runtime);
-    ExpectSolidColor(ClearAndCapture(device, context, 0xff0000ff), 16, 8, 0xff0000ff);
+    {
+        Babylon::Graphics::Device device{config};
+        Babylon::AppRuntime runtime{};
+        auto& context = GetContext(device, runtime);
+        ExpectSolidColor(ClearAndCapture(device, context, 0xff0000ff), 16, 8, 0xff0000ff);
+    }
+    EXPECT_EQ(reports.Total(), 0u);
 
     ExpectSolidColor(ReadArrayMip(d3dDevice.get(), color.Texture.get(), 0), 16, 8, 0x00ff00ff);
     ExpectSolidColor(ReadArrayMip(d3dDevice.get(), color.Texture.get(), 1), 16, 8, 0xff0000ff);
