@@ -46,6 +46,7 @@ struct napi_env__ {
   JSValueRef arraybuffer_transfer{};
   JSValueRef arraybuffer_detached_getter{};
   JSValueRef arraybuffer_slice{};
+  JSObjectRef to_number_function{};
 
   // Escapable scope bookkeeping: token -> whether that scope has escaped. Values
   // are rooted by the engine rather than by a scope here, so this exists only to
@@ -71,6 +72,7 @@ struct napi_env__ {
     init_is_bigint_function();
     init_bigint_intrinsics();
     init_arraybuffer_intrinsics();
+    init_to_number_function();
   }
 
   ~napi_env__() {
@@ -79,6 +81,7 @@ struct napi_env__ {
       instance_data_finalize_cb(this, instance_data, instance_data_finalize_hint);
     }
     deinit_refs();
+    deinit_symbol(to_number_function);
     deinit_symbol(arraybuffer_slice);
     deinit_symbol(arraybuffer_detached_getter);
     deinit_symbol(arraybuffer_transfer);
@@ -122,6 +125,7 @@ struct napi_env__ {
   void init_is_bigint_function();
   void init_bigint_intrinsics();
   void init_arraybuffer_intrinsics();
+  void init_to_number_function();
   void deinit_symbol(JSValueRef symbol);
 };
 
