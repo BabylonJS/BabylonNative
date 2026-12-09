@@ -15,8 +15,8 @@ jobs:
           path: test-artifacts
       - uses: actions/download-artifact@v7
         with:
-          pattern: UnitTests-Android-BabylonNative-*
-          path: babylon-native-test-artifacts
+          name: UnitTests-Android-BabylonNative-V8
+          path: babylon-native-test-artifacts/UnitTests-Android-BabylonNative-V8
       - name: Enable emulator acceleration
         run: sudo chmod 0666 /dev/kvm
       - name: Identify emulator image
