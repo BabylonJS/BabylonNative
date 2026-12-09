@@ -194,7 +194,7 @@ jobs:
   # The Win32 job runs the WebGPU validation tests, so it must use the V8 JS
   # engine: the NativeWebGPU bootstrap (navigator.gpu + WebGPUEngine init +
   # NativeEngine aliasing, and the glslang/twgsl WASM shader-translation helpers)
-  # relies on V8 semantics and fails on the Win32 default (ChakraCore) with
+  # relies on V8 semantics and fails on the Win32 default (Chakra) with
   # "TypeError: Object doesn't support this action".
   Win32_x64_NativeWebGPU:
     uses: ./.github/workflows/build-win32.yml

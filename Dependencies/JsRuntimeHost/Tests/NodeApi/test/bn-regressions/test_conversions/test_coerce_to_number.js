@@ -10,9 +10,10 @@ const test = require(`../../js-native-api/test_conversions/build/${common.buildT
 // it is excluded on several engines for unrelated defects. Cases from test262
 // test/built-ins/isNaN/return-abrupt-from-tonumber-number-symbol.js and
 // test/language/expressions/unary-plus/bigint-throws.js.
-assert.throws(() => test.toNumber(Symbol('test')), TypeError);
+const isTypeError = error => error instanceof TypeError;
+assert.throws(() => test.toNumber(Symbol('test')), isTypeError);
 assert.strictEqual(test.toNumber({ valueOf() { return -0; } }), -0);
 if (typeof BigInt === 'function') {
-  assert.throws(() => test.toNumber(BigInt(1)), TypeError);
-  assert.throws(() => test.toNumber(Object(BigInt(1))), TypeError);
+  assert.throws(() => test.toNumber(BigInt(1)), isTypeError);
+  assert.throws(() => test.toNumber(Object(BigInt(1))), isTypeError);
 }

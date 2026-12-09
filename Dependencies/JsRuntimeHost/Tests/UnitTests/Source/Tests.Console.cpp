@@ -162,6 +162,31 @@ TEST(Console, NumberSubstitutionsGiveNaNForSymbol)
     )JS"), "");
 }
 
+TEST(Console, FormattingUsesIntrinsicsCapturedAtInitialization)
+{
+    EXPECT_EQ(EvaluateFormatChecks(R"JS(
+        const reject = () => { throw new Error("replaced intrinsic called"); };
+        const nativeString = String;
+        const nativeParseInt = parseInt;
+        const nativeParseFloat = parseFloat;
+        try {
+            String = reject;
+            parseInt = reject;
+            parseFloat = reject;
+            check("%d", "integer", "42px", "42");
+            check("%i", "integer", "42px", "42");
+            check("%f", "fraction", "1.5px", "1.5");
+            check("%s", "number", 42, "42");
+            check("%s", "object", { toString() { return "object"; } }, "object");
+            check("%s", "symbol", Symbol("label"), "Symbol(label)");
+        } finally {
+            String = nativeString;
+            parseInt = nativeParseInt;
+            parseFloat = nativeParseFloat;
+        }
+    )JS"), "");
+}
+
 // Formatter converts %s with %String%(current), which gives a Symbol's description where ToString throws.
 TEST(Console, StringSubstitutionsConvertWithString)
 {
