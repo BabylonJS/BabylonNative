@@ -59,6 +59,10 @@ jobs:
             sudo apt-get install -y libx11-xcb-dev
           fi
 
+      - name: Node-API-JSI configure test
+        if: ${{ !inputs.nativewebgpu && inputs.graphics-api == 'OpenGL' && inputs.js-engine == 'JavaScriptCore' && inputs.cc == 'clang' }}
+        run: cmake -G Ninja -S Dependencies/JsRuntimeHost/Tests/NodeApiJsiConfigure -B build/NodeApiJsiConfigure
+
       # Compiler cache. PRs only restore (they can read the cache saved by master pushes);
       # only master pushes save, so PR runs don't churn the repository cache quota.
       - name: Restore ccache
