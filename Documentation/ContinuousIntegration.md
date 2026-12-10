@@ -105,7 +105,10 @@ These features are multiplatform and the code can be found here : `Apps\Validati
 
 ## The test script
 
-The native runner reuses its engine between scenes. Cleanup disables reverse depth
+The native runner reuses its engine between scenes, while the browser harness loads a fresh
+page for every test. After every test, cleanup disposes every scene left on the engine,
+releases every texture still in the engine's texture cache (except the engine's own
+placeholder textures), and restores the Draco decoder and encoder defaults. It also disables reverse depth
 and explicitly restores the native `LEQUAL` depth comparison with
 `engine.setDepthFunctionToLessOrEqual()`, along with resetting stencil and scissor state.
 
