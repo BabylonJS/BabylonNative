@@ -806,12 +806,11 @@
         done(false);
     }
 
-    // The browser harness loads a fresh page for every test; release what the test left on the
-    // reused engine and globals so it cannot change later tests.
+    // The browser harness creates and disposes an engine for every test; this runner reuses one.
+    // Release what the test left on the reused engine and globals so it cannot change later tests.
     function releaseTestState() {
-        // The texture cache matches by URL and ignores load-time options, so a texture the test
-        // left behind could be reused with the wrong options. Keep the engine's own placeholder
-        // textures; the engine still references them.
+        // Clearing the texture cache prevents later tests from reusing textures this test loaded.
+        // Keep the engine's own placeholder textures; the engine still references them.
         const engineTextures = [engine._emptyTexture, engine._emptyCubeTexture, engine._emptyTexture3D, engine._emptyTexture2DArray];
         const cachedTextures = engine.getLoadedTexturesCache().slice();
         for (let i = cachedTextures.length - 1; i >= 0; --i) {
