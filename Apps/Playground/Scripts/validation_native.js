@@ -67,8 +67,6 @@
         "undeclared-name": "declare `name` for the example code",
         // Example captures effect-layer output before its render targets were submitted once.
         "prime-effect-layers": "render one extra frame before capture when effect layers exist",
-        // Example leaves textures or Draco state behind for later tests.
-        "leak-cleanup": "release leaked textures and reset Draco after the test",
         // Example starts an async model or node material load in createScene without awaiting it.
         "wait-for-import": "wait for loader promises started by createScene before rendering",
         // Example clears opaque but writes alpha < 1 that the browser would composite.
@@ -808,37 +806,20 @@
         done(false);
     }
 
-    function hasDracoStateChanged() {
-        function configChanged(current, saved) {
-            const keys = Object.keys(Object.assign({}, current, saved));
-            for (let i = 0; i < keys.length; ++i) {
-                if (current[keys[i]] !== saved[keys[i]]) {
-                    return true;
-                }
+    // The browser harness creates and disposes an engine for every test; this runner reuses one.
+    // Release what the test left on the reused engine and globals so it cannot change later tests.
+    function releaseTestState() {
+        // Clearing the texture cache prevents later tests from reusing textures this test loaded.
+        // Keep the engine's own placeholder textures; the engine still references them.
+        const engineTextures = [engine._emptyTexture, engine._emptyCubeTexture, engine._emptyTexture3D, engine._emptyTexture2DArray];
+        const cachedTextures = engine.getLoadedTexturesCache().slice();
+        for (let i = cachedTextures.length - 1; i >= 0; --i) {
+            if (engineTextures.indexOf(cachedTextures[i]) === -1) {
+                engine._releaseTexture(cachedTextures[i]);
             }
-            return false;
         }
-        return BABYLON.DracoCompression.DefaultNumWorkers !== dracoDefaultNumWorkers ||
-            configChanged(BABYLON.DracoDecoder.DefaultConfiguration, dracoDecoderConfiguration) ||
-            configChanged(BABYLON.DracoEncoder.DefaultConfiguration, dracoEncoderConfiguration) ||
-            globalThis.DracoDecoderModule !== dracoDecoderModule ||
-            globalThis.DracoEncoderModule !== dracoEncoderModule;
-    }
-
-    // leak-cleanup: release state the example left behind so it cannot change later tests.
-    function cleanupLeaks(test) {
-        let leaked = false;
-
-        // Cache keys omit load-time options; leaked textures can change later tests.
-        const leakedTextures = engine.getLoadedTexturesCache();
-        leaked = leaked || leakedTextures.length > 0;
-        for (let i = leakedTextures.length - 1; i >= 0; --i) {
-            engine._releaseTexture(leakedTextures[i]);
-        }
-        engine.clearInternalTexturesCache();
 
         // Each scene must load matching Draco JS/WASM modules, not reuse another scene's factory.
-        leaked = leaked || hasDracoStateChanged();
         BABYLON.DracoCompression.ResetDefault();
         BABYLON.DracoDecoder.ResetDefault();
         BABYLON.DracoEncoder.ResetDefault();
@@ -847,10 +828,6 @@
         BABYLON.DracoEncoder.DefaultConfiguration = Object.assign({}, dracoEncoderConfiguration);
         globalThis.DracoDecoderModule = dracoDecoderModule;
         globalThis.DracoEncoderModule = dracoEncoderModule;
-
-        if (leaked) {
-            noteWorkaround(test, "leak-cleanup");
-        }
     }
 
     // Reset the reused engine between tests.
@@ -887,9 +864,7 @@
             try { strayScenes[i].dispose(); } catch (e) { console.error(e); }
         }
 
-        if (hasWorkaround(test, "leak-cleanup")) {
-            cleanupLeaks(test);
-        }
+        releaseTestState();
 
         engine.setHardwareScalingLevel(1);
 
