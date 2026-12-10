@@ -338,6 +338,9 @@ TEST(Device, HeadlessNoopDoesNotReportDeviceLoss)
 // Verifies UpdateDevice replaces the active graphics device after a DisableRendering / EnableRendering cycle.
 TEST(Device, UpdateDevice)
 {
+    // The caller keeps both devices alive past the device, so neither may be reported.
+    Babylon::Graphics::ReleasedByCallerReports reports;
+
     Babylon::Graphics::DeviceT deviceA = Helpers::CreateDevice();
     ASSERT_NE(deviceA, nullptr);
 
@@ -377,6 +380,8 @@ TEST(Device, UpdateDevice)
         // same singleton pointer on successive calls so distinctness is not assertable. On D3D11
         // distinctness holds but exercising it does not add value over the EXPECT_EQ above.
     }   // Babylon::Graphics::Device destructs here, calling DisableRendering on deviceB.
+
+    EXPECT_EQ(reports.Total(), 0u);
 
     Helpers::DestroyDevice(deviceB);
     Helpers::DestroyDevice(deviceA);

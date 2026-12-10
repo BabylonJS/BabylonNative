@@ -108,6 +108,7 @@ endif()
 
 if(GRAPHICS_API STREQUAL "Metal")
     set(SOURCES ${SOURCES}
+        "Source/Tests.Device.Metal.mm"
         "Source/Tests.ExternalTexture.Metal.cpp")
 endif()
 

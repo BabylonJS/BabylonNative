@@ -16,11 +16,13 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <tuple>
 #include <unordered_map>
+#include <vector>
 
 #ifdef GRAPHICS_BACK_BUFFER_SUPPORT
 #include <winrt/base.h>
@@ -31,6 +33,15 @@ namespace Babylon::Graphics
     class DeviceImpl
     {
     public:
+        // Native objects the caller keeps alive while the device uses them (see Device.h).
+        enum class CallerObject
+        {
+            Window,
+            Device,
+            BackBufferColor,
+            BackBufferDepthStencil,
+        };
+
         DeviceImpl(const Configuration& config);
         virtual ~DeviceImpl();
 
@@ -138,6 +149,8 @@ namespace Babylon::Graphics
     private:
         friend class FrameCompletionScope;
         friend struct DeviceImplTestAccess;
+        friend void AcquireWindowReference(WindowT window);
+        friend void ReleaseWindowReference(WindowT window);
 
         static const bgfx::RendererType::Enum s_bgfxRenderType;
         void ConfigureBgfxSwapChain(bgfx::SwapChain& swapChain, WindowT window);
@@ -148,6 +161,38 @@ namespace Babylon::Graphics
         // window may be default-constructed (null) before UpdateWindow has run
         // (e.g. during construction), in which case there's nothing to size.
         void ResizeRenderSurface(WindowT window, uint32_t width, uint32_t height);
+
+        // Take and drop the device's reference on a reference-counted window (CAMetalLayer on
+        // Apple platforms, ANativeWindow on Android). No-ops for null and for other window types.
+        // ReleaseWindow returns true when it dropped the last reference, which means the caller
+        // released the window while the device still used it. It returns false when the platform
+        // can't tell. Implemented per platform.
+        static void RetainWindow(WindowT window);
+        static bool ReleaseWindow(WindowT window);
+
+        // Same as RetainWindow and ReleaseWindow, for the device passed in Configuration::Device and
+        // UpdateDevice (COM objects on D3D11 and D3D12, MTL::Device on Metal). No-ops for OpenGL and
+        // Vulkan. Implemented per renderer.
+        static void RetainDevice(DeviceT device);
+        static bool ReleaseDevice(DeviceT device);
+
+        // Drop the device's reference and report the object if it was the last one.
+        void ReleaseCallerWindow(WindowT window);
+        void ReleaseCallerDevice(DeviceT device);
+
+        // Reports an object the caller released while the device still used it: a debug assert,
+        // and a warning through the diagnostic output once per object kind in release builds.
+        // The device's own reference kept the object alive until then.
+        void ReportReleasedByCaller(CallerObject object);
+
+        // Receives reports instead of the assert and warning when set. Tests use it to check them.
+        static std::function<void(CallerObject)> s_releasedByCallerHook;
+
+        // Releases the windows that UpdateWindow replaced. bgfx runs on this thread, so once
+        // bgfx::frame or bgfx::shutdown returns it has executed every queued command that used
+        // them, and it holds its own reference on any window it still renders to. Call only on
+        // the render thread after bgfx::frame or bgfx::shutdown.
+        void ReleaseRetiredWindows();
 
         void UpdateBgfxState();
         void UpdateBgfxResolution();
@@ -213,10 +258,23 @@ namespace Babylon::Graphics
         void DestroyExternalBackBuffer();
         void ReadExternalBackBuffer();
 
+        // Drops one of the device's references on a back buffer view the caller supplied, and
+        // reports the view if that was the last reference.
+        template<typename ViewT>
+        void ReleaseCallerView(winrt::com_ptr<ViewT>& view, CallerObject object)
+        {
+            if (view && view.detach()->Release() == 0)
+            {
+                ReportReleasedByCaller(object);
+            }
+        }
+
         struct
         {
             winrt::com_ptr<ID3D11RenderTargetView> Color;
+            // The caller's depth view, or one the device created when only a color view is supplied.
             winrt::com_ptr<ID3D11DepthStencilView> Depth;
+            bool DepthFromCaller{};
             winrt::com_ptr<ID3D11Texture2D> ColorTexture;
             winrt::com_ptr<ID3D11Texture2D> DepthTexture;
             bgfx::FrameBufferHandle FrameBuffer{bgfx::kInvalidHandle};
@@ -235,8 +293,18 @@ namespace Babylon::Graphics
             // handle in Bgfx.InitState.swapChain is type-erased to void* and
             // can't be cast back to WindowT portably) so ResizeRenderSurface can
             // push the render resolution onto the surface. Null until
-            // UpdateWindow.
+            // UpdateWindow. The device holds a reference on it (see RetainWindow).
             WindowT Window{};
+
+            // Windows replaced while bgfx is initialized. bgfx may still have a queued
+            // createFrameBuffer that uses one of them, so their references are released by
+            // ReleaseRetiredWindows after the next bgfx::frame or bgfx::shutdown.
+            std::vector<WindowT> RetiredWindows{};
+
+            // The device from Configuration::Device or UpdateDevice, also stored in
+            // Bgfx.InitState.platformData.context. The device holds a reference on it (see
+            // RetainDevice).
+            DeviceT Device{};
 
 #ifdef GRAPHICS_BACK_BUFFER_SUPPORT
             winrt::com_ptr<ID3D11RenderTargetView> BackBufferColor;

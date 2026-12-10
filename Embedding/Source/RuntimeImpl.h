@@ -5,6 +5,7 @@
 
 #include <Babylon/AppRuntime.h>
 #include <Babylon/Graphics/Device.h>
+#include <Babylon/Graphics/DeviceQueries.h>
 #include <Babylon/ScriptLoader.h>
 
 #if BABYLON_NATIVE_POLYFILL_CANVAS
@@ -30,9 +31,56 @@
 #include <mutex>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace Babylon::Embedding
 {
+    // Holds a reference on a reference-counted window: ANativeWindow on Android, CAMetalLayer on
+    // Apple platforms, and WinRT objects through the IInspectable copy. HWND and X11 windows are
+    // stored without a reference because they can't be retained.
+    class WindowReference
+    {
+    public:
+        WindowReference() = default;
+
+        explicit WindowReference(Babylon::Graphics::WindowT window)
+            : m_window{window}
+        {
+            Babylon::Graphics::AcquireWindowReference(m_window);
+        }
+
+        WindowReference(WindowReference&& other) noexcept
+            : m_window{std::exchange(other.m_window, Babylon::Graphics::WindowT{})}
+        {
+        }
+
+        WindowReference& operator=(WindowReference&& other) noexcept
+        {
+            if (this != &other)
+            {
+                Release();
+                m_window = std::exchange(other.m_window, Babylon::Graphics::WindowT{});
+            }
+            return *this;
+        }
+
+        WindowReference(const WindowReference&) = delete;
+        WindowReference& operator=(const WindowReference&) = delete;
+
+        ~WindowReference()
+        {
+            Release();
+        }
+
+    private:
+        void Release() noexcept
+        {
+            Babylon::Graphics::ReleaseWindowReference(std::exchange(m_window, Babylon::Graphics::WindowT{}));
+        }
+
+        Babylon::Graphics::WindowT m_window{};
+    };
+
     // Internal implementation of Runtime. Lives in Source/ so View.cpp
     // can reach into it without exposing internals on the public header.
     struct RuntimeImpl
@@ -50,6 +98,14 @@ namespace Babylon::Embedding
         // serializes LoadScript / Eval / Dispatch onto that thread.
         std::optional<Babylon::AppRuntime> m_appRuntime;
         std::optional<Babylon::ScriptLoader> m_scriptLoader;
+
+        // The window the Device is bound to, and the windows it replaced that it may still use.
+        // The Device keeps rendering to its window after the View that attached it is destroyed,
+        // and stops using a replaced window when the next frame finishes, so the Runtime keeps
+        // these windows alive until then (see ViewImpl::FinishFrame). Declared before m_device so
+        // they outlive it.
+        WindowReference m_deviceWindow;
+        std::vector<WindowReference> m_replacedDeviceWindows;
 
         // Lazily constructed during the first attached View.
         std::optional<Babylon::Graphics::Device> m_device;
@@ -175,6 +231,10 @@ namespace Babylon::Embedding
         // Close the in-flight frame (called by Runtime::Suspend on 0→1
         // and by ~ViewImpl). No-op when uninitialized.
         void Suspend();
+
+        // Finish the Device's current frame, then drop the Runtime's
+        // references on the windows the Device released in it.
+        void FinishFrame();
 
         // Open a new frame (called by Runtime::Resume on 1→0). When
         // uninitialized, retries InitializeIfReady — handles the case
