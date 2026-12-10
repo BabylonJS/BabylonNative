@@ -17,6 +17,18 @@ and precompiled headers are disabled, because ccache can't cache `/Zi` or PCH co
 The Hermes and Android jobs in `nightly.yml` also use ccache, kept with the Azure
 `Cache@2` task and restored from the job's previous run.
 
+`.github/workflows/binary-size.yml` reports how a PR changes the size of the Win32
+x64 D3D11 (Chakra) `RelWithDebInfo` Playground. It builds the PR's merge base, then
+its head, in one build directory configured like the `Win32_x64_D3D11` CI job plus
+`/MAP`. It restores that job's ccache, so keep the configure options of the two in
+sync. `.github/scripts/binary-size.ps1` compares the binaries by PE section, static
+library and symbol, and the report goes to the job summary and the `binary-size`
+artifact. A change of 1% or 64 KiB gets a notice; growth or shrinkage of 5% or 1 MiB
+gets a warning. The check is advisory and never fails. It measures the CI
+configuration, which turns on `BX_CONFIG_DEBUG` and `BABYLON_DEBUG_TRACE`, so read the
+deltas rather than the absolute sizes. Run it manually (`workflow_dispatch`) to
+compare any two commits.
+
 Hermes jobs free disk space before building by removing unused hosted-runner
 toolchains through `.github/scripts/free-disk-space.ps1`. This applies to
 the nightly jobs and reusable GitHub workflows, including macOS-hosted Android
