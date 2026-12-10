@@ -637,3 +637,98 @@ TEST(NodeApi, GetPropertyNamesReportsLastErrorConsistently)
     EXPECT_TRUE(successClears.get_future().get());
 }
 #endif
+
+namespace
+{
+    // Evaluates script with toNumber() bound to Napi::Value::ToNumber. The script returns the checks that failed.
+    std::string EvaluateToNumberChecks(const char* script)
+    {
+        Babylon::AppRuntime runtime{};
+        std::promise<std::string> failures;
+
+        runtime.Dispatch([&failures, script](Napi::Env env) {
+            env.Global().Set("toNumber", Napi::Function::New(env, [](const Napi::CallbackInfo& info) -> Napi::Value {
+                return info[0].ToNumber();
+            }));
+            try
+            {
+                failures.set_value(Napi::Eval(env, (std::string{R"(
+                    const failures = [];
+                    const check = (name, actual, expected) => {
+                        if (!Object.is(actual, expected)) failures.push(name + ": " + actual);
+                    };
+                    const throws = (name, expected, value) => {
+                        try { toNumber(value); failures.push(name + ": no exception"); }
+                        catch (e) { if (!expected(e)) failures.push(name + ": " + e); }
+                    };
+                    const isTypeError = (e) => e instanceof TypeError;
+                )"} + script + "\nfailures.join('; ');").c_str(), "").As<Napi::String>().Utf8Value());
+            }
+            catch (const std::exception& e)
+            {
+                failures.set_value(e.what());
+            }
+        });
+
+        return failures.get_future().get();
+    }
+}
+
+// ECMAScript ToNumber (ECMA-262 7.1.4) of a primitive, ported from test262
+// test/language/expressions/unary-plus/{S9.3_A1_T2,S9.3_A2_T2,S9.3_A3_T2,S9.3_A4.2_T2,11.4.6-2-1,S11.4.6_A3_T3}.js.
+// Web IDL unrestricted double keeps NaN and the infinities (WPT css/geometry/DOMPoint-002.html).
+TEST(NodeApi, ToNumberConvertsPrimitives)
+{
+    EXPECT_EQ(EvaluateToNumberChecks(R"(
+        check("undefined", toNumber(undefined), NaN);
+        check("null", toNumber(null), 0);
+        check("false", toNumber(false), 0);
+        check("true", toNumber(true), 1);
+        for (const n of [NaN, 0, -0, Infinity, -Infinity, Number.MAX_VALUE, Number.MIN_VALUE, -1.3]) check(String(n), toNumber(n), n);
+        check("1/-0", 1 / toNumber(-0), -Infinity);
+        check('""', toNumber(""), 0);
+        check('"1"', toNumber("1"), 1);
+        check('"-Infinity"', toNumber("-Infinity"), -Infinity);
+        check('"x"', toNumber("x"), NaN);
+        check('"INFINITY"', toNumber("INFINITY"), NaN);
+    )"), "");
+}
+
+// ToPrimitive with hint number, ported from test262 test/language/expressions/unary-plus/{S11.4.6_A2.2_T1,
+// S11.4.6_A3_T1,S11.4.6_A3_T2,S11.4.6_A3_T5}.js and test/built-ins/isNaN/{toprimitive-valid-result,
+// toprimitive-result-is-object-throws,return-abrupt-from-tonumber-number}.js.
+TEST(NodeApi, ToNumberConvertsObjectsWithHintNumber)
+{
+    EXPECT_EQ(EvaluateToNumberChecks(R"(
+        const calls = [];
+        check("valueOf first", toNumber({valueOf() { calls.push("valueOf"); return 1; }, toString() { calls.push("toString"); return 0; }}), 1);
+        check("toString after an object", toNumber({valueOf() { calls.push("valueOf"); return {}; }, toString() { calls.push("toString"); return "2"; }}), 2);
+        check("calls", calls.join(), "valueOf,valueOf,toString");
+        check("{}", toNumber({}), NaN);
+        check("Number object", toNumber(new Number(-1.1)), -1.1);
+        check("Boolean object", toNumber(new Boolean(true)), 1);
+        const hints = [];
+        check("Symbol.toPrimitive", toNumber({[Symbol.toPrimitive](hint) { hints.push(hint); return 42; }}), 42);
+        check("hint", hints.join(), "number");
+        throws("Symbol.toPrimitive returns an object", isTypeError, {[Symbol.toPrimitive]() { return [42]; }});
+        const thrown = new RangeError("thrown by valueOf");
+        throws("valueOf throws", (e) => e === thrown, {valueOf() { throw thrown; }});
+    )"), "");
+}
+
+// ToNumber throws a TypeError for a Symbol or a BigInt, including one that ToPrimitive returns. Ported from
+// test262 test/built-ins/isNaN/{return-abrupt-from-tonumber-number-symbol,toprimitive-result-is-symbol-throws}.js
+// and test/language/expressions/unary-plus/bigint-throws.js. Number() converts a BigInt instead
+// (test/built-ins/Number/bigint-conversion.js), so it cannot stand in for ToNumber.
+TEST(NodeApi, ToNumberThrowsTypeErrorForSymbolAndBigInt)
+{
+    EXPECT_EQ(EvaluateToNumberChecks(R"(
+        throws("Symbol", isTypeError, Symbol(1));
+        throws("Symbol.toPrimitive returns a Symbol", isTypeError, {[Symbol.toPrimitive]() { return Symbol.toPrimitive; }});
+        if (typeof BigInt === "function") {
+            for (const n of ["0", "1", "-1", "1000000000000000"]) throws("BigInt " + n, isTypeError, BigInt(n));
+            throws("boxed BigInt", isTypeError, Object(BigInt(1)));
+            throws("valueOf returns a BigInt", isTypeError, {valueOf() { return BigInt(1); }});
+        }
+    )"), "");
+}

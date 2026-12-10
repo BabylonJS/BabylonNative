@@ -10,6 +10,21 @@ namespace Babylon::Graphics
         return {static_cast<DeviceT>(bgfx::getInternalData()->context)};
     }
 
+    void DeviceImpl::RetainDevice(DeviceT device)
+    {
+        if (device != nullptr)
+        {
+            device->AddRef();
+        }
+    }
+
+    bool DeviceImpl::ReleaseDevice(DeviceT device)
+    {
+        // COM counts only overcount (child objects and shared devices hold references), so 0
+        // means the device's reference was the last one.
+        return device != nullptr && device->Release() == 0;
+    }
+
     void DeviceImpl::ResizeRenderSurface(WindowT /*window*/, uint32_t /*width*/, uint32_t /*height*/)
     {
         // No-op: the swap chain size is managed elsewhere on this platform.

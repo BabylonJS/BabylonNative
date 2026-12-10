@@ -67,8 +67,6 @@
         "undeclared-name": "declare `name` for the example code",
         // Example captures effect-layer output before its render targets were submitted once.
         "prime-effect-layers": "render one extra frame before capture when effect layers exist",
-        // Example leaves textures or Draco state behind for later tests.
-        "leak-cleanup": "release leaked textures and reset Draco after the test",
         // Example starts an async model or node material load in createScene without awaiting it.
         "wait-for-import": "wait for loader promises started by createScene before rendering",
         // Example clears opaque but writes alpha < 1 that the browser would composite.
@@ -77,6 +75,11 @@
         // the defines; a cached effect can make the first check pass, so whenReadyAsync resolves
         // before the LTC download and area-lit surfaces render black.
         "wait-for-area-light-ltc": "wait for area-light LTC textures before rendering",
+        // The Babylon.js glTF TransmissionHelper classifies a new mesh two SetImmediate (1 ms timer)
+        // ticks after it is added, and scene.isReady() does not wait for it. When the timers fire
+        // after the first frame, the opaque render target misses the mesh and refraction shows only
+        // the background.
+        "wait-for-transmission-helper": "wait for the glTF transmission helper to classify every mesh before rendering",
         // Example relies on XMLHttpRequest events the native polyfill does not raise.
         "xhr-events": "raise XMLHttpRequest load events, and report URL-open failures as asynchronous error/loadend events",
         // Example loads an ES module (e.g. the SPZ decoder) through Tools.LoadScript's module path;
@@ -136,6 +139,8 @@
     const READINESS_RECONCILE_INTERVAL_MS = 100;
     // The LTC data is a network download, so bound the wait in time rather than render-loop ticks.
     const AREA_LIGHT_LTC_TIMEOUT_MS = 60 * 1000;
+    // Transmission-helper classification runs on timers, so bound the wait in time as well.
+    const TRANSMISSION_HELPER_TIMEOUT_MS = 60 * 1000;
     const utilityLayerOwners = new WeakMap();
     const dracoDecoderConfiguration = Object.assign({}, BABYLON.DracoDecoder.DefaultConfiguration);
     const dracoEncoderConfiguration = Object.assign({}, BABYLON.DracoEncoder.DefaultConfiguration);
@@ -801,37 +806,20 @@
         done(false);
     }
 
-    function hasDracoStateChanged() {
-        function configChanged(current, saved) {
-            const keys = Object.keys(Object.assign({}, current, saved));
-            for (let i = 0; i < keys.length; ++i) {
-                if (current[keys[i]] !== saved[keys[i]]) {
-                    return true;
-                }
+    // The browser harness creates and disposes an engine for every test; this runner reuses one.
+    // Release what the test left on the reused engine and globals so it cannot change later tests.
+    function releaseTestState() {
+        // Clearing the texture cache prevents later tests from reusing textures this test loaded.
+        // Keep the engine's own placeholder textures; the engine still references them.
+        const engineTextures = [engine._emptyTexture, engine._emptyCubeTexture, engine._emptyTexture3D, engine._emptyTexture2DArray];
+        const cachedTextures = engine.getLoadedTexturesCache().slice();
+        for (let i = cachedTextures.length - 1; i >= 0; --i) {
+            if (engineTextures.indexOf(cachedTextures[i]) === -1) {
+                engine._releaseTexture(cachedTextures[i]);
             }
-            return false;
         }
-        return BABYLON.DracoCompression.DefaultNumWorkers !== dracoDefaultNumWorkers ||
-            configChanged(BABYLON.DracoDecoder.DefaultConfiguration, dracoDecoderConfiguration) ||
-            configChanged(BABYLON.DracoEncoder.DefaultConfiguration, dracoEncoderConfiguration) ||
-            globalThis.DracoDecoderModule !== dracoDecoderModule ||
-            globalThis.DracoEncoderModule !== dracoEncoderModule;
-    }
-
-    // leak-cleanup: release state the example left behind so it cannot change later tests.
-    function cleanupLeaks(test) {
-        let leaked = false;
-
-        // Cache keys omit load-time options; leaked textures can change later tests.
-        const leakedTextures = engine.getLoadedTexturesCache();
-        leaked = leaked || leakedTextures.length > 0;
-        for (let i = leakedTextures.length - 1; i >= 0; --i) {
-            engine._releaseTexture(leakedTextures[i]);
-        }
-        engine.clearInternalTexturesCache();
 
         // Each scene must load matching Draco JS/WASM modules, not reuse another scene's factory.
-        leaked = leaked || hasDracoStateChanged();
         BABYLON.DracoCompression.ResetDefault();
         BABYLON.DracoDecoder.ResetDefault();
         BABYLON.DracoEncoder.ResetDefault();
@@ -840,10 +828,6 @@
         BABYLON.DracoEncoder.DefaultConfiguration = Object.assign({}, dracoEncoderConfiguration);
         globalThis.DracoDecoderModule = dracoDecoderModule;
         globalThis.DracoEncoderModule = dracoEncoderModule;
-
-        if (leaked) {
-            noteWorkaround(test, "leak-cleanup");
-        }
     }
 
     // Reset the reused engine between tests.
@@ -880,9 +864,7 @@
             try { strayScenes[i].dispose(); } catch (e) { console.error(e); }
         }
 
-        if (hasWorkaround(test, "leak-cleanup")) {
-            cleanupLeaks(test);
-        }
+        releaseTestState();
 
         engine.setHardwareScalingLevel(1);
 
@@ -962,6 +944,11 @@
 
     // BABYLON classes exposing a static ForceGLSL, discovered lazily once.
     let forceGlslOwners;
+
+    // Babylon.js's visualization config writes engine flags as true, 1 or "true".
+    function isConfigFlagSet(value) {
+        return value === true || value === 1 || value === "true";
+    }
 
     function getExclusionReason(t) {
         if (t.onlyVisual) {
@@ -1418,6 +1405,25 @@
         return true;
     }
 
+    // Used by wait-for-transmission-helper. The helper puts every mesh that has a material in its
+    // opaque or transparent cache once classified; the opaque cache is the opaque render target's
+    // render list.
+    function areTransmissionMeshesClassified(scene) {
+        const helper = scene._transmissionHelper;
+        if (!helper || !helper._opaqueMeshesCache || !helper._transparentMeshesCache) {
+            return true;
+        }
+        for (let i = 0; i < scene.meshes.length; i++) {
+            const mesh = scene.meshes[i];
+            if (mesh.material &&
+                helper._opaqueMeshesCache.indexOf(mesh) === -1 &&
+                helper._transparentMeshesCache.indexOf(mesh) === -1) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     function getConvergenceScenes(scene) {
         const scenes = [scene];
         const virtualScenes = scene.getEngine()._virtualScenes;
@@ -1466,6 +1472,8 @@
         const primeEffectLayers = hasWorkaround(test, "prime-effect-layers");
         const waitForAreaLightLtc = hasWorkaround(test, "wait-for-area-light-ltc");
         let areaLightLtcWaitStart = 0;
+        const waitForTransmissionHelper = hasWorkaround(test, "wait-for-transmission-helper");
+        let transmissionHelperWaitStart = 0;
         // Effect-layer RTTs need one submitted frame before composition, even with renderCount=1.
         let effectLayerPrimed = false;
 
@@ -1549,6 +1557,22 @@
                             evaluated = true;
                             console.error("Scene '" + (test.title || "?") + "' area-light LTC textures did not become ready within " +
                                 AREA_LIGHT_LTC_TIMEOUT_MS + " ms.");
+                            failTest(done);
+                            return;
+                        }
+                        return;
+                    }
+
+                    if (waitForTransmissionHelper && frameIndex === 0 && !areTransmissionMeshesClassified(currentScene)) {
+                        if (!transmissionHelperWaitStart) {
+                            transmissionHelperWaitStart = Date.now();
+                            noteWorkaround(test, "wait-for-transmission-helper");
+                        }
+                        if (Date.now() - transmissionHelperWaitStart >= TRANSMISSION_HELPER_TIMEOUT_MS) {
+                            stopped = true;
+                            evaluated = true;
+                            console.error("Scene '" + (test.title || "?") + "' transmission helper did not classify all meshes within " +
+                                TRANSMISSION_HELPER_TIMEOUT_MS + " ms.");
                             failTest(done);
                             return;
                         }
@@ -2066,9 +2090,16 @@
         // set engine.useReverseDepthBuffer = true; left on, every later test renders
         // with a reversed depth test and depth-sensitive tests fail (e.g. "Sample
         // depth texture" rendered black). A test that needs it re-enables it in its
-        // own createScene.
+        // own createScene, or sets useReverseDepthBuffer in config.json the way
+        // Babylon.js's visualization tests do.
         if (typeof engine.useReverseDepthBuffer !== "undefined") {
-            engine.useReverseDepthBuffer = false;
+            engine.useReverseDepthBuffer = isConfigFlagSet(test.useReverseDepthBuffer);
+        }
+
+        // WebGPU compatibility mode, set per test like Babylon.js's visualization
+        // tests (useNonCompatibilityMode) so one test can't leak it into the next.
+        if (engine.isWebGPU && typeof engine.compatibilityMode !== "undefined") {
+            engine.compatibilityMode = !isConfigFlagSet(test.useNonCompatibilityMode);
         }
 
         // Reset snapshot rendering. "FAST snapshot CPU particles" (#AW6Q7E#0)

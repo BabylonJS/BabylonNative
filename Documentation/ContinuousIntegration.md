@@ -19,6 +19,18 @@ The Hermes and Android jobs in `nightly.yml` also use ccache, kept with the Azur
 
 GitHub Actions Android jobs also cache Gradle dependencies and wrapper distributions.
 
+`.github/workflows/binary-size.yml` reports how a PR changes the size of the Win32
+x64 D3D11 (Chakra) `RelWithDebInfo` Playground. It builds the PR's merge base, then
+its head, in one build directory configured like the `Win32_x64_D3D11` CI job plus
+`/MAP`, with a fresh CMake cache for each. It restores that job's ccache, so keep the
+configure options of the two in sync. `.github/scripts/binary-size.ps1` compares the
+binaries by PE section, static library and symbol, and the report goes to the job
+summary and the `binary-size` artifact. A change of 1% or 64 KiB gets a notice; growth
+or shrinkage of 5% or 1 MiB gets a warning. The check is advisory and never fails. It
+measures the CI configuration, which turns on `BX_CONFIG_DEBUG` and
+`BABYLON_DEBUG_TRACE`, so read the deltas rather than the absolute sizes. Run it
+manually (`workflow_dispatch`) to compare any two commits.
+
 Hermes jobs free disk space before building by removing unused hosted-runner
 toolchains through `.github/scripts/free-disk-space.ps1`. This applies to
 the nightly jobs and reusable GitHub workflows, including macOS-hosted Android
@@ -107,7 +119,11 @@ These features are multiplatform and the code can be found here : `Apps\Validati
 
 ## The test script
 
-The native runner reuses its engine between scenes. Cleanup disables reverse depth
+The native runner reuses its engine between scenes, while the browser harness keeps one page
+and creates and disposes an engine for every test; page globals such as the Draco defaults
+persist in both. After every test, cleanup disposes every scene left on the engine,
+releases every texture still in the engine's texture cache (except the engine's own
+placeholder textures), and restores the Draco decoder and encoder defaults. It also disables reverse depth
 and explicitly restores the native `LEQUAL` depth comparison with
 `engine.setDepthFunctionToLessOrEqual()`, along with resetting stencil and scissor state.
 

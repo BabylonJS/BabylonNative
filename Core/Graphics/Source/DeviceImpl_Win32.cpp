@@ -10,6 +10,16 @@ namespace Babylon::Graphics
         swapChain.nwh = window;
     }
 
+    // HWNDs aren't reference counted; the caller keeps the window alive while the device uses it.
+    void DeviceImpl::RetainWindow(WindowT)
+    {
+    }
+
+    bool DeviceImpl::ReleaseWindow(WindowT)
+    {
+        return false;
+    }
+
     void DeviceImpl::ConfigureBgfxRenderType(bgfx::Init& /*init*/)
     {
     }

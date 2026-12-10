@@ -59,6 +59,10 @@ jobs:
             sudo apt-get install -y libx11-xcb-dev
           fi
 
+      - name: Node-API-JSI configure test
+        if: ${{ !inputs.nativewebgpu && inputs.graphics-api == 'OpenGL' && inputs.js-engine == 'JavaScriptCore' && inputs.cc == 'clang' }}
+        run: cmake -G Ninja -S Dependencies/JsRuntimeHost/Tests/NodeApiJsiConfigure -B build/NodeApiJsiConfigure
+
       # Compiler cache. PRs only restore (they can read the cache saved by master pushes);
       # only master pushes save, so PR runs don't churn the repository cache quota.
       - name: Restore ccache
@@ -91,6 +95,7 @@ jobs:
             -D BABYLON_DEBUG_TRACE=ON \
             -D BABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON \
             -D BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON \
+            -D JSRUNTIMEHOST_NODE_API_TESTS=ON \
             ${{ inputs.js-engine == 'Hermes' && '-D HERMES_UNICODE_LITE=ON -D HERMES_ALLOW_BOOST_CONTEXT=0' || '' }} \
             -D ENABLE_SANITIZERS=${{ inputs.enable-sanitizers && 'ON' || 'OFF' }} .
           ninja -C build/Linux
@@ -214,6 +219,11 @@ jobs:
       - name: UrlLib Unit Tests
         working-directory: build/Linux/Dependencies/UrlLib/Tests
         run: ./UrlLibTests
+
+      - name: Node-API Conformance Tests
+        if: ${{ !inputs.nativewebgpu }}
+        working-directory: build/Linux/Dependencies/JsRuntimeHost/Tests/NodeApi
+        run: ./NodeApiTests
 
       - name: Upload Vulkan Test Results
         if: ${{ always() && !inputs.nativewebgpu && inputs.graphics-api == 'Vulkan' }}

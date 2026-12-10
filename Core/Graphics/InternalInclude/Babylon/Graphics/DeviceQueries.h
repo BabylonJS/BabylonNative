@@ -22,6 +22,13 @@ namespace Babylon::Graphics
     // reachable to in-tree consumers via the GraphicsDeviceContext target.
     float GetDevicePixelRatio(WindowT window);
 
+    // Take and drop a reference on `window` where the window type is reference-counted:
+    // CAMetalLayer on Apple platforms and ANativeWindow on Android. They do nothing for null and
+    // for other window types. In-tree layers that hand a window to a Device use these to keep it
+    // alive for as long as Device.h requires.
+    void AcquireWindowReference(WindowT window);
+    void ReleaseWindowReference(WindowT window);
+
 #ifdef GRAPHICS_BACK_BUFFER_SUPPORT
     namespace D3D11TextureFormats
     {
