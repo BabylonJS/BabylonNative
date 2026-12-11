@@ -77,7 +77,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ~/.gradle/caches/modules-2
-          key: gradle-android-${{ runner.os }}-${{ hashFiles('Apps/Playground/Android/**/*.gradle', 'Apps/Playground/Android/gradle.properties', 'Apps/Playground/Android/gradle/wrapper/gradle-wrapper.properties', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/**/*.gradle', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/gradle.properties', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('Apps/Playground/Android/**/*.gradle', 'Apps/Playground/Android/**/gradle*.properties', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/**/*.gradle', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/**/gradle*.properties') }}
           restore-keys: |
             gradle-android-${{ runner.os }}-
 
@@ -135,11 +135,12 @@ jobs:
       # The NativeWebGPU job resolves only the native plugin's dependencies, so it doesn't save.
       # Gradle's lock and GC files aren't cached, as Gradle's caching guidance recommends.
       - name: Remove Gradle lock files before saving
+        id: gradle-cache-cleanup
         if: ${{ github.event_name == 'push' && success() && !inputs.nativewebgpu && steps.gradle-cache.outputs.cache-hit != 'true' }}
         run: rm -f ~/.gradle/caches/modules-2/modules-2.lock ~/.gradle/caches/modules-2/gc.properties
 
       - name: Save Gradle dependencies
-        if: ${{ github.event_name == 'push' && success() && !inputs.nativewebgpu && steps.gradle-cache.outputs.cache-hit != 'true' }}
+        if: ${{ steps.gradle-cache-cleanup.outcome == 'success' }}
         uses: actions/cache/save@v5
         with:
           path: ~/.gradle/caches/modules-2
