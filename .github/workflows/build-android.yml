@@ -67,15 +67,17 @@ jobs:
           restore-keys: |
             ccache-android-${{ runner.os }}-${{ inputs.js-engine }}-
 
-      # Gradle dependency cache (Android Gradle plugin and Maven artifacts), so a Maven Central
-      # rate limit doesn't fail the build (#2183). Dependencies don't depend on the JavaScript
-      # engine, so all Android jobs share one cache. Same policy as ccache: PRs only restore.
+      # Gradle dependency cache (Android Gradle plugin and Maven artifacts), to reduce how often
+      # the build downloads from Maven Central and hits its rate limit (#2183). Dependencies don't
+      # depend on the JavaScript engine, so all Android jobs share one cache. The key includes the
+      # wrapper properties, since a Gradle upgrade can change the cache's metadata format. Same
+      # policy as ccache: PRs only restore.
       - name: Restore Gradle dependencies
         id: gradle-cache
         uses: actions/cache/restore@v5
         with:
           path: ~/.gradle/caches/modules-2
-          key: gradle-android-${{ runner.os }}-${{ hashFiles('Apps/Playground/Android/**/*.gradle', 'Apps/Playground/Android/gradle.properties', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/**/*.gradle', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/gradle.properties') }}
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('Apps/Playground/Android/**/*.gradle', 'Apps/Playground/Android/gradle.properties', 'Apps/Playground/Android/gradle/wrapper/gradle-wrapper.properties', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/**/*.gradle', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/gradle.properties', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             gradle-android-${{ runner.os }}-
 
