@@ -104,19 +104,28 @@ namespace
         std::function<void()> OnRequestEndSession{};
         std::function<void()> OnFrameRender{};
         std::function<arcana::task<void, std::exception_ptr>(void*)> LastDeletedTextureCallback{};
+        std::vector<std::string> DestructionOrder{};
 
         void Reset()
         {
-            std::lock_guard<std::mutex> lock{Mutex};
-            CreateSessionCount = 0;
-            RequestEndSessionCount = 0;
-            FrameRenderCount = 0;
-            DeferCreateSession = false;
-            PendingCreateSession.reset();
-            DeferredSession.reset();
-            OnRequestEndSession = nullptr;
-            OnFrameRender = nullptr;
-            LastDeletedTextureCallback = nullptr;
+            std::optional<arcana::task_completion_source<std::shared_ptr<xr::System::Session>, std::exception_ptr>> pendingCreateSession{};
+            std::shared_ptr<xr::System::Session> deferredSession{};
+            std::function<void()> onRequestEndSession{};
+            std::function<void()> onFrameRender{};
+            std::function<arcana::task<void, std::exception_ptr>(void*)> lastDeletedTextureCallback{};
+            {
+                std::lock_guard<std::mutex> lock{Mutex};
+                CreateSessionCount = 0;
+                RequestEndSessionCount = 0;
+                FrameRenderCount = 0;
+                DeferCreateSession = false;
+                pendingCreateSession.swap(PendingCreateSession);
+                deferredSession.swap(DeferredSession);
+                onRequestEndSession.swap(OnRequestEndSession);
+                onFrameRender.swap(OnFrameRender);
+                lastDeletedTextureCallback.swap(LastDeletedTextureCallback);
+                DestructionOrder.clear();
+            }
         }
     };
 
@@ -164,7 +173,12 @@ namespace xr
     {
     }
 
-    System::~System() = default;
+    System::~System()
+    {
+        auto& ctrl = GetFakeXrController();
+        std::lock_guard<std::mutex> lock{ctrl.Mutex};
+        ctrl.DestructionOrder.push_back("system");
+    }
 
     bool System::IsInitialized() const
     {
@@ -197,7 +211,12 @@ namespace xr
     {
     }
 
-    System::Session::~Session() = default;
+    System::Session::~Session()
+    {
+        auto& ctrl = GetFakeXrController();
+        std::lock_guard<std::mutex> lock{ctrl.Mutex};
+        ctrl.DestructionOrder.push_back("session");
+    }
 
     void System::Session::SetDepthsNearFar(float, float)
     {
@@ -1045,4 +1064,52 @@ TEST(NativeXrSessionLifecycle, SetSessionStateChangedCallbackReplaysSnapshotWith
     EXPECT_FALSE(staleStateObserved);
     EXPECT_TRUE(cachedActiveAfterRace);
     EXPECT_TRUE(finalCallbackObservedActive);
+}
+
+TEST(NativeXrSessionLifecycle, ImplDestructorDestroysSessionBeforeSystem)
+{
+    ScopedFakeXrReset fakeXrGuard{};
+    Babylon::Graphics::Device device{g_deviceConfig};
+    device.StartRenderingCurrentFrame();
+    device.FinishRenderingCurrentFrame();
+
+    std::shared_ptr<Babylon::Plugins::NativeXr::Impl> impl{};
+    auto beginOutcome = std::make_shared<TaskOutcome>();
+
+    {
+        Babylon::AppRuntime runtime{};
+        runtime.Dispatch([&](Napi::Env env) {
+            device.AddToJavaScript(env);
+            impl = std::make_shared<Babylon::Plugins::NativeXr::Impl>(env);
+            auto scheduler = std::make_shared<Babylon::JsRuntimeScheduler>(Babylon::JsRuntime::GetFromJavaScript(env));
+
+            impl->BeginSessionAsync().then(*scheduler, arcana::cancellation::none(), [beginOutcome](const arcana::expected<void, std::exception_ptr>& result) {
+                beginOutcome->HasError = result.has_error();
+                beginOutcome->Settled.store(true);
+            });
+        });
+
+        PumpFramesUntil(device, [&]() { return beginOutcome->Settled.load(); });
+        ASSERT_FALSE(beginOutcome->HasError);
+
+        {
+            auto& ctrl = GetFakeXrController();
+            std::lock_guard<std::mutex> lock{ctrl.Mutex};
+            ctrl.DestructionOrder.clear();
+        }
+
+        // Destroy NativeXr::Impl while m_sessionState->Session is still active (e.g. runtime teardown
+        // without an explicit EndSessionAsync()). The platform session must tear down before xr::System.
+        std::promise<void> released;
+        auto releasedFuture = released.get_future();
+        runtime.Dispatch([&](Napi::Env) {
+            impl.reset();
+            released.set_value();
+        });
+        PumpFramesUntil(device, [&]() { return releasedFuture.wait_for(std::chrono::milliseconds{0}) == std::future_status::ready; });
+    }
+
+    auto& ctrl = GetFakeXrController();
+    std::lock_guard<std::mutex> lock{ctrl.Mutex};
+    EXPECT_EQ(ctrl.DestructionOrder, (std::vector<std::string>{"session", "system"}));
 }
