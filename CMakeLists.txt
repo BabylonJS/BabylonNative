@@ -201,6 +201,10 @@ option(BABYLON_NATIVE_EMBEDDING_APPLE "Build the Apple (iOS / macOS / visionOS) 
 
 # Sanitizers
 option(ENABLE_SANITIZERS "Enable AddressSanitizer and UBSan" OFF)
+option(ENABLE_THREAD_SANITIZER "Enable ThreadSanitizer" OFF)
+if(ENABLE_SANITIZERS AND ENABLE_THREAD_SANITIZER)
+    message(FATAL_ERROR "ENABLE_SANITIZERS and ENABLE_THREAD_SANITIZER cannot be used together.")
+endif()
 
 # RTTI
 # Babylon Native does not use dynamic_cast or typeid anywhere in Core, Plugins,
@@ -254,6 +258,15 @@ if(ENABLE_SANITIZERS)
         add_compile_options(/fsanitize=address /Zi /Od)
     else()
         message(FATAL_ERROR "Sanitizers not supported on this compiler.")
+    endif()
+endif()
+
+if(ENABLE_THREAD_SANITIZER)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
+        add_link_options(-fsanitize=thread)
+    else()
+        message(FATAL_ERROR "ThreadSanitizer not supported on this compiler.")
     endif()
 endif()
 
