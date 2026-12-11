@@ -1,9 +1,12 @@
-# LeakSanitizer suppressions for the Linux sanitizer runs of UnitTests.
+# LeakSanitizer suppressions for the Linux UnitTests sanitizer job in nightly-extended.yml.
+# Match a frame that only third-party code reaches, not a library name or a Babylon Native caller,
+# so leaks in Babylon Native code under the same stack (for example in Node-API callbacks) still fail.
+#
+# The glvnd/Mesa EGL allocations that bgfx leaves behind when it unloads libEGL aren't suppressed here.
+# The job preloads libEGL instead: https://github.com/BabylonJS/BabylonNative/issues/2174
 
-# The Mesa EGL/GL driver allocates state that it never frees while bgfx creates the GL context and probes texture
-# formats. The driver is unloaded at exit, so its own frames are reported as <unknown module>.
-leak:bgfx::gl::GlContext::create
-leak:bgfx::gl::isTextureFormatValid
-
-# JavaScriptCore keeps process-lifetime allocations.
-leak:libjavascriptcoregtk
+# JavaScriptCore's garbage collector makes one 40-byte allocation per process whose owner is likely in
+# the GC heap, which LeakSanitizer doesn't scan. WTF::BitVector doesn't call back into Babylon Native.
+# Remove when a run without it on the job's runner image no longer reports the allocation.
+# https://github.com/BabylonJS/BabylonNative/issues/2175
+leak:WTF::BitVector::resizeOutOfLine

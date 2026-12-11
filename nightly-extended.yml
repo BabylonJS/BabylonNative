@@ -315,7 +315,10 @@ jobs:
   timeoutInMinutes: 90
   variables:
     UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1:symbolize=1
-    ASAN_OPTIONS: abort_on_error=1
+    # On 64-bit Linux ASan sets RLIMIT_CORE to 0 unless disable_coredump=0, which would make the
+    # ulimit and core_pattern in the run step useless. use_madv_dontdump (on by default) keeps the
+    # shadow memory out of the dump.
+    ASAN_OPTIONS: abort_on_error=1:disable_coredump=0
     LSAN_OPTIONS: suppressions=$(Build.SourcesDirectory)/.github/lsan_suppressions.txt
   steps:
   - checkout: self
@@ -349,7 +352,13 @@ jobs:
       set -euo pipefail
       sudo sysctl -w kernel.core_pattern=core.%p
       ulimit -c unlimited
-      xvfb-run --auto-servernum ./UnitTests
+      # bgfx loads libEGL when it creates the GL context and unloads it at shutdown. glvnd/Mesa don't
+      # free their display state on unload, so LeakSanitizer reports about 2.7 KB per bgfx::init that
+      # only the unloaded library referenced. Preloading keeps libEGL loaded for the whole process,
+      # so no suppression is needed and leaks under bgfx's GL frames are still reported. Remove the
+      # preload when bgfx keeps libEGL loaded or glvnd/Mesa free that state on unload:
+      # https://github.com/BabylonJS/BabylonNative/issues/2174
+      xvfb-run --auto-servernum env LD_PRELOAD=libEGL.so.1 ./UnitTests
     workingDirectory: build/Linux/Apps/UnitTests
     displayName: Run UnitTests
 
