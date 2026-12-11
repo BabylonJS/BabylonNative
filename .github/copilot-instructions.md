@@ -43,8 +43,11 @@ it must be fixed or is a suggestion.
   images updated without showing the new output is correct, and new sanitizer suppressions. Any
   such exclusion has a reason, a linked tracking issue, the affected configurations and a removal
   condition. It covers the narrowest scope possible, such as one test on one engine.
-- A visual-test difference from the browser is fixed in Babylon Native or in the upstream
-  Playground scene, not by rewriting the scene in the test configuration.
+- A visual-test difference from the browser is fixed in Babylon Native, or in the upstream
+  Playground scene (with its `playgroundId` bumped). Rewriting the scene in the test configuration
+  (`replace` and similar fixtures) is a last resort: the entry says which Babylon Native limitation
+  makes it necessary, links the tracking issue and states when it can be removed. A fixture
+  identical to the one Babylon.js uses for the same test isn't a rewrite.
 - Imported upstream conformance tests aren't edited to pass. A failing case is excluded for that
   engine instead.
 - New test files follow their directory's naming: `Tests.<Area>[.<Sub>].cpp` in
