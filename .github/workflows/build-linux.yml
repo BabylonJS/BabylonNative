@@ -27,7 +27,10 @@ on:
 
 env:
   UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1:symbolize=1
-  ASAN_OPTIONS: abort_on_error=1
+  # On 64-bit Linux ASan sets RLIMIT_CORE to 0 unless disable_coredump=0, which would leave the
+  # core-dump upload below empty after an ASan abort. use_madv_dontdump (on by default) keeps the
+  # shadow memory out of the dump.
+  ASAN_OPTIONS: abort_on_error=1:disable_coredump=0
   # Absorb transient npm registry / CDN flakes during `npm install` in Apps/CMakeLists.txt.
   # npm's default fetch-retries is 2; bump to 5 (npm's own exponential backoff handles spacing).
   npm_config_fetch_retries: '5'
