@@ -141,6 +141,11 @@ it must be fixed or is a suggestion.
 - No commented-out code, unused code, debugging output, `debugger` statements, debugger breaks or
   modal dialogs. No debugging-only flags (`--capture`, `--break-on-fail`, `--debug-trace`,
   `--include-excluded`) in CI pipelines.
+- Read the diff as one change, not commit by commit. Flag code that only an earlier iteration of
+  the change needed (an unused helper, parameter, option or include, or a workaround for a problem
+  the change now fixes), logic the change duplicates or that an existing helper already provides,
+  and shortcuts such as a hard-coded value, a broad suppression or a sleep where the proper fix is
+  within the change's scope.
 - `TODO`, `FIXME`, `HACK` and `XXX` comments reference a tracking issue, for example
   `// TODO(#1234): ...`.
 - Comments in changed code, and in unchanged code next to it, are still true after the change.
