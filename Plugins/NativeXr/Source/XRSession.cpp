@@ -716,7 +716,7 @@ namespace Babylon
                 return m_endPromise.Value();
             }
 
-            auto deferred{ Napi::Promise::Deferred::New(info.Env()) };
+            auto deferred{Napi::Promise::Deferred::New(info.Env())};
             m_endPromise = Napi::Persistent(deferred.Promise().As<Napi::Object>());
             struct JavaScriptState final
             {
@@ -727,25 +727,48 @@ namespace Babylon
             m_xr->EndSessionAsync().then(arcana::inline_scheduler, arcana::cancellation::none(),
                 [runtimeScheduler{m_runtimeScheduler}, this, jsState{std::move(jsState)}](arcana::expected<void, std::exception_ptr> result) mutable {
                     runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [this, result{std::move(result)}](JavaScriptState& jsState) mutable {
+                        std::vector<Napi::Function> endListeners{};
+                        for (const auto& [name, callback] : m_eventNamesAndCallbacks)
+                        {
+                            if (name == JS_EVENT_NAME_END && !callback.IsEmpty())
+                            {
+                                endListeners.push_back(callback.Value());
+                            }
+                        }
+
+                        Napi::Value listenerError{};
+                        for (const auto& listener : endListeners)
+                        {
+                            try
+                            {
+                                listener.Call({});
+                            }
+                            catch (const Napi::Error& error)
+                            {
+                                if (listenerError.IsEmpty())
+                                {
+                                    listenerError = error.Value();
+                                }
+                            }
+                            catch (...)
+                            {
+                                if (listenerError.IsEmpty())
+                                {
+                                    listenerError = Napi::Error::New(Env(), std::current_exception()).Value();
+                                }
+                            }
+                        }
+
                         if (result.has_error())
                         {
                             jsState.Deferred.Reject(Napi::Error::New(Env(), result.error()).Value());
                             return;
                         }
 
-                        for (const auto& [name, callback] : m_eventNamesAndCallbacks)
+                        if (!listenerError.IsEmpty())
                         {
-                            if (name == JS_EVENT_NAME_END)
-                            {
-                                try
-                                {
-                                    callback.Call({});
-                                }
-                                catch (...)
-                                {
-                                    ReportEventListenerError(Env(), std::current_exception());
-                                }
-                            }
+                            jsState.Deferred.Reject(listenerError);
+                            return;
                         }
 
                         jsState.Deferred.Resolve(Env().Undefined());
