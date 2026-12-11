@@ -16,6 +16,10 @@ with `UseMultiToolTask=true`. Debug info uses `/Z7` (embedded in each object fil
 and precompiled headers are disabled, because ccache can't cache `/Zi` or PCH compiles.
 The Hermes and Android jobs in `nightly.yml` also use ccache, kept with the Azure
 `Cache@2` task and restored from the job's previous run.
+The Android jobs in `ci.yml` also cache Gradle's downloaded dependencies
+(`~/.gradle/caches/modules-2`) with the same policy, so a Maven Central rate limit
+doesn't fail the build. The JavaScript engines share one cache, keyed on the
+Playground and JsRuntimeHost test Gradle files; the NativeWebGPU job only restores it.
 
 `.github/workflows/binary-size.yml` reports how a PR changes the size of the Win32
 x64 D3D11 (Chakra) `RelWithDebInfo` Playground. It builds the PR's merge base, then

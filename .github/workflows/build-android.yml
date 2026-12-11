@@ -67,6 +67,18 @@ jobs:
           restore-keys: |
             ccache-android-${{ runner.os }}-${{ inputs.js-engine }}-
 
+      # Gradle dependency cache (Android Gradle plugin and Maven artifacts), so a Maven Central
+      # rate limit doesn't fail the build (#2183). Dependencies don't depend on the JavaScript
+      # engine, so all Android jobs share one cache. Same policy as ccache: PRs only restore.
+      - name: Restore Gradle dependencies
+        id: gradle-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('Apps/Playground/Android/**/*.gradle', 'Apps/Playground/Android/gradle.properties', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/**/*.gradle', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/gradle.properties') }}
+          restore-keys: |
+            gradle-android-${{ runner.os }}-
+
       - name: Build Playground ${{ inputs.js-engine }}
         if: ${{ !inputs.nativewebgpu }}
         working-directory: Apps/Playground/Android
@@ -117,3 +129,16 @@ jobs:
         with:
           path: ${{ github.workspace }}/.ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      # The NativeWebGPU job resolves only the native plugin's dependencies, so it doesn't save.
+      # Gradle's lock and GC files aren't cached, as Gradle's caching guidance recommends.
+      - name: Remove Gradle lock files before saving
+        if: ${{ github.event_name == 'push' && success() && !inputs.nativewebgpu && steps.gradle-cache.outputs.cache-hit != 'true' }}
+        run: rm -f ~/.gradle/caches/modules-2/modules-2.lock ~/.gradle/caches/modules-2/gc.properties
+
+      - name: Save Gradle dependencies
+        if: ${{ github.event_name == 'push' && success() && !inputs.nativewebgpu && steps.gradle-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
