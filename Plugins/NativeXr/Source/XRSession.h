@@ -7,6 +7,7 @@ namespace Babylon
         // Implementation of the XRSession interface: https://immersive-web.github.io/webxr/#xrsession-interface
         class XRSession : public Napi::ObjectWrap<XRSession>
         {
+            friend struct NativeXrImplTestAccess;
             static constexpr auto JS_CLASS_NAME = "XRSession";
             static constexpr auto JS_EVENT_NAME_END = "end";
             static constexpr auto JS_EVENT_NAME_INPUT_SOURCES_CHANGE = "inputsourceschange";

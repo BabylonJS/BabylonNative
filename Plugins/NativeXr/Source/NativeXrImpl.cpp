@@ -56,12 +56,17 @@ namespace Babylon
         void NativeXr::Impl::SetSessionStateChangedCallback(std::function<void(bool)> callback)
         {
             bool isSessionActive{false};
+            std::function<void(bool)> callbackToNotify{};
             {
                 std::lock_guard<std::mutex> lock{m_sessionStateChangedCallbackMutex};
                 m_sessionStateChangedCallback = std::move(callback);
                 isSessionActive = m_isSessionActive;
+                callbackToNotify = m_sessionStateChangedCallback;
             }
-            NotifySessionStateChanged(isSessionActive);
+            if (callbackToNotify)
+            {
+                callbackToNotify(isSessionActive);
+            }
         }
 
         void NativeXr::Impl::NotifySessionStateChanged(bool isSessionActive)

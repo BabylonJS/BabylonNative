@@ -677,22 +677,52 @@ namespace Babylon
                 return m_endPromise.Value();
             }
 
-            auto deferred{ Napi::Promise::Deferred::New(info.Env()) };
+            auto deferred{Napi::Promise::Deferred::New(info.Env())};
             m_endPromise = Napi::Persistent(deferred.Promise().As<Napi::Object>());
             m_xr->EndSessionAsync().then(m_runtimeScheduler, arcana::cancellation::none(),
                 [this, deferred, jsSession{Napi::Persistent(info.This().As<Napi::Object>())}](const arcana::expected<void, std::exception_ptr>& result) {
+                    std::vector<Napi::Function> endListeners{};
+                    for (const auto& [name, callback] : m_eventNamesAndCallbacks)
+                    {
+                        if (name == JS_EVENT_NAME_END && !callback.IsEmpty())
+                        {
+                            endListeners.push_back(callback.Value());
+                        }
+                    }
+
+                    Napi::Value listenerError{};
+                    for (const auto& listener : endListeners)
+                    {
+                        try
+                        {
+                            listener.Call({});
+                        }
+                        catch (const Napi::Error& error)
+                        {
+                            if (listenerError.IsEmpty())
+                            {
+                                listenerError = error.Value();
+                            }
+                        }
+                        catch (...)
+                        {
+                            if (listenerError.IsEmpty())
+                            {
+                                listenerError = Napi::Error::New(Env(), std::current_exception()).Value();
+                            }
+                        }
+                    }
+
                     if (result.has_error())
                     {
                         deferred.Reject(Napi::Error::New(Env(), result.error()).Value());
                         return;
                     }
 
-                    for (const auto& [name, callback] : m_eventNamesAndCallbacks)
+                    if (!listenerError.IsEmpty())
                     {
-                        if (name == JS_EVENT_NAME_END)
-                        {
-                            callback.Call({});
-                        }
+                        deferred.Reject(listenerError);
+                        return;
                     }
 
                     deferred.Resolve(Env().Undefined());
