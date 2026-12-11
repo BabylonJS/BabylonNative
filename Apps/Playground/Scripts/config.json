@@ -4184,7 +4184,7 @@
         },
         {
             "title": "OpenPBR Subsurface Transmission Volume Blending with Textures",
-            "playgroundId": "#SXXR4T#3",
+            "playgroundId": "#ROJ801#0",
             "referenceImage": "OpenPBR-Subsurface-Transmission-Volume-Blending-with-Textures.png",
             "workarounds": ["wait-for-transmission-helper"]
         },
@@ -4218,6 +4218,8 @@
             "title": "OpenPBR glTF Surface Tinting",
             "playgroundId": "#GRQHVV#325",
             "referenceImage": "OpenPBR-glTF-Surface-Tinting.png",
+            "excludeFromAutomaticTesting": true,
+            "reason": "Rendering changes in Babylon.js #19070; re-enable with the next Babylon.js version and reference image update.",
             "workarounds": ["wait-for-transmission-helper"]
         },
         {
