@@ -89,10 +89,13 @@ namespace Babylon
             }
 
         private:
+            friend struct NativeXrImplTestAccess;
+
             Napi::Env m_env;
             JsRuntimeScheduler m_runtimeScheduler;
             std::mutex m_sessionStateChangedCallbackMutex{};
             std::function<void(bool)> m_sessionStateChangedCallback{};
+            bool m_isSessionActive{false};
             void* m_windowPtr{};
             std::optional<arcana::task<void, std::exception_ptr>> m_beginTask{};
             arcana::task<void, std::exception_ptr> m_endTask{arcana::task_from_result<std::exception_ptr>()};
@@ -126,6 +129,7 @@ namespace Babylon
                 arcana::cancellation_source CancellationSource{};
                 bool FrameScheduled{false};
                 std::vector<std::function<void(const std::shared_ptr<const xr::System::Session::Frame>&)>> ScheduleFrameCallbacks{};
+                arcana::task<void, std::exception_ptr> PreviousFrameTask{arcana::task_from_result<std::exception_ptr>()};
                 arcana::task<void, std::exception_ptr> FrameTask{arcana::task_from_result<std::exception_ptr>()};
             };
 
