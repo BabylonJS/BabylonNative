@@ -17,7 +17,6 @@
 #include <future>
 #include <gsl/gsl>
 #include <memory>
-#include <optional>
 #include <thread>
 
 extern Babylon::Graphics::Configuration g_deviceConfig;
@@ -257,17 +256,13 @@ TEST(Device, FrameCompletionScopeProvidesEncoderOutsideFrame)
     });
     ASSERT_NE(context, nullptr);
 
-    // Model the NativeXr continuation: it wakes up on the runtime thread between frames, finds no
-    // encoder, and acquires a scope to get one. The acquisition blocks until the test thread starts
-    // the next frame below.
+    // Model the NativeXr continuation: it wakes up on the runtime thread between frames and acquires
+    // a scope before reading the encoder. The acquisition blocks until the test thread starts the next
+    // frame below. Reading the encoder before holding a scope would race StartRenderingCurrentFrame.
     std::promise<bgfx::Encoder*> encoderUnderScope;
     auto encoderFuture = encoderUnderScope.get_future();
     runtime.Dispatch([context, &encoderUnderScope](Napi::Env) {
-        std::optional<Babylon::Graphics::FrameCompletionScope> scope;
-        if (context->GetActiveEncoder() == nullptr)
-        {
-            scope.emplace(context->AcquireFrameCompletionScope());
-        }
+        Babylon::Graphics::FrameCompletionScope scope{context->AcquireFrameCompletionScope()};
 
         encoderUnderScope.set_value(context->GetActiveEncoder());
         // scope is released here, unblocking FinishRenderingCurrentFrame below.
