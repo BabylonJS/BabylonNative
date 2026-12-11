@@ -273,7 +273,10 @@ jobs:
         EnableThreadSanitizer: 'ON'
   variables:
     UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1:symbolize=1
-    ASAN_OPTIONS: abort_on_error=1
+    # On 64-bit Linux ASan sets RLIMIT_CORE to 0 unless disable_coredump=0, which would make the
+    # ulimit and core_pattern in the run step useless. use_madv_dontdump (on by default) keeps the
+    # shadow memory out of the dump.
+    ASAN_OPTIONS: abort_on_error=1:disable_coredump=0
   steps:
   - checkout: self
 
@@ -296,6 +299,7 @@ jobs:
 
   - script: |
       set -euo pipefail
+      sudo sysctl -w kernel.core_pattern=core.%p
       ulimit -c unlimited
       if [ "$(EnableThreadSanitizer)" = "ON" ]; then
         export TSAN_OPTIONS="suppressions=$(Build.SourcesDirectory)/.github/tsan_suppressions.txt"
@@ -305,6 +309,13 @@ jobs:
       ./UnitTests
     workingDirectory: Build/Runtime/Tests/UnitTests
     displayName: Run runtime tests
+
+  - task: PublishBuildArtifacts@1
+    displayName: Upload runtime test core dumps
+    condition: and(failed(), eq(variables['EnableSanitizers'], 'ON'))
+    inputs:
+      PathtoPublish: 'Build/Runtime/Tests/UnitTests'
+      ArtifactName: linux-runtime-sanitizer-core-dumps
 
 # Babylon Native's own UnitTests (graphics device, plugins, polyfills and the JavaScript suites)
 # under ASan+UBSan with OpenGL on Mesa's software renderer.
