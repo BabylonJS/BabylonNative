@@ -22,7 +22,8 @@ variables:
 
 # Slow, non-blocking nightly jobs. Nothing consumes this pipeline's artifacts, so a failure here
 # doesn't affect the packages that nightly.yml publishes for Babylon.js.
-# Includes native Win32/macOS sanitizer builds and standalone runtime sanitizer coverage.
+# Includes native Win32/macOS sanitizer builds, Linux UnitTests under ASan+UBSan, and standalone
+# runtime sanitizer coverage.
 jobs:
 - job: Win32_x64_D3D11_Sanitizers_Build
   displayName: Win32 x64 D3D11 V8 Sanitizers Build
@@ -304,6 +305,60 @@ jobs:
       ./UnitTests
     workingDirectory: Build/Runtime/Tests/UnitTests
     displayName: Run runtime tests
+
+# Babylon Native's own UnitTests (graphics device, plugins, polyfills and the JavaScript suites)
+# under ASan+UBSan with OpenGL on Mesa's software renderer.
+- job: Linux_UnitTests_Sanitizers
+  displayName: Linux UnitTests ASan+UBSan
+  pool:
+    vmImage: 'ubuntu-24.04'
+  timeoutInMinutes: 90
+  variables:
+    UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1:symbolize=1
+    ASAN_OPTIONS: abort_on_error=1
+    LSAN_OPTIONS: suppressions=$(Build.SourcesDirectory)/.github/lsan_suppressions.txt
+  steps:
+  - checkout: self
+
+  - script: |
+      set -euo pipefail
+      sudo apt-get update
+      sudo apt-get install -y libjavascriptcoregtk-4.1-dev libgl1-mesa-dev libcurl4-openssl-dev libwayland-dev libx11-xcb-dev clang ninja-build xvfb xauth
+    displayName: Install dependencies
+
+  - script: |
+      set -euo pipefail
+      cmake -G Ninja -B build/Linux \
+        -D CMAKE_C_COMPILER=clang \
+        -D CMAKE_CXX_COMPILER=clang++ \
+        -D JAVASCRIPTCORE_LIBRARY=/usr/lib/x86_64-linux-gnu/libjavascriptcoregtk-4.1.so \
+        -D NAPI_JAVASCRIPT_ENGINE=JavaScriptCore \
+        -D CMAKE_BUILD_TYPE=RelWithDebInfo \
+        -D BX_CONFIG_DEBUG=ON \
+        -D BABYLON_NATIVE_BGFX_TRACE=OFF \
+        -D GRAPHICS_API=OpenGL \
+        -D OpenGL_GL_PREFERENCE=GLVND \
+        -D BABYLON_DEBUG_TRACE=ON \
+        -D BABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON \
+        -D BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON \
+        -D ENABLE_SANITIZERS=ON .
+      ninja -C build/Linux UnitTests
+    displayName: Build UnitTests
+
+  - script: |
+      set -euo pipefail
+      sudo sysctl -w kernel.core_pattern=core.%p
+      ulimit -c unlimited
+      xvfb-run --auto-servernum ./UnitTests
+    workingDirectory: build/Linux/Apps/UnitTests
+    displayName: Run UnitTests
+
+  - task: PublishBuildArtifacts@1
+    displayName: Upload UnitTests Core Dumps
+    condition: failed()
+    inputs:
+      PathtoPublish: 'build/Linux/Apps/UnitTests'
+      ArtifactName: linux-unittests-sanitizer-core-dumps
 
 - job: MacOS_Runtime_ThreadSanitizer
   displayName: macOS runtime thread sanitizer

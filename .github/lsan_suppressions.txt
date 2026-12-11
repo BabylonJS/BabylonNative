@@ -1,0 +1,9 @@
+# LeakSanitizer suppressions for the Linux sanitizer runs of UnitTests.
+
+# The Mesa EGL/GL driver allocates state that it never frees while bgfx creates the GL context and probes texture
+# formats. The driver is unloaded at exit, so its own frames are reported as <unknown module>.
+leak:bgfx::gl::GlContext::create
+leak:bgfx::gl::isTextureFormatValid
+
+# JavaScriptCore keeps process-lifetime allocations.
+leak:libjavascriptcoregtk
