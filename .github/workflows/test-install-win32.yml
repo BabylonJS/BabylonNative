@@ -34,12 +34,14 @@ jobs:
 
       # Run the consumer binaries so a mismatch between the installed headers and
       # libraries fails here, not only in a downstream app. JavaScript.All and
-      # ShaderCache load Babylon.js bundles from Apps/node_modules, which the
-      # install doesn't ship, so they are excluded.
+      # ShaderCache.SaveAndLoad load Babylon.js bundles and test scripts that the
+      # install doesn't ship, so they are excluded. Remove the filter once this
+      # lane installs the npm packages and Install/Test stages those scripts:
+      # https://github.com/BabylonJS/BabylonNative/issues/2172
       - name: Run Test Install
         shell: cmd
         timeout-minutes: 5
         working-directory: build/TestInstall/RelWithDebInfo
         run: |
           .\TestInstallEmbedding.exe || exit /b 1
-          .\TestInstall.exe --gtest_filter=-JavaScript.All:ShaderCache.* || exit /b 1
+          .\TestInstall.exe --gtest_filter=-JavaScript.All:ShaderCache.SaveAndLoad || exit /b 1
