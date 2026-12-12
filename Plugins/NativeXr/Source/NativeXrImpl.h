@@ -89,11 +89,17 @@ namespace Babylon
             }
 
         private:
+            friend struct NativeXrImplTestAccess;
+
             Napi::Env m_env;
             JsRuntimeScheduler m_runtimeScheduler;
             std::mutex m_sessionStateChangedCallbackMutex{};
             std::function<void(bool)> m_sessionStateChangedCallback{};
+            bool m_isSessionActive{false};
             void* m_windowPtr{};
+            // Declare m_system before m_beginTask/m_endTask/m_sessionState so reverse member
+            // destruction always tears down the active xr::System::Session before xr::System.
+            xr::System m_system{};
             std::optional<arcana::task<void, std::exception_ptr>> m_beginTask{};
             arcana::task<void, std::exception_ptr> m_endTask{arcana::task_from_result<std::exception_ptr>()};
             bool m_sessionEnding{false};
@@ -126,11 +132,11 @@ namespace Babylon
                 arcana::cancellation_source CancellationSource{};
                 bool FrameScheduled{false};
                 std::vector<std::function<void(const std::shared_ptr<const xr::System::Session::Frame>&)>> ScheduleFrameCallbacks{};
+                arcana::task<void, std::exception_ptr> PreviousFrameTask{arcana::task_from_result<std::exception_ptr>()};
                 arcana::task<void, std::exception_ptr> FrameTask{arcana::task_from_result<std::exception_ptr>()};
             };
 
             std::unique_ptr<SessionState> m_sessionState{};
-            xr::System m_system{};
 
             void BeginFrame();
             void BeginUpdate();

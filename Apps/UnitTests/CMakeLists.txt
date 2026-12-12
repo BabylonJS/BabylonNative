@@ -79,6 +79,7 @@ set(SOURCES
     "Source/Tests.NativeEngine.Textures.cpp"
     "Source/Tests.NativeOptimizations.cpp"
     "Source/Tests.NativeEngine.VertexArray.cpp"
+    "Source/Tests.NativeXr.SessionLifecycle.cpp"
     "Source/Tests.ShaderCache.cpp"
     "Source/Tests.ShaderCache.TransformFeedback.cpp"
     "Source/Tests.ShaderCompilation.cpp"
@@ -132,6 +133,11 @@ elseif(WIN32)
 endif()
 
 add_executable(UnitTests ${BABYLONJS_ASSETS} ${BABYLONJS_MATERIALS_ASSETS} ${TEST_ASSETS} ${TEST_FONT_ASSETS} ${PACKAGED_TEST_ASSETS} ${TEST_SCRIPTS} ${SOURCES})
+target_sources(UnitTests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../Plugins/NativeXr/Source/NativeXr.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../Plugins/NativeXr/Source/NativeXrImpl.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../Plugins/NativeXr/Source/XRFrame.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../Plugins/NativeXr/Source/XRSession.cpp")
 if(BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU AND BABYLON_NATIVE_PLUGIN_TESTUTILS AND WIN32 AND NOT WINDOWS_STORE)
     target_sources(UnitTests PRIVATE "Source/Tests.NativeWebGPU.cpp")
     target_link_libraries(UnitTests PRIVATE NativeWebGPU)
@@ -141,6 +147,8 @@ if(BABYLON_NATIVE_PLUGIN_NATIVEENGINE_LOAD_IMAGES)
     target_link_libraries(UnitTests PRIVATE UrlLib)
 endif()
 target_include_directories(UnitTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../Plugins/NativeEngine/Source")
+target_include_directories(UnitTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../Plugins/NativeXr/Include")
+target_include_directories(UnitTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../Dependencies/xr/Include")
 target_include_directories(UnitTests PRIVATE "${BGFX_DIR}/3rdparty")
 target_link_libraries(UnitTests
     PRIVATE AppRuntime

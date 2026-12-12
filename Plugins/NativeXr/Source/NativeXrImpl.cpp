@@ -55,16 +55,24 @@ namespace Babylon
 
         void NativeXr::Impl::SetSessionStateChangedCallback(std::function<void(bool)> callback)
         {
+            bool isSessionActive{false};
+            std::function<void(bool)> callbackToNotify{};
             {
                 std::lock_guard<std::mutex> lock{m_sessionStateChangedCallbackMutex};
                 m_sessionStateChangedCallback = std::move(callback);
+                isSessionActive = m_isSessionActive;
+                callbackToNotify = m_sessionStateChangedCallback;
             }
-            NotifySessionStateChanged(m_sessionState != nullptr);
+            if (callbackToNotify)
+            {
+                callbackToNotify(isSessionActive);
+            }
         }
 
         void NativeXr::Impl::NotifySessionStateChanged(bool isSessionActive)
         {
             std::unique_lock<std::mutex> lock{m_sessionStateChangedCallbackMutex};
+            m_isSessionActive = isSessionActive;
             auto sessionStateChangedCallback{m_sessionStateChangedCallback};
             lock.unlock();
 
@@ -83,26 +91,44 @@ namespace Babylon
 
             Graphics::DeviceContext& context = Graphics::DeviceContext::GetFromJavaScript(m_env);
 
-            // Don't try to start a session while it is still ending.
-            m_beginTask.emplace(m_endTask.then(context.AfterRenderScheduler(), arcana::cancellation::none(),
-                [this, thisRef{shared_from_this()}, &context]() {
-                    assert(m_sessionState == nullptr);
+            assert(m_sessionState == nullptr);
+            m_sessionState = std::make_unique<SessionState>(context);
 
-                    m_sessionState = std::make_unique<SessionState>(context);
-                    m_sessionEnding = false;
+            // Don't try to start a session while a previous session is still ending.
+            m_beginTask.emplace(
+                m_endTask
+                    .then(context.AfterRenderScheduler(), arcana::cancellation::none(), [this, thisRef{shared_from_this()}](const arcana::expected<void, std::exception_ptr>&) {
+                        if (!m_system.IsInitialized() && !m_system.TryInitialize())
+                        {
+                            throw std::runtime_error{"Failed to initialize xr system."};
+                        }
 
-                    if (!m_system.IsInitialized() &&
-                        !m_system.TryInitialize())
-                    {
-                        throw std::runtime_error{"Failed to initialize xr system."};
-                    }
-
-                    return xr::System::Session::CreateAsync(m_system, bgfx::getInternalData()->context, bgfx::getInternalData()->queue, [this, thisRef{shared_from_this()}] { return m_windowPtr; })
-                        .then(m_sessionState->GraphicsContext.AfterRenderScheduler(), arcana::cancellation::none(), [this, thisRef{shared_from_this()}](std::shared_ptr<xr::System::Session> session) {
-                            m_sessionState->Session = std::move(session);
-                            NotifySessionStateChanged(true);
-                        });
-                }));
+                        return xr::System::Session::CreateAsync(m_system, bgfx::getInternalData()->context, bgfx::getInternalData()->queue, [this, thisRef{shared_from_this()}] { return m_windowPtr; })
+                            .then(m_sessionState->GraphicsContext.AfterRenderScheduler(), arcana::cancellation::none(), [this, thisRef{shared_from_this()}](std::shared_ptr<xr::System::Session> session) {
+                                m_sessionState->Session = std::move(session);
+                                try
+                                {
+                                    NotifySessionStateChanged(true);
+                                }
+                                catch (...)
+                                {
+                                    {
+                                        std::lock_guard<std::mutex> lock{m_sessionStateChangedCallbackMutex};
+                                        m_isSessionActive = false;
+                                    }
+                                    m_sessionState->Session.reset();
+                                    throw;
+                                }
+                            });
+                    })
+                    .then(m_runtimeScheduler, arcana::cancellation::none(), [this, thisRef{shared_from_this()}](const arcana::expected<void, std::exception_ptr>& result) -> arcana::expected<void, std::exception_ptr> {
+                        if (result.has_error() && !m_sessionEnding)
+                        {
+                            m_sessionState.reset();
+                            m_beginTask.reset();
+                        }
+                        return result;
+                    }));
 
             return m_beginTask.value();
         }
@@ -115,58 +141,158 @@ namespace Babylon
             }
 
             assert(m_beginTask);
-            assert(m_sessionState != nullptr);
 
             // Publish the shared task before cancellation can synchronously request another end.
             arcana::task_completion_source<void, std::exception_ptr> endCompletion{};
             m_endTask = endCompletion.as_task();
             m_sessionEnding = true;
 
-            m_sessionState->CancellationSource.cancel();
+            if (m_sessionState)
+            {
+                m_sessionState->CancellationSource.cancel();
+            }
 
-            m_sessionState->ActiveViewConfigurations.clear();
-            m_sessionState->ViewConfigurationStartViewIdx.clear();
-            m_sessionState->TextureToViewConfigurationMap.clear();
-            m_sessionState->ScheduleFrameCallbacks.clear();
-            m_sessionState->CreateRenderTexture.Reset();
+            Graphics::DeviceContext& context = Graphics::DeviceContext::GetFromJavaScript(m_env);
 
-            // Don't try to end the session while it is still starting.
-            m_beginTask->then(arcana::inline_scheduler, arcana::cancellation::none(), [this, thisRef{shared_from_this()}] {
-                                       // Also don't try to end the session while a frame is in progress.
-                                       return m_sessionState->FrameTask;
-                                   })
-                            .then(m_sessionState->GraphicsContext.AfterRenderScheduler(), arcana::cancellation::none(), [this, thisRef{shared_from_this()}](const arcana::expected<void, std::exception_ptr>&) {
-                                assert(m_sessionState != nullptr);
-                                assert(m_sessionState->Session != nullptr);
-                                assert(m_sessionState->Frame == nullptr);
+            // Don't try to end the session while it is still starting, and wait for any
+            // in-flight frame to finish before mutating JS render-target maps or releasing
+            // N-API references on the JS thread.
+            m_beginTask
+                ->then(arcana::inline_scheduler, arcana::cancellation::none(), [this, thisRef{shared_from_this()}](const arcana::expected<void, std::exception_ptr>&) -> arcana::task<void, std::exception_ptr> {
+                    if (!m_sessionState)
+                    {
+                        return arcana::task_from_result<std::exception_ptr>();
+                    }
+                    m_sessionState->CancellationSource.cancel();
+                    auto previousFrameTask = m_sessionState->PreviousFrameTask;
+                    auto frameTask = m_sessionState->FrameTask;
+                    return previousFrameTask.then(arcana::inline_scheduler, arcana::cancellation::none(), [frameTask](const arcana::expected<void, std::exception_ptr>&) {
+                        return frameTask;
+                    });
+                })
+                .then(m_runtimeScheduler, arcana::cancellation::none(), [this, thisRef{shared_from_this()}](const arcana::expected<void, std::exception_ptr>&) -> arcana::expected<void, std::exception_ptr> {
+                    if (!m_sessionState)
+                    {
+                        return arcana::expected<void, std::exception_ptr>::make_valid();
+                    }
+                    auto textureMap{std::move(m_sessionState->TextureToViewConfigurationMap)};
+                    auto destroyRenderTexture{std::move(m_sessionState->DestroyRenderTexture)};
+                    m_sessionState->ActiveViewConfigurations.clear();
+                    m_sessionState->ViewConfigurationStartViewIdx.clear();
+                    m_sessionState->TextureToViewConfigurationMap.clear();
+                    m_sessionState->ScheduleFrameCallbacks.clear();
+                    m_sessionState->CreateRenderTexture.Reset();
+                    m_sessionState->DestroyRenderTexture.Reset();
 
-                                m_sessionState->Session->RequestEndSession();
-
-                                bool shouldEndSession{};
-                                bool shouldRestartSession{};
-                                do
+                    std::exception_ptr firstError{};
+                    if (!destroyRenderTexture.IsEmpty())
+                    {
+                        for (auto& entry : textureMap)
+                        {
+                            auto& viewConfig = entry.second;
+                            for (const auto& frameBuffer : viewConfig.FrameBuffers)
+                            {
+                                const auto itJs = viewConfig.JsTextures.find(frameBuffer);
+                                if (itJs != viewConfig.JsTextures.end() && !itJs->second.IsEmpty())
                                 {
-                                    // Block and burn frames until XR successfully shuts down.
-                                    m_sessionState->Frame = m_sessionState->Session->GetNextFrame(shouldEndSession, shouldRestartSession);
+                                    try
+                                    {
+                                        destroyRenderTexture.Call({itJs->second.Value()});
+                                    }
+                                    catch (const Napi::Error& error)
+                                    {
+                                        if (!firstError)
+                                        {
+                                            // Convert on the JS thread so no Napi::ObjectReference crosses to the render thread.
+                                            firstError = std::make_exception_ptr(std::runtime_error{error.Message()});
+                                        }
+                                    }
+                                    catch (...)
+                                    {
+                                        if (!firstError)
+                                        {
+                                            firstError = std::current_exception();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (firstError)
+                    {
+                        return arcana::make_unexpected(firstError);
+                    }
+                    return arcana::expected<void, std::exception_ptr>::make_valid();
+                })
+                .then(context.AfterRenderScheduler(), arcana::cancellation::none(), [this, thisRef{shared_from_this()}](const arcana::expected<void, std::exception_ptr>& jsCleanupResult) -> arcana::expected<void, std::exception_ptr> {
+                    std::exception_ptr renderError{};
+                    if (m_sessionState && m_sessionState->Session)
+                    {
+                        assert(m_sessionState->Frame == nullptr);
+                        try
+                        {
+                            m_sessionState->Session->RequestEndSession();
+
+                            bool shouldEndSession{};
+                            bool shouldRestartSession{};
+                            do
+                            {
+                                // Block and burn frames until XR successfully shuts down.
+                                m_sessionState->Frame = m_sessionState->Session->GetNextFrame(shouldEndSession, shouldRestartSession);
+                                if (m_sessionState->Frame)
+                                {
                                     m_sessionState->Frame->Render();
                                     m_sessionState->Frame.reset();
                                 }
-                                while (!shouldEndSession);
+                            }
+                            while (!shouldEndSession);
+                        }
+                        catch (...)
+                        {
+                            renderError = std::current_exception();
+                        }
 
-                                m_sessionState.reset();
-                                m_beginTask.reset();
-                                NotifySessionStateChanged(false);
-                            })
-                            .then(arcana::inline_scheduler, arcana::cancellation::none(), [endCompletion](const arcana::expected<void, std::exception_ptr>& result) mutable {
-                                endCompletion.complete(result);
-                            });
+                        m_sessionState->Frame.reset();
+                        m_sessionState->Session.reset();
+                    }
+
+                    try
+                    {
+                        NotifySessionStateChanged(false);
+                    }
+                    catch (...)
+                    {
+                        if (!renderError)
+                        {
+                            renderError = std::current_exception();
+                        }
+                    }
+
+                    if (jsCleanupResult.has_error())
+                    {
+                        return jsCleanupResult;
+                    }
+                    if (renderError)
+                    {
+                        return arcana::make_unexpected(renderError);
+                    }
+                    return arcana::expected<void, std::exception_ptr>::make_valid();
+                })
+                .then(m_runtimeScheduler, arcana::cancellation::none(), [this, thisRef{shared_from_this()}, endCompletion](const arcana::expected<void, std::exception_ptr>& result) mutable {
+                    m_sessionState.reset();
+                    m_beginTask.reset();
+                    m_sessionEnding = false;
+                    m_endTask = arcana::task_from_result<std::exception_ptr>();
+                    endCompletion.complete(result);
+                });
 
             return m_endTask;
         }
 
         void NativeXr::Impl::ScheduleFrame(std::function<void(const std::shared_ptr<const xr::System::Session::Frame>&)>&& callback)
         {
-            if (m_sessionState->FrameScheduled)
+            if (!m_sessionState || m_sessionEnding || m_sessionState->FrameScheduled)
             {
                 return;
             }
@@ -177,6 +303,7 @@ namespace Babylon
             // reason requestAnimationFrame is being called twice when starting XR.
             m_sessionState->ScheduleFrameCallbacks.emplace_back(callback);
 
+            m_sessionState->PreviousFrameTask = std::move(m_sessionState->FrameTask);
             m_sessionState->FrameTask = arcana::make_task(m_sessionState->GraphicsContext.FrameStartScheduler(), m_sessionState->CancellationSource, [this, thisRef{shared_from_this()}] {
                 BeginFrame();
 
@@ -220,24 +347,57 @@ namespace Babylon
 
             arcana::trace_region beginFrameRegion{"NativeXR::BeginFrame"};
 
+            auto& graphicsContext = m_sessionState->GraphicsContext;
             bool shouldEndSession{};
             bool shouldRestartSession{};
-            m_sessionState->Frame = m_sessionState->Session->GetNextFrame(shouldEndSession, shouldRestartSession, [this](void* texturePointer) {
-                return arcana::make_task(m_runtimeScheduler, arcana::cancellation::none(), [this, texturePointer]() {
+            m_sessionState->Frame = m_sessionState->Session->GetNextFrame(shouldEndSession, shouldRestartSession, [this, thisRef{shared_from_this()}, &graphicsContext](void* texturePointer) {
+                return arcana::make_task(m_runtimeScheduler, arcana::cancellation::none(), [this, texturePointer, thisRef]() -> arcana::expected<void, std::exception_ptr> {
+                    if (!m_sessionState)
+                    {
+                        return arcana::expected<void, std::exception_ptr>::make_valid();
+                    }
                     const auto itViewConfig{m_sessionState->TextureToViewConfigurationMap.find(texturePointer)};
                     if (itViewConfig != m_sessionState->TextureToViewConfigurationMap.end())
                     {
-                        auto& viewConfig = itViewConfig->second;
-                        auto& frameBuffers = viewConfig.FrameBuffers;
-                        for (const auto& frameBuffer : frameBuffers)
+                        auto viewConfig{std::move(itViewConfig->second)};
+                        m_sessionState->TextureToViewConfigurationMap.erase(itViewConfig);
+                        if (!m_sessionState->DestroyRenderTexture.IsEmpty())
                         {
-                            auto& jsTexture = viewConfig.JsTextures[frameBuffer];
-                            m_sessionState->DestroyRenderTexture.Call({jsTexture.Value()});
+                            std::exception_ptr firstError{};
+                            for (const auto& frameBuffer : viewConfig.FrameBuffers)
+                            {
+                                const auto itJs{viewConfig.JsTextures.find(frameBuffer)};
+                                if (itJs != viewConfig.JsTextures.end() && !itJs->second.IsEmpty())
+                                {
+                                    try
+                                    {
+                                        m_sessionState->DestroyRenderTexture.Call({itJs->second.Value()});
+                                    }
+                                    catch (const Napi::Error& error)
+                                    {
+                                        if (!firstError)
+                                        {
+                                            // Convert on the JS thread so no Napi::ObjectReference crosses to the render thread.
+                                            firstError = std::make_exception_ptr(std::runtime_error{error.Message()});
+                                        }
+                                    }
+                                    catch (...)
+                                    {
+                                        if (!firstError)
+                                        {
+                                            firstError = std::current_exception();
+                                        }
+                                    }
+                                }
+                            }
+                            if (firstError)
+                            {
+                                return arcana::make_unexpected(firstError);
+                            }
                         }
-
-                        m_sessionState->TextureToViewConfigurationMap.erase(texturePointer);
                     }
-                }).then(m_sessionState->GraphicsContext.AfterRenderScheduler(), arcana::cancellation::none(), [] {}); // Ensure continuations run on the render thread if they use inline_scheduler.
+                    return arcana::expected<void, std::exception_ptr>::make_valid();
+                }).then(graphicsContext.AfterRenderScheduler(), arcana::cancellation::none(), [] {}); // Ensure continuations run on the render thread if they use inline_scheduler.
             });
 
             // Ending a session outside of calls to EndSessionAsync() is currently not supported.
@@ -314,85 +474,90 @@ namespace Babylon
                     // before publishing framebuffers that reference those handles.
                     arcana::make_task(m_sessionState->GraphicsContext.AfterRenderScheduler(), arcana::cancellation::none(), [] {})
                         .then(m_runtimeScheduler, m_sessionState->CancellationSource, [this, thisRef{shared_from_this()}, colorTexture, depthTexture, colorTextureFormat, requiresAppClear, &viewConfig]() {
-                          const auto eyeCount = std::max(static_cast<uint16_t>(1), static_cast<uint16_t>(viewConfig.ViewTextureSize.Depth));
-                          // TODO (rgerd): Remove old framebuffers from resource table?
-                          viewConfig.FrameBuffers.resize(eyeCount);
+                            if (!m_sessionState || m_sessionState->CancellationSource.cancelled())
+                            {
+                                return;
+                            }
+                            const auto eyeCount = std::max(static_cast<uint16_t>(1), static_cast<uint16_t>(viewConfig.ViewTextureSize.Depth));
+                            // TODO (rgerd): Remove old framebuffers from resource table?
+                            viewConfig.FrameBuffers.resize(eyeCount);
 
-                          // This continuation runs on the runtime thread, and the task it is chained from ran on
-                          // AfterRenderScheduler, i.e. after FinishRenderingCurrentFrame already ended the frame
-                          // encoder and submitted the frame. The FrameCompletionScope held by ScheduleFrame belongs
-                          // to that earlier task and has been released by now, so there is normally no frame in
-                          // flight here and GetActiveEncoder() returns null.
-                          //
-                          // Unconditionally acquire a scope so the implicit clears below always run against a live,
-                          // lifetime-protected frame:
-                          //   - between frames, acquisition blocks until StartRenderingCurrentFrame has published
-                          //     an encoder;
-                          //   - during a frame, acquisition does not block, but holding the scope keeps
-                          //     FinishRenderingCurrentFrame from ending the encoder underneath us.
-                          // Acquiring only when the encoder is null would leave the second case unsynchronized:
-                          // FinishRenderingCurrentFrame only waits for outstanding scopes, so with none held it can
-                          // call bgfx::end() concurrently with the clear. Without any scope the clear dereferenced a
-                          // null encoder and crashed (#1767).
-                          Graphics::FrameCompletionScope clearScope{m_sessionState->GraphicsContext.AcquireFrameCompletionScope()};
+                            // This continuation runs on the runtime thread, and the task it is chained from ran on
+                            // AfterRenderScheduler, i.e. after FinishRenderingCurrentFrame already ended the frame
+                            // encoder and submitted the frame. The FrameCompletionScope held by ScheduleFrame belongs
+                            // to that earlier task and has been released by now, so there is normally no frame in
+                            // flight here and GetActiveEncoder() returns null.
+                            //
+                            // Unconditionally acquire a scope so the implicit clears below always run against a live,
+                            // lifetime-protected frame:
+                            //   - between frames, acquisition blocks until StartRenderingCurrentFrame has published
+                            //     an encoder;
+                            //   - during a frame, acquisition does not block, but holding the scope keeps
+                            //     FinishRenderingCurrentFrame from ending the encoder underneath us.
+                            // Acquiring only when the encoder is null would leave the second case unsynchronized:
+                            // FinishRenderingCurrentFrame only waits for outstanding scopes, so with none held it can
+                            // call bgfx::end() concurrently with the clear. Without any scope the clear dereferenced a
+                            // null encoder and crashed (#1767).
+                            Graphics::FrameCompletionScope clearScope{m_sessionState->GraphicsContext.AcquireFrameCompletionScope()};
 
-                          bgfx::Encoder* clearEncoder = m_sessionState->GraphicsContext.GetActiveEncoder();
+                            bgfx::Encoder* clearEncoder = m_sessionState->GraphicsContext.GetActiveEncoder();
 
-                          for (uint16_t eyeIdx = 0; eyeIdx < eyeCount; eyeIdx++)
-                          {
-                              // See NativeEngine::CreateFrameBuffer: gate BGFX_ATTACHMENT_AUTO_GEN_MIPS on format caps and
-                              // always pass BGFX_ATTACHMENT_NONE for depth (depth formats don't support autogen mips).
-                              const bgfx::Caps* caps = bgfx::getCaps();
-                              const uint8_t colorAttachmentFlags = 0 != (caps->formats[colorTextureFormat] & BGFX_CAPS_FORMAT_TEXTURE_MIP_AUTOGEN)
-                                  ? BGFX_ATTACHMENT_AUTO_GEN_MIPS
-                                  : BGFX_ATTACHMENT_NONE;
+                            for (uint16_t eyeIdx = 0; eyeIdx < eyeCount; eyeIdx++)
+                            {
+                                // See NativeEngine::CreateFrameBuffer: gate BGFX_ATTACHMENT_AUTO_GEN_MIPS on format caps and
+                                // always pass BGFX_ATTACHMENT_NONE for depth (depth formats don't support autogen mips).
+                                const bgfx::Caps* caps = bgfx::getCaps();
+                                const uint8_t colorAttachmentFlags = 0 != (caps->formats[colorTextureFormat] & BGFX_CAPS_FORMAT_TEXTURE_MIP_AUTOGEN)
+                                                                         ? BGFX_ATTACHMENT_AUTO_GEN_MIPS
+                                                                         : BGFX_ATTACHMENT_NONE;
 
-                              std::array<bgfx::Attachment, 2> attachments{};
-                              attachments[0].init(colorTexture, bgfx::Access::Write, eyeIdx, 1, 0, colorAttachmentFlags);
-                              attachments[1].init(depthTexture, bgfx::Access::Write, eyeIdx, 1, 0, BGFX_ATTACHMENT_NONE);
+                                std::array<bgfx::Attachment, 2> attachments{};
+                                attachments[0].init(colorTexture, bgfx::Access::Write, eyeIdx, 1, 0, colorAttachmentFlags);
+                                attachments[1].init(depthTexture, bgfx::Access::Write, eyeIdx, 1, 0, BGFX_ATTACHMENT_NONE);
 
-                              auto frameBufferHandle = bgfx::createFrameBuffer(static_cast<uint8_t>(attachments.size()), attachments.data(), false);
+                                auto frameBufferHandle = bgfx::createFrameBuffer(static_cast<uint8_t>(attachments.size()), attachments.data(), false);
 
-                              const auto frameBufferPtr = new Graphics::FrameBuffer(
-                                  m_sessionState->GraphicsContext,
-                                  frameBufferHandle,
-                                  static_cast<uint16_t>(viewConfig.ViewTextureSize.Width),
-                                  static_cast<uint16_t>(viewConfig.ViewTextureSize.Height),
-                                  true,
-                                  true,
-                                  true);
+                                const auto frameBufferPtr = new Graphics::FrameBuffer(
+                                    m_sessionState->GraphicsContext,
+                                    frameBufferHandle,
+                                    static_cast<uint16_t>(viewConfig.ViewTextureSize.Width),
+                                    static_cast<uint16_t>(viewConfig.ViewTextureSize.Height),
+                                    true,
+                                    true,
+                                    true);
 
-                              auto& frameBuffer = *frameBufferPtr;
+                                auto& frameBuffer = *frameBufferPtr;
 
-                              // WebXR, at least in its current implementation, specifies an implicit default clear to black.
-                              // https://immersive-web.github.io/webxr/#xrwebgllayer-interface
-                              // clearEncoder is only null if the scope above could not produce a frame (shutdown, or
-                              // bgfx::begin failing); skip the clear rather than dereference it.
-                              if (clearEncoder != nullptr)
-                              {
-                                  frameBuffer.Clear(*clearEncoder, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL, 0.f, 0.f, 0.f, 0.f, 1.0f, 0);
-                              }
+                                // WebXR, at least in its current implementation, specifies an implicit default clear to black.
+                                // https://immersive-web.github.io/webxr/#xrwebgllayer-interface
+                                // clearEncoder is only null if the scope above could not produce a frame (shutdown, or
+                                // bgfx::begin failing); skip the clear rather than dereference it.
+                                if (clearEncoder != nullptr)
+                                {
+                                    frameBuffer.Clear(*clearEncoder, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL, 0.f, 0.f, 0.f, 0.f, 1.0f, 0);
+                                }
 
-                              viewConfig.FrameBuffers[eyeIdx] = frameBufferPtr;
+                                viewConfig.FrameBuffers[eyeIdx] = frameBufferPtr;
 
-                              auto jsWidth{Napi::Value::From(m_env, viewConfig.ViewTextureSize.Width)};
-                              auto jsHeight{Napi::Value::From(m_env, viewConfig.ViewTextureSize.Height)};
-                              auto jsFrameBuffer{Napi::Pointer<Graphics::FrameBuffer>::Create(m_env, frameBufferPtr, Napi::NapiPointerDeleter(frameBufferPtr))};
-                              viewConfig.JsTextures[frameBufferPtr] = Napi::Persistent(m_sessionState->CreateRenderTexture.Call({jsWidth, jsHeight, jsFrameBuffer}).As<Napi::Object>());
-                              // OpenXR doesn't pre-clear textures, and so we need to make sure the render target gets cleared before rendering the scene.
-                              // ARCore and ARKit effectively pre-clear by pre-compositing the camera feed.
-                              if (requiresAppClear)
-                              {
-                                  viewConfig.JsTextures[frameBufferPtr].Set("skipInitialClear", false);
-                              }
-                          }
-                          viewConfig.Initialized = true;
-                      }).then(arcana::inline_scheduler, m_sessionState->CancellationSource, [env{m_env}](const arcana::expected<void, std::exception_ptr>& result) {
-                        if (result.has_error())
-                        {
-                            Napi::Error::New(env, result.error()).ThrowAsJavaScriptException();
-                        }
-                    });
+                                auto jsWidth{Napi::Value::From(m_env, viewConfig.ViewTextureSize.Width)};
+                                auto jsHeight{Napi::Value::From(m_env, viewConfig.ViewTextureSize.Height)};
+                                auto jsFrameBuffer{Napi::Pointer<Graphics::FrameBuffer>::Create(m_env, frameBufferPtr, Napi::NapiPointerDeleter(frameBufferPtr))};
+                                viewConfig.JsTextures[frameBufferPtr] = Napi::Persistent(m_sessionState->CreateRenderTexture.Call({jsWidth, jsHeight, jsFrameBuffer}).As<Napi::Object>());
+                                // OpenXR doesn't pre-clear textures, and so we need to make sure the render target gets cleared before rendering the scene.
+                                // ARCore and ARKit effectively pre-clear by pre-compositing the camera feed.
+                                if (requiresAppClear)
+                                {
+                                    viewConfig.JsTextures[frameBufferPtr].Set("skipInitialClear", false);
+                                }
+                            }
+                            viewConfig.Initialized = true;
+                        })
+                        .then(arcana::inline_scheduler, m_sessionState->CancellationSource, [env{m_env}](const arcana::expected<void, std::exception_ptr>& result) {
+                            if (result.has_error())
+                            {
+                                Napi::Error::New(env, result.error()).ThrowAsJavaScriptException();
+                            }
+                        });
                 }
                 else
                 {
