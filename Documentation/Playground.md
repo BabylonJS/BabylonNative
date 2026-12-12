@@ -50,6 +50,11 @@ excluded test against its existing reference. The runner exits nonzero on failur
 omit the test filters to run the automatically selected suite. `--once` runs only
 the first matching runnable test, not the entire selection.
 
+`--window-size=WIDTHxHEIGHT` (e.g. `--window-size=1280x720`) sets the size of the window's
+client area, which is the render surface: in pixels on X11 and Win32, in points on macOS
+(headless). Without it the X11 and macOS windows are 600x400 and Win32 uses the system's
+default size. Renders, captures and benchmarks can use it to run at a set resolution.
+
 Validation packages its licensed fonts and Havok runtime; tests marked
 `requiresHavok` initialize Havok before scene creation.
 Between scenes, validation resets engine state and Draco configuration/modules
