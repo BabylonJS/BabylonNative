@@ -80,6 +80,7 @@ namespace Babylon
             // Store off a pointer to the frame so that the viewer pose can be updated later. We cannot
             // update the viewer pose here because we don't yet know the desired reference space.
             m_frame = frame;
+            m_hasMonoscopicPrimaryView = !frame->Views.empty() && frame->Views[0].IsMonoscopic;
 
             // Update anchor positions.
             UpdateAnchors();
