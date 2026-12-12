@@ -1,9 +1,11 @@
 #include <Babylon/StandardStreamLogger.h>
+#include <StandardStreamLoggerLineChunker.h>
 #include <gtest/gtest.h>
 
 #include <array>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #if defined(_WIN32)
 #include <Windows.h>
@@ -195,4 +197,88 @@ TEST(StandardStreamLogger, Lifecycle)
     EXPECT_FALSE(Babylon::StandardStreamLogger::IsStarted());
     EXPECT_TRUE(Babylon::StandardStreamLogger::Stop());
     EXPECT_EQ(captured, "StandardStreamLogger stdout test");
+}
+
+namespace
+{
+    using Babylon::StandardStreamLogger::Internal::MAX_PLATFORM_LINE_SIZE;
+
+    std::vector<std::string> ConsumeLines(std::string& pending)
+    {
+        std::vector<std::string> lines{};
+        const size_t consumed = Babylon::StandardStreamLogger::Internal::ConsumePlatformLines(
+            pending, [&lines](const std::string& line) { lines.push_back(line); });
+        pending.erase(0, consumed);
+        return lines;
+    }
+}
+
+TEST(StandardStreamLogger, PlatformLineAtLimitIsEmittedWhole)
+{
+    std::string pending(MAX_PLATFORM_LINE_SIZE, 'a');
+    pending += "\r\nb\n";
+
+    const auto lines = ConsumeLines(pending);
+
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_EQ(lines[0], std::string(MAX_PLATFORM_LINE_SIZE, 'a'));
+    EXPECT_EQ(lines[1], "b");
+    EXPECT_TRUE(pending.empty());
+}
+
+TEST(StandardStreamLogger, PlatformLinesAreCappedBeforeLaterNewline)
+{
+    std::string pending(MAX_PLATFORM_LINE_SIZE + 1, 'a');
+    pending += std::string(1000, 'b');
+    pending += "\n";
+
+    const auto lines = ConsumeLines(pending);
+
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_EQ(lines[0], std::string(MAX_PLATFORM_LINE_SIZE, 'a'));
+    EXPECT_EQ(lines[1], "a" + std::string(1000, 'b'));
+    EXPECT_TRUE(pending.empty());
+}
+
+TEST(StandardStreamLogger, PlatformLinesAreCappedWithoutNewline)
+{
+    std::string pending(MAX_PLATFORM_LINE_SIZE + 1, 'a');
+
+    const auto lines = ConsumeLines(pending);
+
+    ASSERT_EQ(lines.size(), 1u);
+    EXPECT_EQ(lines[0], std::string(MAX_PLATFORM_LINE_SIZE, 'a'));
+    EXPECT_EQ(pending, "a");
+}
+
+TEST(StandardStreamLogger, CarriageReturnInsideCappedLineIsContent)
+{
+    std::string pending(MAX_PLATFORM_LINE_SIZE - 1, 'a');
+    pending += "\r";
+    pending += std::string(10, 'b');
+    pending += "\n";
+
+    const auto lines = ConsumeLines(pending);
+
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_EQ(lines[0], std::string(MAX_PLATFORM_LINE_SIZE - 1, 'a') + "\r");
+    EXPECT_EQ(lines[1], std::string(10, 'b'));
+    EXPECT_TRUE(pending.empty());
+}
+
+TEST(StandardStreamLogger, CarriageReturnLineFeedSplitAcrossReadsAtLimit)
+{
+    std::string pending(MAX_PLATFORM_LINE_SIZE, 'a');
+    EXPECT_TRUE(ConsumeLines(pending).empty());
+
+    pending += "\r";
+    EXPECT_TRUE(ConsumeLines(pending).empty());
+    EXPECT_EQ(pending.size(), MAX_PLATFORM_LINE_SIZE + 1);
+
+    pending += "\n";
+    const auto lines = ConsumeLines(pending);
+
+    ASSERT_EQ(lines.size(), 1u);
+    EXPECT_EQ(lines[0], std::string(MAX_PLATFORM_LINE_SIZE, 'a'));
+    EXPECT_TRUE(pending.empty());
 }
