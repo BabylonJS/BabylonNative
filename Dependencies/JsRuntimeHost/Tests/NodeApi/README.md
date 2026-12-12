@@ -10,7 +10,7 @@ The suite is built with `JSRUNTIMEHOST_TESTS=ON` and `JSRUNTIMEHOST_NODE_API_TES
 
 | File | Patch |
 |---|---|
-| `test_general/test.js` | Expects `napi_get_version` to report 5, the version JsRuntimeHost's Chakra, JavaScriptCore and QuickJS implementations report, instead of Node.js's 10. Hermes, which uses its own Node-API implementation, is expected to report 10. JsRuntimeHost's V8 implementation reports 9; this script is excluded for V8. |
+| `test_general/test.js` | Expects `napi_get_version` to report 7, the version JsRuntimeHost's Chakra, JavaScriptCore and QuickJS implementations report, instead of Node.js's 10. Hermes, which uses its own Node-API implementation, is expected to report 10. JsRuntimeHost's V8 implementation reports 9; this script is excluded for V8. |
 
 `test/.gitattributes` turns off line-ending conversion and `test/.clang-format` turns off formatting, so the copy stays byte-identical. To update, replace the upstream files with the new release's copy, reapply each `[BN patch]`, and update the release, date and commit above and in `VENDORED.md`.
 
@@ -20,14 +20,12 @@ The suite is built with `JSRUNTIMEHOST_TESTS=ON` and `JSRUNTIMEHOST_NODE_API_TES
 
 ## Enabled tests
 
-The enabled native directories are listed in `JSR_NODE_API_NATIVE_TEST_DIRS` in `CMakeLists.txt`: every vendored directory whose tests need only Node-API version 5. The remaining directories need a newer version or `NAPI_EXPERIMENTAL`, and are enabled only once the shared headers support it:
+The enabled native directories are listed in `JSR_NODE_API_NATIVE_TEST_DIRS` in `CMakeLists.txt`: every vendored directory whose tests need only Node-API version 7, the version the shared headers define. The remaining directories need a newer version or `NAPI_EXPERIMENTAL`, and are enabled only once the shared headers support it:
 
 | Directory | Needs |
 |---|---|
 | `6_object_wrap`, `test_finalizer`, `test_sharedarraybuffer` | `NAPI_EXPERIMENTAL` |
-| `test_bigint`, `test_instance_data` | 6 |
-| `test_typedarray` | 7 |
-| `test_object` | 6 and 8 |
+| `test_object` | 8 |
 | `test_cannot_run_js`, `test_error`, `test_properties`, `test_reference` | 9 |
 | `test_string` | 10 |
 
@@ -41,4 +39,4 @@ On Android, the existing runtime test app embeds the harness for V8 and JavaScri
 
 ## Scope and license
 
-These are Node-API version 5 conformance cases, not proof of complete support for any version. The suite originates from [JsRuntimeHost#116](https://github.com/BabylonJS/JsRuntimeHost/pull/116). Microsoft and V8 source notices are retained; `LICENSE` contains the Node.js copyright and permission notices.
+These are Node-API version 7 conformance cases, not proof of complete support for any version. The suite originates from [JsRuntimeHost#116](https://github.com/BabylonJS/JsRuntimeHost/pull/116). Microsoft and V8 source notices are retained; `LICENSE` contains the Node.js copyright and permission notices.
