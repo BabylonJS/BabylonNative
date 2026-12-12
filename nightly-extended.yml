@@ -380,6 +380,49 @@ jobs:
       PathtoPublish: 'build/Linux/Apps/UnitTests'
       ArtifactName: linux-unittests-sanitizer-core-dumps
 
+# Babylon Native's own UnitTests under ThreadSanitizer with OpenGL on Mesa's software renderer.
+# This uses QuickJS rather than JavaScriptCore: QuickJS is built from source, so it is instrumented,
+# while the system JavaScriptCore is not. JavaScriptCore also suspends threads with signals during
+# garbage collection, and TSan defers signal delivery, so the suite deadlocks intermittently even
+# with JSC_useConcurrentGC=0.
+- job: Linux_UnitTests_ThreadSanitizer
+  displayName: Linux UnitTests TSan
+  pool:
+    vmImage: 'ubuntu-24.04'
+  timeoutInMinutes: 90
+  variables:
+    TSAN_OPTIONS: suppressions=$(Build.SourcesDirectory)/.github/tsan_unittests_suppressions.txt
+  steps:
+  - checkout: self
+
+  - script: |
+      set -euo pipefail
+      sudo apt-get update
+      sudo apt-get install -y libgl1-mesa-dev libcurl4-openssl-dev libwayland-dev libx11-xcb-dev clang ninja-build xvfb xauth
+    displayName: Install dependencies
+
+  - script: |
+      set -euo pipefail
+      cmake -G Ninja -B build/Linux \
+        -D CMAKE_C_COMPILER=clang \
+        -D CMAKE_CXX_COMPILER=clang++ \
+        -D NAPI_JAVASCRIPT_ENGINE=QuickJS \
+        -D CMAKE_BUILD_TYPE=RelWithDebInfo \
+        -D BX_CONFIG_DEBUG=ON \
+        -D BABYLON_NATIVE_BGFX_TRACE=OFF \
+        -D GRAPHICS_API=OpenGL \
+        -D OpenGL_GL_PREFERENCE=GLVND \
+        -D BABYLON_DEBUG_TRACE=ON \
+        -D BABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON \
+        -D BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON \
+        -D ENABLE_THREAD_SANITIZER=ON .
+      ninja -C build/Linux UnitTests
+    displayName: Build UnitTests
+
+  - script: xvfb-run --auto-servernum ./UnitTests
+    workingDirectory: build/Linux/Apps/UnitTests
+    displayName: Run UnitTests
+
 - job: MacOS_Runtime_ThreadSanitizer
   displayName: macOS runtime thread sanitizer
   pool:

@@ -60,7 +60,7 @@ successful run's packages. The packaged nightly job uploads error pictures on
 failure; all Win32 jobs upload crash dumps and associated binaries on failure.
 Other configurations retain their pipeline logs without artifact uploads.
 
-Sanitizer builds (Win32 x64 V8 D3D11 and macOS) run only in the Azure Pipelines
+Sanitizer builds (Win32 x64 V8 D3D11, macOS and Linux) run only in the Azure Pipelines
 `nightly-extended.yml` pipeline, scheduled at 01:00 UTC Tuesday through Saturday
 (after `nightly.yml`), or when that pipeline is run manually. Nothing consumes its
 artifacts, so sanitizer failures don't block the Babylon.js nightly packages.
@@ -71,6 +71,14 @@ the visual validation tests then run in parallel jobs (4 by default, set by the
 rendered pictures on success or failure, and error pictures, crash dumps and
 associated binaries on failure, with the job number appended to the artifact name.
 The macOS sanitizer job retains its UnitTests core-dump upload on failure.
+On Linux, `Linux_UnitTests_Sanitizers` runs UnitTests under AddressSanitizer and
+UndefinedBehaviorSanitizer with JavaScriptCore, and `Linux_UnitTests_ThreadSanitizer`
+runs them under ThreadSanitizer with QuickJS, both with OpenGL on Mesa's software
+renderer. The `ENABLE_THREAD_SANITIZER` CMake option (default `OFF`, Clang and GCC
+only) builds Babylon Native and its JsRuntimeHost dependency with `-fsanitize=thread`;
+it can't be combined with `ENABLE_SANITIZERS`. The TSan job uses QuickJS because the system
+JavaScriptCore is not instrumented, and its signal-based thread suspension during
+garbage collection deadlocks intermittently under TSan.
 
 CI validation is composed of 3 main parts:
 - The test datas

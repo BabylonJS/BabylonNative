@@ -1,0 +1,12 @@
+# ThreadSanitizer suppressions for the Linux UnitTests thread sanitizer job in nightly-extended.yml
+# (QuickJS, OpenGL on Mesa's software renderer). The shared tsan_suppressions.txt is for the
+# JsRuntimeHost runtime jobs.
+
+# Mesa's Gallium driver isn't instrumented, so TSan sees its pthread calls but not the driver's own
+# synchronization, and reports races on mutexes and condition variables that Mesa creates, locks and
+# destroys itself. This matches only reports with a libgallium frame. Don't use called_from_lib: it
+# also ignores the driver's unlocks and produces false lock-order-inversion reports.
+# Remove when the job uses a TSan-instrumented Mesa, or a run without it on the job's runner image
+# reports no race with a libgallium frame.
+# https://github.com/BabylonJS/BabylonNative/issues/2178
+race:libgallium
