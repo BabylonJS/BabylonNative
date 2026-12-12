@@ -491,6 +491,7 @@ TEST(UrlRequestErrorReporting, AbortInterruptsInFlightRequest)
         << "Abort did not interrupt the in-flight request";
 
     EXPECT_EQ(request.StatusCode(), UrlLib::UrlStatusCode::None);
+    EXPECT_TRUE(request.ResponseString().empty());
 
     // The Windows backend cancels the in-flight WinRT operation on Abort() but does not populate
     // the transport-error accessors.
