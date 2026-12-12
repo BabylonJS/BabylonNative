@@ -24,6 +24,8 @@ download from Maven. The JavaScript engines share one cache, keyed on the Playgr
 JsRuntimeHost test Gradle files and Gradle wrapper properties; the NativeWebGPU job only
 restores it.
 
+GitHub Actions Android jobs also cache Gradle dependencies and wrapper distributions.
+
 `.github/workflows/binary-size.yml` reports how a PR changes the size of the Win32
 x64 D3D11 (Chakra) `RelWithDebInfo` Playground. It builds the PR's merge base, then
 its head, in one build directory configured like the `Win32_x64_D3D11` CI job plus
