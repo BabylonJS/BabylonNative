@@ -319,7 +319,7 @@ namespace Babylon::Plugins
             for (size_t i = 0; i < BX_COUNTOF(s_textureFormat); ++i)
             {
                 const auto& format = s_textureFormat[i];
-                if (format.m_fmt == targetFormat || format.m_fmtSrgb == targetFormat)
+                if (targetFormat != kMtlPixelFormatInvalid && (format.m_fmt == targetFormat || format.m_fmtSrgb == targetFormat))
                 {
                     info.Format = static_cast<bgfx::TextureFormat::Enum>(i);
                     if (format.m_fmtSrgb == targetFormat)

@@ -226,7 +226,7 @@ namespace Babylon::Plugins
             for (int i = 0; i < BX_COUNTOF(s_textureFormat); ++i)
             {
                 const auto& format = s_textureFormat[i];
-                if (format.m_fmt == targetFormat || format.m_fmtSrgb == targetFormat)
+                if (targetFormat != DXGI_FORMAT_UNKNOWN && (format.m_fmt == targetFormat || format.m_fmtSrgb == targetFormat))
                 {
                     if (!preserveImportedFormat)
                     {

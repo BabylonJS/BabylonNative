@@ -77,6 +77,28 @@ TEST(ExternalTexture, RejectedFormatUpdatePreservesTexture)
 #endif
 }
 
+#if defined(__APPLE__) && !defined(SKIP_EXTERNAL_TEXTURE_TESTS)
+TEST(ExternalTexture, RejectsInvalidMetalFormatOverride)
+{
+    Babylon::Graphics::Device device{g_deviceConfig};
+    device.StartRenderingCurrentFrame();
+
+    auto nativeTexture = Helpers::CreateTexture(device.GetPlatformInfo().Device, 256, 256);
+    auto replacement = Helpers::CreateTexture(device.GetPlatformInfo().Device, 128, 128);
+    constexpr auto invalidFormat = static_cast<Babylon::Graphics::TextureFormatT>(0);
+    EXPECT_THROW((Babylon::Plugins::ExternalTexture{nativeTexture, invalidFormat}), std::runtime_error);
+
+    Babylon::Plugins::ExternalTexture externalTexture{nativeTexture};
+    EXPECT_THROW(externalTexture.Update(replacement, invalidFormat), std::runtime_error);
+    EXPECT_EQ(externalTexture.Get(), nativeTexture);
+    EXPECT_EQ(externalTexture.Width(), 256u);
+    EXPECT_EQ(externalTexture.Height(), 256u);
+    Helpers::DestroyTexture(replacement);
+    Helpers::DestroyTexture(nativeTexture);
+    device.FinishRenderingCurrentFrame();
+}
+#endif
+
 TEST(ExternalTexture, CreateForJavaScript)
 {
 #ifdef SKIP_EXTERNAL_TEXTURE_TESTS
