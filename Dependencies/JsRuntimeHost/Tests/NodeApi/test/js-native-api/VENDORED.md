@@ -6,7 +6,7 @@
 - **License:** MIT (see ../../LICENSE)
 
 ## Local modifications
-- `test_general/test.js`: expects `napi_get_version` to report 5, or 10 on Hermes (marked `[BN patch]`; see ../../README.md#source).
+- `test_general/test.js`: expects `napi_get_version` to report 7, or 10 on Hermes (marked `[BN patch]`; see ../../README.md#source).
 
 ## Local files
 - `**/CMakeLists.txt`
