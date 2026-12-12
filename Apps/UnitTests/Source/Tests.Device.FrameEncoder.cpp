@@ -309,14 +309,11 @@ TEST(Device, QueuedFrameScopeCompletesBeforeFrameClosure)
     size_t missedFrames{};
     for (size_t iteration = 0; iteration < iterations; ++iteration)
     {
-        std::promise<void> attempting;
-        auto attemptingFuture = attempting.get_future();
         std::promise<void> released;
         auto releasedFuture = released.get_future();
         std::atomic<bool> admitted{};
         bool hasEncoder{};
         std::thread requester{[&] {
-            attempting.set_value();
             {
                 auto scope = context.AcquireFrameCompletionScope();
                 hasEncoder = context.GetActiveEncoder() != nullptr;
@@ -325,10 +322,11 @@ TEST(Device, QueuedFrameScopeCompletesBeforeFrameClosure)
             released.set_value();
         }};
 
-        attemptingFuture.wait();
-        // Give the helper time to block at the closed gate without controlling production scheduling.
-        // This is a probabilistic regression test, not a private-hook admission barrier.
-        EXPECT_EQ(releasedFuture.wait_for(std::chrono::milliseconds{2}), std::future_status::timeout);
+        // Only registered requests are guaranteed admission before frame closure.
+        while (Babylon::Graphics::DeviceImplTestAccess::WaitingFrameScopes(device) == 0)
+        {
+            std::this_thread::yield();
+        }
         device.StartRenderingCurrentFrame();
         device.FinishRenderingCurrentFrame();
         const bool admittedInFrame = admitted.load();
