@@ -21,20 +21,39 @@ namespace Babylon::Graphics
         Depth24Stencil8,
     };
 
+    // Native object lifetimes
+    //
+    // The caller owns the native objects it passes to the device: Configuration::Device, Window,
+    // BackBufferColor and BackBufferDepthStencil, and the objects passed to UpdateDevice,
+    // UpdateWindow and UpdateBackBuffer. The caller keeps each one valid until the device is
+    // destroyed, or until the matching Update call replaces it and the next
+    // FinishRenderingCurrentFrame or DisableRendering returns. While rendering is disabled, the
+    // device stops using a replaced object when the Update call returns.
+    //
+    // As a safety net, the device also holds its own reference on reference-counted objects (COM
+    // and WinRT objects, Metal objects, CAMetalLayer and ANativeWindow), so an object released too
+    // early stays alive instead of being used after it's freed. HWND and X11 windows, and OpenGL
+    // and Vulkan handles, can't be retained. When the device drops its reference and can tell it
+    // was the last one (the Direct3D device and back buffer views, and Metal objects), it reports
+    // the misuse with a debug assert and a warning through the diagnostic output, once per kind of
+    // object.
     struct Configuration
     {
-        // Custom device to use instead of creating one internally.
+        // Custom device to use instead of creating one internally. See the native object lifetimes
+        // above.
         DeviceT Device{};
 
-        // The platform specific window.
+        // The platform specific window. See the native object lifetimes above.
         WindowT Window{};
 
 #ifdef GRAPHICS_BACK_BUFFER_SUPPORT
-        // Color back buffer to use instead of creating one internally.
+        // Color back buffer to use instead of creating one internally. See the native object
+        // lifetimes above.
         // @remarks Only available for D3D11.
         BackBufferColorT BackBufferColor{};
 
-        // Depth stencil back buffer to use instead of creating one internally.
+        // Depth stencil back buffer to use instead of creating one internally. See the native
+        // object lifetimes above.
         // @remarks Only available for D3D11. BackBufferDepthStencilFormat is ignored when specified.
         // With a window and no BackBufferColor, only writable, non-array, mip-0 views are supported.
         BackBufferDepthStencilT BackBufferDepthStencil{};
@@ -98,10 +117,11 @@ namespace Babylon::Graphics
         // method and structure might change.
 
         // Switches the rendering surface at the next frame boundary without recreating the device.
+        // See the native object lifetimes above Configuration.
         void UpdateWindow(WindowT window);
 
         // Sets the underlying graphics device used for rendering. The new device takes effect on
-        // the next EnableRendering call.
+        // the next EnableRendering call. See the native object lifetimes above Configuration.
         //
         // Only valid when rendering is disabled -- i.e. before the first EnableRendering /
         // StartRenderingCurrentFrame call, or after a DisableRendering call. Throws
@@ -113,8 +133,9 @@ namespace Babylon::Graphics
         void UpdateAlphaPremultiplied(bool enabled);
 
 #ifdef GRAPHICS_BACK_BUFFER_SUPPORT
-        // Retains the supplied views while in use. Changes take effect at the next frame boundary.
-        // The same depth-view restrictions as Configuration::BackBufferDepthStencil apply.
+        // Changes take effect at the next frame boundary. See the native object lifetimes above
+        // Configuration. The same depth-view restrictions as Configuration::BackBufferDepthStencil
+        // apply.
         void UpdateBackBuffer(BackBufferColorT backBufferColor, BackBufferDepthStencilT backBufferDepthStencil = {});
 #endif
 

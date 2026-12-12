@@ -7,10 +7,12 @@
 #include <arcana/tracing/trace_region.h>
 #include <gsl/util>
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <utility>
 
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
@@ -25,6 +27,9 @@
 namespace
 {
     constexpr auto JS_GRAPHICS_NAME = "_Graphics";
+
+    // bgfx creates its transient buffers unconditionally; keep them as small as possible since they are unused.
+    constexpr uint32_t MIN_TRANSIENT_BUFFER_SIZE = 1024;
 
     bool FuzzyEqual(float a, float b, float epsilon = std::numeric_limits<float>::epsilon())
     {
@@ -42,6 +47,8 @@ namespace
 
 namespace Babylon::Graphics
 {
+    std::function<void(DeviceImpl::CallerObject)> DeviceImpl::s_releasedByCallerHook{};
+
     DeviceImpl::DeviceImpl(const Configuration& config)
         : m_bgfxCallback{[this](const auto& data) { CaptureCallback(data); }}
         , m_context{*this}
@@ -49,6 +56,18 @@ namespace Babylon::Graphics
     {
         std::scoped_lock lock{m_state.Mutex};
         m_state.Bgfx.Initialized = false;
+
+        // ~DeviceImpl doesn't run when the constructor throws, so drop the window and device
+        // references UpdateWindow and UpdateDevice took if anything after them fails. The
+        // back buffer references are released by the m_state destructor.
+        bool constructed = false;
+        const auto releaseOnThrow = gsl::finally([this, &constructed] {
+            if (!constructed)
+            {
+                ReleaseWindow(m_state.Window);
+                ReleaseDevice(m_state.Device);
+            }
+        });
 
         auto& init = m_state.Bgfx.InitState;
         init.callback = &m_bgfxCallback;
@@ -110,6 +129,11 @@ namespace Babylon::Graphics
         init.reset = BGFX_RESET_VSYNC | BGFX_RESET_MAXANISOTROPY | BGFX_RESET_FLIP_AFTER_RENDER;
         init.swapChain.maxFrameLatency = 1;
 
+        // Babylon Native draws from dynamic buffers (see DynamicBufferPool) and never allocates transient buffers,
+        // which bgfx would otherwise reserve at init (a GPU buffer plus CPU copies for each in-flight frame).
+        init.limits.minTransientVbSize = MIN_TRANSIENT_BUFFER_SIZE;
+        init.limits.minTransientIbSize = MIN_TRANSIENT_BUFFER_SIZE;
+
         UpdateSize(config.Width, config.Height);
         UpdateMSAA(config.MSAASamples);
         UpdateAlphaPremultiplied(config.AlphaPremultiplied);
@@ -128,11 +152,22 @@ namespace Babylon::Graphics
                 init.swapChain.formatDepthStencil = bgfx::TextureFormat::D24S8;
                 break;
         }
+
+        constructed = true;
     }
 
     DeviceImpl::~DeviceImpl()
     {
         DisableRendering();
+        ReleaseRetiredWindows();
+
+        // Views hold references on their device, so release them first.
+#ifdef GRAPHICS_BACK_BUFFER_SUPPORT
+        ReleaseCallerView(m_state.BackBufferColor, CallerObject::BackBufferColor);
+        ReleaseCallerView(m_state.BackBufferDepthStencil, CallerObject::BackBufferDepthStencil);
+#endif
+        ReleaseCallerWindow(m_state.Window);
+        ReleaseCallerDevice(m_state.Device);
     }
 
     uintptr_t DeviceImpl::GetId() const
@@ -151,12 +186,48 @@ namespace Babylon::Graphics
         return m_windowFrameBuffer;
     }
 
+    bool DeviceImpl::IsBackBufferMultisampled() const
+    {
+#ifdef GRAPHICS_BACK_BUFFER_SUPPORT
+        if (m_externalBackBuffer.Color || m_externalBackBuffer.Depth)
+        {
+            return m_externalBackBuffer.SampleCount > 1;
+        }
+#endif
+        return GetMSAASamples() > 1;
+    }
+
     void DeviceImpl::UpdateWindow(WindowT window)
     {
         std::scoped_lock lock{m_state.Mutex};
-        m_state.Window = window;
+
+        // The pixel-ratio query and the RetiredWindows reservation run before the window is
+        // retained, so if either throws, the device's references are unchanged.
+        // ConfigureBgfxSwapChain runs after the new window is current and can also throw (Vulkan
+        // on X11, when XOpenDisplay fails).
+        const float devicePixelRatio = Babylon::Graphics::GetDevicePixelRatio(window);
+        if (window != m_state.Window)
+        {
+            if (m_state.Bgfx.Initialized)
+            {
+                m_state.RetiredWindows.reserve(m_state.RetiredWindows.size() + 1);
+            }
+
+            // bgfx creates the window frame buffer when it executes the next frame, so the
+            // caller may release its own reference before bgfx has taken one.
+            RetainWindow(window);
+            const WindowT previous = std::exchange(m_state.Window, window);
+            if (m_state.Bgfx.Initialized)
+            {
+                m_state.RetiredWindows.push_back(previous);
+            }
+            else
+            {
+                ReleaseCallerWindow(previous);
+            }
+        }
         ConfigureBgfxSwapChain(m_state.Bgfx.InitState.swapChain, window);
-        m_state.Resolution.DevicePixelRatio = Babylon::Graphics::GetDevicePixelRatio(window);
+        m_state.Resolution.DevicePixelRatio = devicePixelRatio;
         m_state.Bgfx.Dirty = true;
     }
 
@@ -166,6 +237,12 @@ namespace Babylon::Graphics
         if (m_state.Bgfx.Initialized)
         {
             throw std::runtime_error{"UpdateDevice called while rendering is enabled."};
+        }
+        if (device != m_state.Device)
+        {
+            // bgfx isn't initialized, so nothing uses the previous device after this returns.
+            RetainDevice(device);
+            ReleaseCallerDevice(std::exchange(m_state.Device, device));
         }
         m_state.Bgfx.InitState.platformData.context = device;
         m_state.Bgfx.Dirty = true;
@@ -229,8 +306,21 @@ namespace Babylon::Graphics
     void DeviceImpl::UpdateBackBuffer(BackBufferColorT backBufferColor, BackBufferDepthStencilT backBufferDepthStencil)
     {
         std::scoped_lock lock{m_state.Mutex};
-        m_state.BackBufferColor.copy_from(backBufferColor);
-        m_state.BackBufferDepthStencil.copy_from(backBufferDepthStencil);
+
+        // While rendering is enabled, m_externalBackBuffer keeps its own references on the
+        // replaced views until the next frame rebuilds the back buffer.
+        if (m_state.BackBufferColor.get() != backBufferColor)
+        {
+            auto previous = std::move(m_state.BackBufferColor);
+            m_state.BackBufferColor.copy_from(backBufferColor);
+            ReleaseCallerView(previous, CallerObject::BackBufferColor);
+        }
+        if (m_state.BackBufferDepthStencil.get() != backBufferDepthStencil)
+        {
+            auto previous = std::move(m_state.BackBufferDepthStencil);
+            m_state.BackBufferDepthStencil.copy_from(backBufferDepthStencil);
+            ReleaseCallerView(previous, CallerObject::BackBufferDepthStencil);
+        }
         m_state.Bgfx.Dirty = true;
     }
 #endif
@@ -286,6 +376,7 @@ namespace Babylon::Graphics
                         bgfx::shutdown();
                         m_state.Bgfx.Initialized = false;
                         ++m_bgfxId;
+                        ReleaseRetiredWindows();
                     }
                     m_rendering = false;
                     m_renderThreadAffinity = {};
@@ -366,6 +457,7 @@ namespace Babylon::Graphics
             bgfx::shutdown();
             m_state.Bgfx.Initialized = false;
             m_bgfxId++;
+            ReleaseRetiredWindows();
 
             m_renderThreadAffinity = {};
         }
@@ -441,7 +533,10 @@ namespace Babylon::Graphics
             std::unique_lock lock{m_frameSyncMutex};
             while (true)
             {
-                m_frameSyncCV.wait(lock, [this] { return m_pendingFrameScopes == 0 || m_flushRequested; });
+                // The gate stays open until after this loop, allowing queued requesters to drain.
+                m_frameSyncCV.wait(lock, [this] {
+                    return (m_pendingFrameScopes == 0 && m_waitingFrameScopes == 0) || m_flushRequested;
+                });
 
                 if (m_flushRequested)
                 {
@@ -522,7 +617,10 @@ namespace Babylon::Graphics
     void DeviceImpl::IncrementPendingFrameScopes()
     {
         std::unique_lock lock{m_frameSyncMutex};
+        // Reserve admission before sleeping so frame closure cannot overtake this request.
+        ++m_waitingFrameScopes;
         m_frameSyncCV.wait(lock, [this] { return !m_frameBlocked; });
+        --m_waitingFrameScopes;
         m_pendingFrameScopes++;
     }
 
@@ -821,6 +919,90 @@ namespace Babylon::Graphics
         ResizeRenderSurface(m_state.Window, res.width, res.height);
     }
 
+    void DeviceImpl::ReleaseRetiredWindows()
+    {
+        std::vector<WindowT> retired;
+        {
+            std::scoped_lock lock{m_state.Mutex};
+            retired.swap(m_state.RetiredWindows);
+        }
+        for (auto& window : retired)
+        {
+            ReleaseCallerWindow(window);
+        }
+    }
+
+    void DeviceImpl::ReleaseCallerWindow(WindowT window)
+    {
+        if (ReleaseWindow(window))
+        {
+            ReportReleasedByCaller(CallerObject::Window);
+        }
+    }
+
+    void DeviceImpl::ReleaseCallerDevice(DeviceT device)
+    {
+        if (ReleaseDevice(device))
+        {
+            ReportReleasedByCaller(CallerObject::Device);
+        }
+    }
+
+    void DeviceImpl::ReportReleasedByCaller(CallerObject object)
+    {
+        // After a device loss, UpdateBgfxState skips the frames that would release replaced
+        // objects, so the caller may have released them legitimately.
+        if (m_bgfxCallback.IsDeviceLost())
+        {
+            return;
+        }
+
+        if (s_releasedByCallerHook)
+        {
+            s_releasedByCallerHook(object);
+            return;
+        }
+
+        const char* name = "";
+        switch (object)
+        {
+            case CallerObject::Window:
+                name = "Configuration::Window";
+                break;
+            case CallerObject::Device:
+                name = "Configuration::Device";
+                break;
+            case CallerObject::BackBufferColor:
+                name = "Configuration::BackBufferColor";
+                break;
+            case CallerObject::BackBufferDepthStencil:
+                name = "Configuration::BackBufferDepthStencil";
+                break;
+        }
+
+        static std::array<std::atomic<bool>, 4> s_reported{};
+        if (!s_reported[static_cast<size_t>(object)].exchange(true))
+        {
+            m_bgfxCallback.trace(__FILE__, __LINE__,
+                "WARNING: The %s object was released while Babylon::Graphics::Device still used it. "
+                "Keep it alive until the device is destroyed, or until the frame after it is replaced finishes.\n",
+                name);
+        }
+
+        assert(false && "A native object was released while Babylon::Graphics::Device still used it.");
+    }
+
+    void AcquireWindowReference(WindowT window)
+    {
+        DeviceImpl::RetainWindow(window);
+    }
+
+    void ReleaseWindowReference(WindowT window)
+    {
+        // This reference belongs to the caller, so dropping the last one isn't misuse.
+        static_cast<void>(DeviceImpl::ReleaseWindow(window));
+    }
+
     void DeviceImpl::DestroyBackBuffer()
     {
         if (bgfx::isValid(m_windowFrameBuffer))
@@ -944,6 +1126,7 @@ namespace Babylon::Graphics
         const uint8_t frameFlags = m_captureNextFrame.exchange(false) ? BGFX_FRAME_DEBUG_CAPTURE : 0;
         ReleaseFrameVertexLayouts();
         uint32_t frameNumber{bgfx::frame(frameFlags)};
+        ReleaseRetiredWindows();
 
 #ifdef GRAPHICS_BACK_BUFFER_SUPPORT
         if (externalScreenShot && !m_bgfxCallback.IsDeviceLost())

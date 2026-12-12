@@ -26,15 +26,33 @@ FetchContent_Declare(base-n
     EXCLUDE_FROM_ALL)
 FetchContent_Declare(bx
     GIT_REPOSITORY https://github.com/bkaradzic/bx.git
-    GIT_TAG 0e53661425e9acc38ec924959cd5c6194c12b9d1
+    GIT_TAG 996913d54dabae7f1c02dd5c1030d854ba19c056
     EXCLUDE_FROM_ALL)
 FetchContent_Declare(bimg
     GIT_REPOSITORY https://github.com/bkaradzic/bimg.git
-    GIT_TAG 388a5e637c63e472158c940317c68c735bca4795
+    GIT_TAG 38ceda5c7778228f976f75900623fb5923b49107
     EXCLUDE_FROM_ALL)
 FetchContent_Declare(bgfx
-    GIT_REPOSITORY https://github.com/BabylonJS/bgfx.git
-    GIT_TAG 78a1af501a434e5fc1c381d451e1819bcb71fef5
+    GIT_REPOSITORY https://github.com/bkaradzic/bgfx.git
+    GIT_TAG 06ce1de92ac7a462e2ee7c3e76b0a4ebabe3ccb5
+    EXCLUDE_FROM_ALL)
+# Dawn (WebGPU) — only populated + built when BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU is
+# ON (see the guarded FetchContent_MakeAvailable below). Declaring it here is
+# free; no clone happens unless the plugin is enabled. Pinned to a Dawn dated
+# tag (a branch tip) so GIT_SHALLOW works: a raw commit SHA cannot be shallow-
+# cloned because CMake's shallow path fetches only branch tips. This tag is the
+# 2026-02-09 (Chrome 146) snapshot and contains commit
+# a44d7a3d78f23c680491c0fc04f53a1df62e02ff (the reference pin) plus 7 commits.
+# GIT_SUBMODULES "" disables submodule init: Dawn's .gitmodules declares ~53
+# nested submodules (angle, swiftshader, catapult, dxc, ...), and FetchContent
+# would otherwise recursively clone them all (very slow, multi-GB). They are not
+# needed — DAWN_FETCH_DEPENDENCIES (below) runs Dawn's fetch script at configure
+# time to pull only the deps the enabled backend requires.
+FetchContent_Declare(dawn
+    GIT_REPOSITORY https://github.com/google/dawn.git
+    GIT_TAG        v20260209.194954
+    GIT_SHALLOW    TRUE
+    GIT_SUBMODULES ""
     EXCLUDE_FROM_ALL)
 FetchContent_Declare(glslang
     GIT_REPOSITORY https://github.com/BabylonJS/glslang.git
@@ -127,6 +145,7 @@ option(BABYLON_NATIVE_CHECK_THREAD_AFFINITY "Checks thread safety in the graphic
 option(BABYLON_NATIVE_PLUGIN_EXTERNALTEXTURE "Include Babylon Native Plugin ExternalTexture." ON)
 option(BABYLON_NATIVE_PLUGIN_NATIVECAMERA "Include Babylon Native Plugin NativeCamera." ON)
 option(BABYLON_NATIVE_PLUGIN_NATIVECAPTURE "Include Babylon Native Plugin NativeCapture." ON)
+option(BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU "Include experimental Babylon Native Plugin NativeWebGPU (WebGPU via Dawn)." OFF)
 option(BABYLON_NATIVE_PLUGIN_NATIVEDRACO "Include Babylon Native Plugin NativeDraco." OFF)
 option(BABYLON_NATIVE_PLUGIN_NATIVEENCODING "Include Babylon Native Plugin NativeEncoding." ON)
 option(BABYLON_NATIVE_PLUGIN_NATIVEENGINE "Include Babylon Native Plugin NativeEngine." ON)
@@ -151,6 +170,28 @@ option(BABYLON_NATIVE_PLUGIN_TESTUTILS "Include Babylon Native Plugin TestUtils.
 option(BABYLON_NATIVE_POLYFILL_CANVAS "Include Babylon Native Polyfill Canvas." ON)
 option(BABYLON_NATIVE_POLYFILL_WINDOW "Include Babylon Native Polyfill Window." ON)
 
+# NativeWebGPU and NativeEngine may both be built so NativeEngine-dependent tools
+# and tests remain available. The Embedding target selects NativeWebGPU when it is
+# enabled, ensuring the Playground installs only one graphics backend.
+if(BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU)
+    if(NOT BABYLON_NATIVE_POLYFILL_CANVAS)
+        message(FATAL_ERROR "NativeWebGPU currently requires BABYLON_NATIVE_POLYFILL_CANVAS=ON.")
+    endif()
+    # NativeWebGPU's WebGPU shader pipeline transpiles GLSL -> SPIR-V -> WGSL at
+    # runtime through Babylon's glslang and twgsl WebAssembly modules. Windows'
+    # in-box Chakra engine (the Node-API default here) has a WASM compiler limit
+    # that rejects glslang.wasm ("Maximum supported nested blocks reached"), so
+    # every GLSL-authored shader (NodeMaterial GLSL mode, ShaderMaterial,
+    # ProceduralTexture, custom post-processes, ...) fails to compile and its
+    # scene hangs forever on executeWhenReady. V8 runs the exact same modules the
+    # browser uses, so default Node-API to V8 whenever NativeWebGPU is enabled
+    # (unless the caller explicitly picked an engine via -D NAPI_JAVASCRIPT_ENGINE).
+    if(WIN32 AND NOT WINDOWS_STORE AND NOT DEFINED NAPI_JAVASCRIPT_ENGINE)
+        set(NAPI_JAVASCRIPT_ENGINE "V8" CACHE STRING "JavaScript engine for Node-API")
+        message(STATUS "BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU is ON: defaulting NAPI_JAVASCRIPT_ENGINE to V8 (Chakra cannot compile the glslang/twgsl WASM modules).")
+    endif()
+endif()
+
 # Embedding
 option(BABYLON_NATIVE_EMBEDDING "Build the cross-platform Babylon::Embedding facade (Runtime + View)." ON)
 option(BABYLON_NATIVE_EMBEDDING_ANDROID "Build the Android JNI interop layer for Babylon::Embedding." OFF)
@@ -161,19 +202,35 @@ option(BABYLON_NATIVE_EMBEDDING_APPLE "Build the Apple (iOS / macOS / visionOS) 
 
 # Sanitizers
 option(ENABLE_SANITIZERS "Enable AddressSanitizer and UBSan" OFF)
+option(ENABLE_THREAD_SANITIZER "Enable ThreadSanitizer" OFF)
+if(ENABLE_SANITIZERS AND ENABLE_THREAD_SANITIZER)
+    message(FATAL_ERROR "ENABLE_SANITIZERS and ENABLE_THREAD_SANITIZER cannot be used together.")
+endif()
 
 # RTTI
 # Babylon Native does not use dynamic_cast or typeid anywhere in Core, Plugins,
 # Polyfills, Embedding or Apps, but compilers emit RTTI records for every
-# polymorphic class by default. Disabling it is a pure size win. UBSan's vptr
-# check is the only thing that needs RTTI, so it is derived from the sanitizer
-# switch rather than exposed as an option of its own.
+# polymorphic class by default. Disabling it is a size win. UBSan's vptr
+# check needs RTTI, so it is always enabled with sanitizers.
 #
-# Deliberately a plain variable and not a cache entry: a cached ENABLE_RTTI
-# would persist ON in any build directory that was configured with
+# Embedders that link the static libraries into a host built with RTTI should
+# enable BABYLON_NATIVE_ENABLE_RTTI. With -fno-rtti, clang emits hidden local
+# copies of the standard exception type_info (std::exception, ...) into the
+# Babylon Native objects. Host catch clauses can resolve to those copies and
+# then fail to match exceptions thrown by the C++ runtime (observed on iOS),
+# terminating the process. Hosts may also need RTTI for headers they share with
+# Babylon Native (e.g. React Native's JSI uses dynamic_cast).
+#
+# ENABLE_RTTI is deliberately a plain variable and not a cache entry: a cached
+# ENABLE_RTTI would persist ON in any build directory that was configured with
 # -DENABLE_SANITIZERS=ON even once, so re-configuring that directory without
 # sanitizers would silently keep emitting RTTI and lose the size win.
-set(ENABLE_RTTI ${ENABLE_SANITIZERS})
+option(BABYLON_NATIVE_ENABLE_RTTI "Compile Babylon Native with RTTI. Enable when linking into a host that uses RTTI or catches standard exceptions." OFF)
+if(ENABLE_SANITIZERS OR BABYLON_NATIVE_ENABLE_RTTI)
+    set(ENABLE_RTTI ON)
+else()
+    set(ENABLE_RTTI OFF)
+endif()
 
 if(ENABLE_SANITIZERS)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
@@ -202,6 +259,17 @@ if(ENABLE_SANITIZERS)
         add_compile_options(/fsanitize=address /Zi /Od)
     else()
         message(FATAL_ERROR "Sanitizers not supported on this compiler.")
+    endif()
+endif()
+
+if(ENABLE_THREAD_SANITIZER)
+    # clang-cl reports Clang but has no ThreadSanitizer, so Windows is rejected
+    # here instead of failing later at compile or link time.
+    if(NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "Clang|GNU" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
+        add_link_options(-fsanitize=thread)
+    else()
+        message(FATAL_ERROR "ThreadSanitizer requires Clang or GCC for both C and C++ on a non-Windows target.")
     endif()
 endif()
 
@@ -420,6 +488,83 @@ if(BABYLON_DEBUG_TRACE)
 endif()
 
 add_subdirectory(Dependencies)
+
+# ---- Experimental NativeWebGPU plugin: pull in Dawn (WebGPU) ----
+# Dawn is a large dependency, so it is only fetched + built when NativeWebGPU is
+# enabled. It is declared (git) alongside the other dependencies above but only
+# populated here, inside this guard, so builds without
+# BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU never clone Dawn.
+if(BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU)
+    set(DAWN_FETCH_DEPENDENCIES ON CACHE BOOL "" FORCE)
+    set(DAWN_BUILD_SAMPLES   OFF CACHE BOOL "" FORCE)
+    set(DAWN_BUILD_TESTS     OFF CACHE BOOL "" FORCE)
+    # No windowing/surface toolkit is needed: the NativeWebGPU plugin creates its
+    # own surface (Win32-only) and builds surfaceless elsewhere. Disabling GLFW
+    # (and X11/Wayland) avoids Dawn configuring GLFW, which otherwise requires
+    # X11 dev packages (libxrandr-dev etc.) on Linux CI runners.
+    set(DAWN_USE_GLFW    OFF CACHE BOOL "" FORCE)
+    set(DAWN_USE_X11     OFF CACHE BOOL "" FORCE)
+    set(DAWN_USE_WAYLAND OFF CACHE BOOL "" FORCE)
+    set(TINT_BUILD_TESTS     OFF CACHE BOOL "" FORCE)
+    set(TINT_BUILD_CMD_TOOLS OFF CACHE BOOL "" FORCE)
+
+    # protobuf (and libprotobuf-mutator) are only needed by Dawn's fuzzers and by
+    # Tint's IR binary format, both of which are off here. Turning this off avoids
+    # fetching and building protobuf entirely; it contributes no linked code.
+    set(DAWN_BUILD_PROTOBUF  OFF CACHE BOOL "" FORCE)
+    set(DAWN_BUILD_FUZZERS   OFF CACHE BOOL "" FORCE)
+    set(DAWN_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+
+    # SPIR-V validation runs SPIRV-Tools over every generated shader. It only
+    # applies to the OpenGL/Vulkan backends, so it is inert on D3D12/Metal but
+    # links the SPIRV-Tools validator into dawn_native on the Vulkan
+    # (Android/Linux) path. Tint already validates the WGSL it consumes, and Dawn
+    # generates the SPIR-V itself, so this is a debugging aid rather than a
+    # correctness requirement.
+    set(DAWN_ENABLE_SPIRV_VALIDATION OFF CACHE BOOL "" FORCE)
+
+    # Assertions and RTTI stay off in shipping builds.
+    set(DAWN_ALWAYS_ASSERT OFF CACHE BOOL "" FORCE)
+    set(DAWN_ENABLE_RTTI   OFF CACHE BOOL "" FORCE)
+
+    # Build exactly one GPU backend per platform, with the matching Tint shader
+    # writer. The WGSL reader (input) is always required; the SPIR-V/GLSL readers,
+    # the WGSL writer and the IR-binary/GLSL-validator are never needed here.
+    set(TINT_BUILD_SPV_READER     OFF CACHE BOOL "" FORCE)
+    set(TINT_BUILD_WGSL_READER    ON  CACHE BOOL "" FORCE)
+    set(TINT_BUILD_WGSL_WRITER    OFF CACHE BOOL "" FORCE)
+    set(TINT_BUILD_GLSL_WRITER    OFF CACHE BOOL "" FORCE)
+    set(TINT_BUILD_GLSL_VALIDATOR OFF CACHE BOOL "" FORCE)
+    set(TINT_BUILD_IR_BINARY      OFF CACHE BOOL "" FORCE)
+
+    # Start with every GPU backend + shader writer off; enable one set per platform.
+    set(DAWN_ENABLE_D3D11      OFF CACHE BOOL "" FORCE)
+    set(DAWN_ENABLE_D3D12      OFF CACHE BOOL "" FORCE)
+    set(DAWN_ENABLE_VULKAN     OFF CACHE BOOL "" FORCE)
+    set(DAWN_ENABLE_OPENGLES   OFF CACHE BOOL "" FORCE)
+    set(DAWN_ENABLE_DESKTOP_GL OFF CACHE BOOL "" FORCE)
+    set(DAWN_ENABLE_METAL      OFF CACHE BOOL "" FORCE)
+    set(DAWN_ENABLE_NULL       OFF CACHE BOOL "" FORCE)
+    set(TINT_BUILD_HLSL_WRITER OFF CACHE BOOL "" FORCE)
+    set(TINT_BUILD_MSL_WRITER  OFF CACHE BOOL "" FORCE)
+    set(TINT_BUILD_SPV_WRITER  OFF CACHE BOOL "" FORCE)
+
+    if(WIN32)
+        # Windows: Direct3D 12 (HLSL).
+        set(DAWN_ENABLE_D3D12      ON CACHE BOOL "" FORCE)
+        set(TINT_BUILD_HLSL_WRITER ON CACHE BOOL "" FORCE)
+    elseif(APPLE)
+        # macOS / iOS: Metal (MSL).
+        set(DAWN_ENABLE_METAL      ON CACHE BOOL "" FORCE)
+        set(TINT_BUILD_MSL_WRITER  ON CACHE BOOL "" FORCE)
+    else()
+        # Android / Linux: Vulkan (SPIR-V).
+        set(DAWN_ENABLE_VULKAN     ON CACHE BOOL "" FORCE)
+        set(TINT_BUILD_SPV_WRITER  ON CACHE BOOL "" FORCE)
+    endif()
+
+    FetchContent_MakeAvailable_With_Message(dawn)
+endif()
 add_subdirectory(Core)
 add_subdirectory(Plugins)
 add_subdirectory(Polyfills)

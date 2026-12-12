@@ -5,6 +5,7 @@
 
 #include <Babylon/AppRuntime.h>
 #include <Babylon/Graphics/Device.h>
+#include <Babylon/Graphics/DeviceQueries.h>
 #include <Babylon/ScriptLoader.h>
 
 #if BABYLON_NATIVE_POLYFILL_CANVAS
@@ -19,15 +20,67 @@
 #include <Babylon/Plugins/NativeXr.h>
 #endif
 
+#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+#include <Babylon/Plugins/NativeWebGPU.h>
+#endif
+
 #include <arcana/threading/task.h>
 
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace Babylon::Embedding
 {
+    // Holds a reference on a reference-counted window: ANativeWindow on Android, CAMetalLayer on
+    // Apple platforms, and WinRT objects through the IInspectable copy. HWND and X11 windows are
+    // stored without a reference because they can't be retained.
+    class WindowReference
+    {
+    public:
+        WindowReference() = default;
+
+        explicit WindowReference(Babylon::Graphics::WindowT window)
+            : m_window{window}
+        {
+            Babylon::Graphics::AcquireWindowReference(m_window);
+        }
+
+        WindowReference(WindowReference&& other) noexcept
+            : m_window{std::exchange(other.m_window, Babylon::Graphics::WindowT{})}
+        {
+        }
+
+        WindowReference& operator=(WindowReference&& other) noexcept
+        {
+            if (this != &other)
+            {
+                Release();
+                m_window = std::exchange(other.m_window, Babylon::Graphics::WindowT{});
+            }
+            return *this;
+        }
+
+        WindowReference(const WindowReference&) = delete;
+        WindowReference& operator=(const WindowReference&) = delete;
+
+        ~WindowReference()
+        {
+            Release();
+        }
+
+    private:
+        void Release() noexcept
+        {
+            Babylon::Graphics::ReleaseWindowReference(std::exchange(m_window, Babylon::Graphics::WindowT{}));
+        }
+
+        Babylon::Graphics::WindowT m_window{};
+    };
+
     // Internal implementation of Runtime. Lives in Source/ so View.cpp
     // can reach into it without exposing internals on the public header.
     struct RuntimeImpl
@@ -46,9 +99,31 @@ namespace Babylon::Embedding
         std::optional<Babylon::AppRuntime> m_appRuntime;
         std::optional<Babylon::ScriptLoader> m_scriptLoader;
 
+        // The window the Device is bound to, and the windows it replaced that it may still use.
+        // The Device keeps rendering to its window after the View that attached it is destroyed,
+        // and stops using a replaced window when the next frame finishes, so the Runtime keeps
+        // these windows alive until then (see ViewImpl::FinishFrame). Declared before m_device so
+        // they outlive it.
+        WindowReference m_deviceWindow;
+        std::vector<WindowReference> m_replacedDeviceWindows;
+
         // Lazily constructed during the first attached View.
         std::optional<Babylon::Graphics::Device> m_device;
         std::optional<Babylon::Graphics::DeviceUpdate> m_deviceUpdate;
+
+#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+        // NativeWebGPU (WebGPU) backend state. The bgfx Graphics::Device above is
+        // never constructed in this configuration; the NativeWebGPU plugin owns
+        // the device/surface/present lifecycle instead. m_dawnInitialized latches
+        // the first-attach init; m_dawnFrameInFlight throttles the per-frame
+        // JS-thread dispatch (host RenderFrame -> NativeWebGPU::Tick). It is
+        // guarded by m_dawnFrameMutex, and m_dawnFrameDone is signaled when the
+        // dispatched frame finishes so RenderFrame can wait for it.
+        bool m_dawnInitialized{false};
+        bool m_dawnFrameInFlight{false};
+        std::mutex m_dawnFrameMutex;
+        std::condition_variable m_dawnFrameDone;
+#endif
 
 #if BABYLON_NATIVE_POLYFILL_CANVAS
         std::optional<Babylon::Polyfills::Canvas> m_canvas;
@@ -96,8 +171,10 @@ namespace Babylon::Embedding
         // Dispatched onto the JS thread by the very first View attach.
         // Runs all plugin/polyfill Initialize calls, wires NativeXr
         // callbacks, and completes m_initTcs. `window` is forwarded to
-        // TestUtils::Initialize; ignored otherwise.
-        void RunFirstAttachInit(Babylon::Graphics::WindowT window);
+        // TestUtils::Initialize (and, for NativeWebGPU, to the plugin's
+        // Initialize along with the initial surface `width`/`height`);
+        // ignored by the bgfx backend otherwise.
+        void RunFirstAttachInit(Babylon::Graphics::WindowT window, uint32_t width, uint32_t height);
 
 #if BABYLON_NATIVE_PLUGIN_SHADERCACHE
         // Persistent shader cache. No-ops when `m_options.shaderCachePath`
@@ -154,6 +231,10 @@ namespace Babylon::Embedding
         // Close the in-flight frame (called by Runtime::Suspend on 0→1
         // and by ~ViewImpl). No-op when uninitialized.
         void Suspend();
+
+        // Finish the Device's current frame, then drop the Runtime's
+        // references on the windows the Device released in it.
+        void FinishFrame();
 
         // Open a new frame (called by Runtime::Resume on 1→0). When
         // uninitialized, retries InitializeIfReady — handles the case

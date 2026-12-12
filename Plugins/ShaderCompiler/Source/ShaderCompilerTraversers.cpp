@@ -27,6 +27,70 @@ namespace Babylon::ShaderCompilerTraversers
     /// and Metal.
     namespace
     {
+        // glslang exposes getters but no setters for a loop's test/terminal or a switch's
+        // condition. A pointer to a protected member formed through a derived class may be
+        // applied to any base-class object, so these accessors never instantiate the derived types.
+        struct LoopChildAccess final : TIntermLoop
+        {
+            using Member = TIntermTyped* TIntermLoop::*;
+            static Member Test() { return &LoopChildAccess::test; }
+            static Member Terminal() { return &LoopChildAccess::terminal; }
+        };
+
+        struct SwitchChildAccess final : TIntermSwitch
+        {
+            using Member = TIntermTyped* TIntermSwitch::*;
+            static Member Condition() { return &SwitchChildAccess::condition; }
+        };
+
+        /// Replaces node with replacement when node is the test or terminal expression of a loop
+        /// parent, or the condition of a switch parent.
+        /// @returns True if a replacement was made, false otherwise.
+        bool ReplaceLoopOrSwitchChild(TIntermNode* parent, TIntermTyped* node, TIntermTyped* replacement)
+        {
+            if (auto* loop = parent->getAsLoopNode())
+            {
+                if (loop->getTest() == node)
+                {
+                    loop->*LoopChildAccess::Test() = replacement;
+                    return true;
+                }
+                if (loop->getTerminal() == node)
+                {
+                    loop->*LoopChildAccess::Terminal() = replacement;
+                    return true;
+                }
+            }
+            else if (auto* switchNode = parent->getAsSwitchNode())
+            {
+                if (switchNode->getCondition() == node)
+                {
+                    switchNode->*SwitchChildAccess::Condition() = replacement;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// Builds the error thrown when a symbol's parent node has no replacement handler.
+        std::runtime_error UnsupportedParentError(const TIntermSymbol& symbol, TIntermNode* parent)
+        {
+            const char* use = "under an unhandled node type";
+            if (parent->getAsLoopNode())
+            {
+                use = "as a loop body";
+            }
+            else if (parent->getAsSwitchNode())
+            {
+                use = "as a switch body";
+            }
+            else if (parent->getAsMethodNode())
+            {
+                use = "in a method call";
+            }
+            return std::runtime_error{std::string{"Cannot replace symbol '"} + symbol.getName().c_str() + "': unsupported use " + use};
+        }
+
         /// Helper method to replace symbols in a glslang AST. This operation is done
         /// by several of the traversers in this file.
         /// @param nameToReplacement Map from symbol names to the node which should replace that symbol.
@@ -96,9 +160,13 @@ namespace Babylon::ShaderCompilerTraversers
                     RemoveAllTreeNodes(flow->getExpression());
                     flow->setExpression(replacement);
                 }
+                else if (ReplaceLoopOrSwitchChild(parent, symbol, replacement))
+                {
+                    RemoveAllTreeNodes(symbol);
+                }
                 else
                 {
-                    throw std::runtime_error{"Cannot replace symbol: node type handler unimplemented"};
+                    throw UnsupportedParentError(*symbol, parent);
                 }
             }
         }
@@ -371,7 +439,7 @@ namespace Babylon::ShaderCompilerTraversers
 
                     // Helper function to correctly insert the shape conversion into the AST.
                     // More about shape conversion below.
-                    constexpr auto injectShapeConversion = [](TIntermTyped* node, TIntermNode* parent, TIntermTyped* shapeConversion) {
+                    const auto injectShapeConversion = [symbol](TIntermTyped* node, TIntermNode* parent, TIntermTyped* shapeConversion) {
                         if (auto* aggregate = parent->getAsAggregate())
                         {
                             auto& sequence = aggregate->getSequence();
@@ -419,9 +487,9 @@ namespace Babylon::ShaderCompilerTraversers
                             // expression, so the conversion replaces that expression in place.
                             branch->setExpression(shapeConversion);
                         }
-                        else
+                        else if (!ReplaceLoopOrSwitchChild(parent, node, shapeConversion))
                         {
-                            throw std::runtime_error{"Cannot replace symbol: node type handler unimplemented"};
+                            throw UnsupportedParentError(*symbol, parent);
                         }
                     };
 
@@ -963,27 +1031,68 @@ namespace Babylon::ShaderCompilerTraversers
                     const unsigned int slot = GetBuiltInInstanceSlot(name);
                     return {Babylon::Graphics::INSTANCE_DATA_FIRST_LOCATION - slot, s_attribInstanceName[slot]};
                 }
-#define IF_NAME_RETURN_ATTRIB(varyingName, attrib, newName)  \
-    if (std::strcmp(name, varyingName) == 0)                 \
-    {                                                        \
-        return {static_cast<unsigned int>(attrib), newName}; \
-    }
-                IF_NAME_RETURN_ATTRIB("position", bgfx::Attrib::Position, "a_position")
-                IF_NAME_RETURN_ATTRIB("normal", bgfx::Attrib::Normal, "a_normal")
-                IF_NAME_RETURN_ATTRIB("tangent", bgfx::Attrib::Tangent, "a_tangent")
-                IF_NAME_RETURN_ATTRIB("uv", bgfx::Attrib::TexCoord0, "a_texcoord0")
-                IF_NAME_RETURN_ATTRIB("uv2", bgfx::Attrib::TexCoord1, "a_texcoord1")
-                IF_NAME_RETURN_ATTRIB("uv3", bgfx::Attrib::TexCoord2, "a_texcoord2")
-                IF_NAME_RETURN_ATTRIB("uv4", bgfx::Attrib::TexCoord3, "a_texcoord3")
-                IF_NAME_RETURN_ATTRIB("color", bgfx::Attrib::Color0, "a_color0")
-                IF_NAME_RETURN_ATTRIB("matricesIndices", bgfx::Attrib::Indices, "a_indices")
-                IF_NAME_RETURN_ATTRIB("matricesWeights", bgfx::Attrib::Weight, "a_weight")
-#undef IF_NAME_RETURN_ATTRIB
-                const unsigned int attributeLocation = FIRST_GENERIC_ATTRIBUTE_LOCATION + m_genericAttributesRunningCount++;
+                if (const NamedAttribute* named = FindNamedAttribute(name))
+                {
+                    return {static_cast<unsigned int>(named->Attrib), named->NewName};
+                }
+                const unsigned int attributeLocation = FIRST_GENERIC_ATTRIBUTE_LOCATION + m_genericAttributesRunningCount + GetStableGenericIndex(name);
                 if (attributeLocation >= static_cast<unsigned int>(bgfx::Attrib::Count))
                     throw std::runtime_error("Cannot support more than " + std::to_string(static_cast<int>(bgfx::Attrib::Count)) + " vertex attributes.");
                 return {attributeLocation, name};
             }
+
+            struct NamedAttribute
+            {
+                const char* Name;
+                bgfx::Attrib::Enum Attrib;
+                const char* NewName;
+            };
+
+            static const NamedAttribute* FindNamedAttribute(const char* name)
+            {
+                static constexpr NamedAttribute s_namedAttributes[] =
+                    {
+                        {"position", bgfx::Attrib::Position, "a_position"},
+                        {"normal", bgfx::Attrib::Normal, "a_normal"},
+                        {"tangent", bgfx::Attrib::Tangent, "a_tangent"},
+                        {"uv", bgfx::Attrib::TexCoord0, "a_texcoord0"},
+                        {"uv2", bgfx::Attrib::TexCoord1, "a_texcoord1"},
+                        {"uv3", bgfx::Attrib::TexCoord2, "a_texcoord2"},
+                        {"uv4", bgfx::Attrib::TexCoord3, "a_texcoord3"},
+                        {"color", bgfx::Attrib::Color0, "a_color0"},
+                        {"matricesIndices", bgfx::Attrib::Indices, "a_indices"},
+                        {"matricesWeights", bgfx::Attrib::Weight, "a_weight"},
+                    };
+                for (const auto& named : s_namedAttributes)
+                {
+                    if (std::strcmp(name, named.Name) == 0)
+                    {
+                        return &named;
+                    }
+                }
+                return nullptr;
+            }
+
+            // Rank of a generic attribute among all generic attributes, counting the ones a
+            // variant routes to i_data. Vertex buffers are bound with the base program's
+            // locations, so a variant must not shift the remaining per-vertex attributes.
+            unsigned int GetStableGenericIndex(const char* name) const
+            {
+                unsigned int index = 0;
+                for (const auto& [entryName, symbol] : m_varyingNameToSymbol)
+                {
+                    if (entryName == name)
+                    {
+                        break;
+                    }
+                    if (!IsBuiltInInstance(entryName.c_str()) && FindNamedAttribute(entryName.c_str()) == nullptr)
+                    {
+                        ++index;
+                    }
+                }
+                return index;
+            }
+
             const unsigned int FIRST_GENERIC_ATTRIBUTE_LOCATION{10};
         };
 
@@ -2704,6 +2813,24 @@ namespace Babylon::ShaderCompilerTraversers
                     {
                         vsOnlyNameToType[name] = &symbol->getType();
                     }
+                }
+
+                // Demote vertex-only outputs to private globals. Nothing reads them, and in the VS output they sit between the shared
+                // varyings and SV_Position, so a fragment shader reading gl_FragCoord fails D3D12 PSO signature linkage.
+                for (TIntermSymbol* symbol : vsCollector.m_symbols)
+                {
+                    if (symbol->getType().getBasicType() != EbtBlock && vsOnlyNameToType.count(InterfaceName(*symbol).c_str()) != 0)
+                    {
+                        auto& qualifier = symbol->getWritableType().getQualifier();
+                        qualifier.storage = EvqGlobal;
+                        qualifier.invariant = false;
+                        qualifier.clearInterstage();
+                        qualifier.clearLayout();
+                    }
+                }
+                for (auto it = vsOnlyNameToType.begin(); it != vsOnlyNameToType.end();)
+                {
+                    it = it->second->getBasicType() == EbtBlock ? std::next(it) : vsOnlyNameToType.erase(it);
                 }
 
                 if (sharedNameToType.empty() && vsOnlyNameToType.empty())

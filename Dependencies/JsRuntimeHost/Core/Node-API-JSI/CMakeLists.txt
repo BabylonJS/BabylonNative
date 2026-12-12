@@ -1,8 +1,8 @@
 set(SOURCES
-    "include/napi/env.h"
-    "include/napi/napi.h"
-    "include/napi/napi-inl.h"
-    "source/env.cc")
+    "Include/napi/env.h"
+    "Include/napi/napi.h"
+    "Include/napi/napi-inl.h"
+    "Source/env.cc")
 
 add_library(napi ${SOURCES})
 
@@ -11,9 +11,11 @@ if(NOT TARGET jsi)
         include(utilities.cmake)
         download_nuget()
         set_cpu_platform_arch()
-        set(V8JSI_VERSION "0.64.33")
+        # 0.71.8, the last UWP package, has no BigInt support, so UWP stays on 0.64.
+        set(V8JSI_VERSION "0.79.53")
+        set(V8JSI_UWP_VERSION "0.64.33")
         if (WINDOWS_STORE)
-            set(V8JSI_PACKAGE_PATH "${NUGET_PATH}/packages/ReactNative.V8Jsi.Windows.UWP.${V8JSI_VERSION}")
+            set(V8JSI_PACKAGE_PATH "${NUGET_PATH}/packages/ReactNative.V8Jsi.Windows.UWP.${V8JSI_UWP_VERSION}")
             set(PLATFORM_FOLDER "uwp")
         else()
             set(V8JSI_PACKAGE_PATH "${NUGET_PATH}/packages/ReactNative.V8Jsi.Windows.${V8JSI_VERSION}")
@@ -57,7 +59,7 @@ if(NOT TARGET jsi)
 endif()
 
 target_include_directories(napi
-    PUBLIC "include")
+    PUBLIC "Include")
 
 target_link_libraries(napi
     PUBLIC jsi)

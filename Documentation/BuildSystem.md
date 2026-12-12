@@ -33,6 +33,10 @@ is embedded by a consumer. Standalone component builds retain their own test opt
 explicitly enabling UrlLib tests on Android or iOS is unsupported.
 Both component subdirectories participate in the default build, including their
 test targets when the corresponding test options are enabled.
+The JsRuntimeHost Node-API conformance suite also needs
+`JSRUNTIMEHOST_NODE_API_TESTS=ON`, which is off by default. The Windows, macOS
+and Linux CI workflows set it, and the Android test app forces it on; see
+[its README](../Dependencies/JsRuntimeHost/Tests/NodeApi/README.md).
 
 Every non-UWP CI configuration builds JsRuntimeHost unit tests.
 Desktop Windows/macOS/Linux workflows build and run the embedded component
@@ -45,8 +49,9 @@ The Windows PR matrix also covers x86 Chakra and Windows Store x64 JSI/V8
 builds. Windows Store coverage is build-only. Sanitizer coverage stays in
 `nightly-extended.yml`: the existing native Windows/macOS jobs run the component
 tests, with standalone runtime jobs for Linux address/undefined-behavior
-sanitizers and Linux/macOS thread sanitizer. The standalone jobs do not rebuild
-the renderer.
+sanitizers and Linux/macOS thread sanitizer. The standalone runtime jobs do not
+rebuild the renderer. Babylon Native's UnitTests run on Linux under
+ASan+UBSan (JavaScriptCore) and TSan (QuickJS) in separate jobs.
 
 Mobile builds publish installable test artifacts without booting a simulator.
 Each classic `build-android.yml` and `build-ios.yml` build job also builds

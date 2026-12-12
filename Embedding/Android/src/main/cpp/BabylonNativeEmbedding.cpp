@@ -17,6 +17,7 @@
 #include <Babylon/Embedding/Runtime.h>
 #include <Babylon/Embedding/View.h>
 #include <Babylon/Embedding/Android/RuntimeHandle.h>
+#include <Babylon/Embedding/Android/ViewHandle.h>
 
 #include <AndroidExtensions/Globals.h>
 
@@ -27,6 +28,7 @@
 #include <jni.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -67,9 +69,39 @@ namespace
 #endif
     };
 
+    struct NativeWindowRelease
+    {
+        void operator()(ANativeWindow* window) const { ANativeWindow_release(window); }
+    };
+
+    // Wraps a View plus the ANativeWindow reference acquired in viewAttach.
+    // The View stores the raw handle and binds it to the Graphics::Device
+    // only once it has a size and the Runtime isn't suspended, so the JNI
+    // layer owns this reference for the View's lifetime. The window is
+    // declared BEFORE the View so it's released AFTER the View is
+    // destroyed. The Runtime's Device stays bound to the window until the
+    // next View attaches and renders a frame; the Runtime holds its own
+    // ANativeWindow reference for that time.
+    struct AndroidView
+    {
+        AndroidView(Runtime& runtime, std::unique_ptr<ANativeWindow, NativeWindowRelease> nativeWindow)
+            : window{std::move(nativeWindow)}
+            , view{runtime, window.get()}
+        {
+        }
+
+        std::unique_ptr<ANativeWindow, NativeWindowRelease> window;
+        View view;
+    };
+
     AndroidRuntime* AsAndroidRuntime(jlong handle) { return reinterpret_cast<AndroidRuntime*>(handle); }
     Runtime* AsRuntime(jlong handle) { return AsAndroidRuntime(handle)->runtime.get(); }
-    View* AsView(jlong handle) { return reinterpret_cast<View*>(handle); }
+    AndroidView* AsAndroidView(jlong handle) { return reinterpret_cast<AndroidView*>(handle); }
+    View* AsView(jlong handle) { return &AsAndroidView(handle)->view; }
+
+    // Set by Babylon::Embedding::Android::SetLogCallback; replaces the
+    // default logcat sink for Runtimes created afterwards.
+    std::function<void(LogLevel, std::string_view)> g_logCallback{};
 
     int LogPriorityFor(LogLevel level)
     {
@@ -213,15 +245,23 @@ namespace
     }
 
     // Shared body for the runtimeCreate JNI overloads. Installs the
-    // default logcat sink, constructs the Runtime, and registers
-    // Activity-lifecycle auto-Suspend/Resume tickets.
+    // log sink (the host's SetLogCallback sink, or logcat by default),
+    // constructs the Runtime, and registers Activity-lifecycle
+    // auto-Suspend/Resume tickets.
     jlong MakeRuntimeHandle(RuntimeOptions options)
     {
-        options.log = [](LogLevel level, std::string_view message) {
-            // logcat needs a NUL-terminated C string.
-            std::string text{message};
-            __android_log_write(LogPriorityFor(level), "BabylonNative", text.c_str());
-        };
+        if (g_logCallback)
+        {
+            options.log = g_logCallback;
+        }
+        else
+        {
+            options.log = [](LogLevel level, std::string_view message) {
+                // logcat needs a NUL-terminated C string.
+                std::string text{message};
+                __android_log_write(LogPriorityFor(level), "BabylonNative", text.c_str());
+            };
+        }
 
         auto runtime = std::make_unique<Runtime>(std::move(options));
         Runtime* runtimePtr = runtime.get();
@@ -257,6 +297,16 @@ namespace Babylon::Embedding::Android
     Runtime* RuntimeFromHandle(jlong handle)
     {
         return handle == 0 ? nullptr : AsRuntime(handle);
+    }
+
+    View* ViewFromHandle(jlong handle)
+    {
+        return handle == 0 ? nullptr : AsView(handle);
+    }
+
+    void SetLogCallback(std::function<void(LogLevel, std::string_view)> callback)
+    {
+        g_logCallback = std::move(callback);
     }
 }
 
@@ -466,21 +516,25 @@ Java_com_babylonjs_embedding_BabylonNative_viewAttach(
     {
         return 0;
     }
-    ANativeWindow* window = ANativeWindow_fromSurface(env, surface);
+    std::unique_ptr<ANativeWindow, NativeWindowRelease> window{ANativeWindow_fromSurface(env, surface)};
     if (window == nullptr)
     {
         return 0;
     }
-    View* view = nullptr;
+    ANativeWindow* nativeWindow = window.get();
+    // The local owner keeps the reference from ANativeWindow_fromSurface until
+    // AndroidView takes it, so it's released if the allocation or the View
+    // constructor throws.
+    AndroidView* androidView = nullptr;
     try
     {
-        view = new View{*AsRuntime(runtimeHandle), window};
+        androidView = new AndroidView{*AsRuntime(runtimeHandle), std::move(window)};
     }
     catch (const std::exception&)
     {
-        ANativeWindow_release(window);
         return 0;
     }
+    View* view = &androidView->view;
 
     // Kick off the first resize using the surface's current pixel
     // dimensions. Hosts will typically also wire their SurfaceHolder
@@ -490,8 +544,8 @@ Java_com_babylonjs_embedding_BabylonNative_viewAttach(
     // idempotent `Device::UpdateSize`. If the surface reports zero
     // (rare; surface not fully realized yet), skip and rely on the
     // host's `surfaceChanged` to deliver the first size.
-    const int32_t surfaceWidth = ANativeWindow_getWidth(window);
-    const int32_t surfaceHeight = ANativeWindow_getHeight(window);
+    const int32_t surfaceWidth = ANativeWindow_getWidth(nativeWindow);
+    const int32_t surfaceHeight = ANativeWindow_getHeight(nativeWindow);
     if (surfaceWidth > 0 && surfaceHeight > 0)
     {
         view->Resize(static_cast<uint32_t>(surfaceWidth),
@@ -499,16 +553,13 @@ Java_com_babylonjs_embedding_BabylonNative_viewAttach(
                       Babylon::Embedding::CoordinateUnits::Physical);
     }
 
-    // bgfx retains its own reference on the ANativeWindow for the
-    // surface-binding lifetime, so release our local acquire here.
-    ANativeWindow_release(window);
-    return reinterpret_cast<jlong>(view);
+    return reinterpret_cast<jlong>(androidView);
 }
 
 JNIEXPORT void JNICALL
 Java_com_babylonjs_embedding_BabylonNative_viewDetach(JNIEnv*, jclass, jlong handle)
 {
-    delete AsView(handle);
+    delete AsAndroidView(handle);
 }
 
 JNIEXPORT void JNICALL

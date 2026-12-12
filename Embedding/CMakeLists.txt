@@ -46,8 +46,10 @@ target_link_libraries(Embedding
 
 # ----- Conditionally-included polyfills -----
 #
-# Public compile definitions are used for options exposed by public
-# headers; JsRuntimeHost polyfills only need private definitions.
+# Options that the public headers depend on are recorded in Config.h (see
+# below). The public definitions here reach in-tree targets that link
+# Embedding, such as the Playground; JsRuntimeHost polyfills only need private
+# definitions.
 
 if(BABYLON_NATIVE_POLYFILL_WINDOW)
     target_compile_definitions(Embedding PUBLIC BABYLON_NATIVE_POLYFILL_WINDOW=1)
@@ -81,13 +83,22 @@ endif()
 
 # ----- Conditionally-included plugins -----
 
-if(BABYLON_NATIVE_PLUGIN_NATIVEENGINE)
+# NativeWebGPU takes the rendering role in Embedding when both backends are built.
+# NativeEngine remains available to standalone tools and its unit tests.
+if(BABYLON_NATIVE_PLUGIN_NATIVEENGINE AND NOT BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU)
     target_compile_definitions(Embedding PUBLIC BABYLON_NATIVE_PLUGIN_NATIVEENGINE=1)
     target_link_libraries(Embedding PRIVATE NativeEngine)
 endif()
 
+# NativeWebGPU (experimental WebGPU-via-Dawn backend). When enabled, the
+# View/Runtime route the graphics-device lifecycle to the NativeWebGPU plugin
+# instead of the bgfx Graphics::Device.
+if(BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU)
+    target_compile_definitions(Embedding PUBLIC BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU=1)
+    target_link_libraries(Embedding PRIVATE NativeWebGPU)
+endif()
+
 if(BABYLON_NATIVE_PLUGIN_NATIVEINPUT)
-    target_compile_definitions(Embedding PUBLIC BABYLON_NATIVE_PLUGIN_NATIVEINPUT=1)
     target_link_libraries(Embedding PRIVATE NativeInput)
 endif()
 
@@ -133,12 +144,13 @@ if(BABYLON_NATIVE_PLUGIN_NATIVEXR AND TARGET NativeXr)
     # NativeXr is only compiled on Android/iOS (see Plugins/CMakeLists.txt),
     # so we additionally check `TARGET NativeXr` to skip XR support on
     # platforms where the plugin isn't built even if the flag is ON.
-    target_compile_definitions(Embedding PUBLIC BABYLON_NATIVE_PLUGIN_NATIVEXR=1)
     target_link_libraries(Embedding PRIVATE NativeXr)
+else()
+    # Config.h.in reads this variable, so it must say whether XR is built here.
+    set(BABYLON_NATIVE_PLUGIN_NATIVEXR OFF)
 endif()
 
 if(BABYLON_NATIVE_PLUGIN_SHADERCACHE)
-    target_compile_definitions(Embedding PUBLIC BABYLON_NATIVE_PLUGIN_SHADERCACHE=1)
     target_link_libraries(Embedding PRIVATE ShaderCache)
 endif()
 
@@ -146,6 +158,18 @@ if(BABYLON_NATIVE_PLUGIN_TESTUTILS)
     target_compile_definitions(Embedding PUBLIC BABYLON_NATIVE_PLUGIN_TESTUTILS=1)
     target_link_libraries(Embedding PRIVATE TestUtils)
 endif()
+
+# ----- Generated configuration header -----
+#
+# Projects that build against an installed copy compile the public headers
+# without this target's compile definitions. Config.h.in lists the options
+# the public headers depend on; the generated <Babylon/Embedding/Config.h>
+# records their values so the library and its consumers agree on, for
+# example, the layout of RuntimeOptions.
+
+set(EMBEDDING_GENERATED_INCLUDE_ROOT "${CMAKE_CURRENT_BINARY_DIR}/Include")
+configure_file(Config.h.in "${EMBEDDING_GENERATED_INCLUDE_ROOT}/Babylon/Embedding/Config.h")
+target_include_directories(Embedding PUBLIC "${EMBEDDING_GENERATED_INCLUDE_ROOT}")
 
 set_property(TARGET Embedding PROPERTY FOLDER Embedding)
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${SOURCES})

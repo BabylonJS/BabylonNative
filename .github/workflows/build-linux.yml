@@ -20,10 +20,17 @@ on:
         required: false
         type: boolean
         default: false
+      nativewebgpu:
+        required: false
+        type: boolean
+        default: false
 
 env:
   UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1:symbolize=1
-  ASAN_OPTIONS: abort_on_error=1
+  # On 64-bit Linux ASan sets RLIMIT_CORE to 0 unless disable_coredump=0, which would leave the
+  # core-dump upload below empty after an ASan abort. use_madv_dontdump (on by default) keeps the
+  # shadow memory out of the dump.
+  ASAN_OPTIONS: abort_on_error=1:disable_coredump=0
   # Absorb transient npm registry / CDN flakes during `npm install` in Apps/CMakeLists.txt.
   # npm's default fetch-retries is 2; bump to 5 (npm's own exponential backoff handles spacing).
   npm_config_fetch_retries: '5'
@@ -48,9 +55,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libjavascriptcoregtk-4.1-dev libgl1-mesa-dev libcurl4-openssl-dev libwayland-dev clang ninja-build ccache
-          if [ "${{ inputs.graphics-api }}" = "Vulkan" ]; then
+          if [ "${{ inputs.graphics-api }}" = "Vulkan" ] || [ "${{ inputs.nativewebgpu }}" = "true" ]; then
             sudo apt-get install -y libvulkan-dev mesa-vulkan-drivers xvfb xauth
           fi
+          if [ "${{ inputs.nativewebgpu }}" = "true" ]; then
+            sudo apt-get install -y libx11-xcb-dev
+          fi
+
+      - name: Node-API-JSI configure test
+        if: ${{ !inputs.nativewebgpu && inputs.graphics-api == 'OpenGL' && inputs.js-engine == 'JavaScriptCore' && inputs.cc == 'clang' }}
+        run: cmake -G Ninja -S Dependencies/JsRuntimeHost/Tests/NodeApiJsiConfigure -B build/NodeApiJsiConfigure
 
       # Compiler cache. PRs only restore (they can read the cache saved by master pushes);
       # only master pushes save, so PR runs don't churn the repository cache quota.
@@ -64,6 +78,7 @@ jobs:
             ccache-${{ inputs.cc }}-${{ inputs.js-engine }}-${{ inputs.graphics-api }}-${{ inputs.enable-sanitizers }}-
 
       - name: Build X11
+        if: ${{ !inputs.nativewebgpu }}
         env:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
           CCACHE_BASEDIR: ${{ github.workspace }}
@@ -83,6 +98,7 @@ jobs:
             -D BABYLON_DEBUG_TRACE=ON \
             -D BABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON \
             -D BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON \
+            -D JSRUNTIMEHOST_NODE_API_TESTS=ON \
             ${{ inputs.js-engine == 'Hermes' && '-D HERMES_UNICODE_LITE=ON -D HERMES_ALLOW_BOOST_CONTEXT=0' || '' }} \
             -D ENABLE_SANITIZERS=${{ inputs.enable-sanitizers && 'ON' || 'OFF' }} .
           ninja -C build/Linux
@@ -95,7 +111,23 @@ jobs:
           path: ${{ github.workspace }}/.ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
+      # The Linux Playground host has no Dawn code path, so compile and link
+      # the plugin target directly.
+      - name: Build NativeWebGPU
+        if: ${{ inputs.nativewebgpu }}
+        run: |
+          cmake -G Ninja -B build/Linux \
+            -D JAVASCRIPTCORE_LIBRARY=/usr/lib/x86_64-linux-gnu/libjavascriptcoregtk-4.1.so \
+            -D NAPI_JAVASCRIPT_ENGINE=${{ inputs.js-engine }} \
+            -D CMAKE_BUILD_TYPE=RelWithDebInfo \
+            -D BX_CONFIG_DEBUG=ON \
+            -D OpenGL_GL_PREFERENCE=GLVND \
+            -D BABYLON_DEBUG_TRACE=ON \
+            -D BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU=ON .
+          ninja -C build/Linux NativeWebGPU JsRuntimeHostUnitTests UrlLibTests
+
       - name: Enable Core Dump
+        if: ${{ !inputs.nativewebgpu }}
         run: sudo sysctl -w kernel.core_pattern=core.%p
 
       - name: Select Vulkan software renderer
@@ -113,7 +145,7 @@ jobs:
       # minutes instead of letting it run into the job timeout. Sanitizer builds
       # keep the default timeouts since instrumented decodes run much slower.
       - name: Validation Tests
-        if: ${{ inputs.graphics-api != 'Vulkan' && inputs.js-engine == 'JavaScriptCore' && inputs.cc == 'clang' }}
+        if: ${{ !inputs.nativewebgpu && inputs.graphics-api != 'Vulkan' && inputs.js-engine == 'JavaScriptCore' && inputs.cc == 'clang' }}
         run: |
           cd build/Linux/Apps/Playground
           ulimit -c unlimited
@@ -122,13 +154,13 @@ jobs:
       # The full Vulkan suite currently has broad reference-image differences and
       # crashes in Glow layer and LODs: https://github.com/BabylonJS/BabylonNative/issues/1878
       - name: Vulkan Validation Tests
-        if: ${{ inputs.graphics-api == 'Vulkan' && inputs.js-engine == 'JavaScriptCore' }}
+        if: ${{ !inputs.nativewebgpu && inputs.graphics-api == 'Vulkan' && inputs.js-engine == 'JavaScriptCore' }}
         timeout-minutes: 5
         run: |
           cd build/Linux/Apps/Playground
           ulimit -c unlimited
           printf '%s\n' \
-            'globalThis._playgroundOptions = { saveResults: false, testIndices: [46, 50] };' \
+            'globalThis._playgroundOptions = { saveResults: false, testIndices: [48, 53] };' \
             > Scripts/vulkan_ci_options.js
           set -o pipefail
           xvfb-run --auto-servernum ./Playground \
@@ -140,21 +172,19 @@ jobs:
           grep -Fx 'Run complete. ran=2 passed=2 failed=0 missingRef=0 skipped=0' vulkan-validation.log
 
       - name: Unit Tests
+        if: ${{ !inputs.nativewebgpu }}
         run: |
           cd build/Linux/Apps/UnitTests
           ulimit -c unlimited
           if [ "${{ inputs.graphics-api }}" = "Vulkan" ]; then
-            # CompileComprehensiveGLSL currently hangs after its Vulkan shader
-            # compilation fails: https://github.com/BabylonJS/BabylonNative/issues/1877
             xvfb-run --auto-servernum ./UnitTests \
-              --gtest_filter=-ShaderCompilation.CompileComprehensiveGLSL \
               --gtest_output=xml:vulkan-unit-test-results.xml
           else
             xvfb-run ./UnitTests
           fi
 
       - name: Verify Vulkan Unit Test Results
-        if: ${{ inputs.graphics-api == 'Vulkan' }}
+        if: ${{ !inputs.nativewebgpu && inputs.graphics-api == 'Vulkan' }}
         run: |
           cd build/Linux/Apps/UnitTests
           # Require both boundary tests, independent of unrelated additions to the suite.
@@ -177,7 +207,7 @@ jobs:
           PY
 
       - name: Module Load Test
-        if: ${{ !inputs.enable-sanitizers }}
+        if: ${{ !inputs.enable-sanitizers && !inputs.nativewebgpu }}
         run: |
           cd build/Linux/Apps/ModuleLoadTest
           ulimit -c unlimited
@@ -193,8 +223,13 @@ jobs:
         working-directory: build/Linux/Dependencies/UrlLib/Tests
         run: ./UrlLibTests
 
+      - name: Node-API Conformance Tests
+        if: ${{ !inputs.nativewebgpu }}
+        working-directory: build/Linux/Dependencies/JsRuntimeHost/Tests/NodeApi
+        run: ./NodeApiTests
+
       - name: Upload Vulkan Test Results
-        if: ${{ always() && inputs.graphics-api == 'Vulkan' }}
+        if: ${{ always() && !inputs.nativewebgpu && inputs.graphics-api == 'Vulkan' }}
         uses: actions/upload-artifact@v6
         with:
           name: ${{ inputs.cc }}-${{ inputs.js-engine }}-${{ inputs.graphics-api }}${{ inputs.enable-sanitizers && '-sanitizer' || '' }}-test-results
@@ -203,7 +238,7 @@ jobs:
             build/Linux/Apps/UnitTests/vulkan-unit-test-results.xml
 
       - name: Upload Rendered Pictures
-        if: ${{ always() && inputs.js-engine == 'JavaScriptCore' }}
+        if: ${{ always() && !inputs.nativewebgpu && inputs.js-engine == 'JavaScriptCore' }}
         uses: actions/upload-artifact@v6
         with:
           name: ${{ inputs.cc }}-${{ inputs.js-engine }}-${{ inputs.graphics-api }}${{ inputs.enable-sanitizers && '-sanitizer' || '' }}-rendered-pictures
@@ -213,14 +248,14 @@ jobs:
         if: ${{ failure() && inputs.js-engine == 'JavaScriptCore' }}
         uses: actions/upload-artifact@v6
         with:
-          name: ${{ inputs.cc }}-${{ inputs.js-engine }}-${{ inputs.graphics-api }}${{ inputs.enable-sanitizers && '-sanitizer' || '' }}-error-pictures
+          name: ${{ inputs.cc }}-${{ inputs.js-engine }}-${{ inputs.graphics-api }}${{ inputs.nativewebgpu && '-nativewebgpu' || '' }}${{ inputs.enable-sanitizers && '-sanitizer' || '' }}-error-pictures
           path: build/Linux/Apps/Playground/Errors
 
       - name: Upload Core Dumps
         if: ${{ failure() }}
         uses: actions/upload-artifact@v6
         with:
-          name: ${{ inputs.cc }}-${{ inputs.js-engine }}-${{ inputs.graphics-api }}${{ inputs.enable-sanitizers && '-sanitizer' || '' }}-core-dumps
+          name: ${{ inputs.cc }}-${{ inputs.js-engine }}-${{ inputs.graphics-api }}${{ inputs.nativewebgpu && '-nativewebgpu' || '' }}${{ inputs.enable-sanitizers && '-sanitizer' || '' }}-core-dumps
           path: |
             build/Linux/Apps/Playground/Playground
             build/Linux/Apps/Playground/core.*

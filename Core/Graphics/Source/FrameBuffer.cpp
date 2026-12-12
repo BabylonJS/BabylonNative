@@ -27,6 +27,24 @@ namespace
         return packed;
     }
 
+    // Babylon.js stores integer clear values through an Int32Array or Uint32Array, which maps non-finite values to zero.
+    // clear() scales by 255 and truncates toward zero; clearAttachments() rounds with Math.round (halves toward
+    // +infinity) and scales only unsigned attachments. The arithmetic is done in double like JavaScript, which is exact
+    // for float32 inputs, so rounding matches at the edges (e.g. unsigned 0.699999988079071 clears to 178).
+    std::array<float, 4> ToIntegerClearColor(const std::array<float, 4>& color, bool round, double scale)
+    {
+        std::array<float, 4> integerColor{};
+        for (size_t i = 0; i < color.size(); ++i)
+        {
+            const double value = static_cast<double>(color[i]) * scale;
+            if (std::isfinite(value))
+            {
+                integerColor[i] = static_cast<float>(round ? std::floor(value + 0.5) : std::trunc(value));
+            }
+        }
+        return integerColor;
+    }
+
     // Backends without bgfx clear-skip support would clamp UINT8_MAX into the palette.
     bool SupportsClearAttachmentMasking()
     {
@@ -37,6 +55,7 @@ namespace
             case bgfx::RendererType::OpenGL:
             case bgfx::RendererType::OpenGLES:
             case bgfx::RendererType::Metal:
+            case bgfx::RendererType::Vulkan:
                 return true;
             default:
                 return false;
@@ -91,7 +110,59 @@ namespace Babylon::Graphics
             }
         }
 
+        m_generatedDepthStencil.reset();
         m_disposed = true;
+    }
+
+    void FrameBuffer::SetGeneratedDepthStencil(std::shared_ptr<GeneratedDepthStencil> depthStencil)
+    {
+        m_generatedDepthStencil = std::move(depthStencil);
+    }
+
+    DepthStencilTexture FrameBuffer::ReleaseDepthStencil()
+    {
+        if (m_disposed || !m_generatedDepthStencil)
+        {
+            return {};
+        }
+
+        return m_generatedDepthStencil->Release();
+    }
+
+    GeneratedDepthStencil::GeneratedDepthStencil(DeviceContext& deviceContext, bgfx::TextureHandle handle, uint16_t width, uint16_t height, bgfx::TextureFormat::Enum format, uint64_t flags, uint16_t numLayers)
+        : m_deviceContext{deviceContext}
+        , m_deviceID{deviceContext.GetDeviceId()}
+        , m_texture{handle, format, flags, numLayers}
+        , m_width{width}
+        , m_height{height}
+    {
+    }
+
+    GeneratedDepthStencil::~GeneratedDepthStencil()
+    {
+        // Framebuffers hold their own bgfx references, so destroying this one never frees a texture still attached.
+        if (!m_released && m_deviceID == m_deviceContext.GetDeviceId() && bgfx::isValid(m_texture.Handle))
+        {
+            bgfx::destroy(m_texture.Handle);
+        }
+    }
+
+    bool GeneratedDepthStencil::Matches(uint16_t width, uint16_t height, bgfx::TextureFormat::Enum format, uint64_t flags, uint16_t numLayers) const
+    {
+        // A released texture is destroyed by its new owner, possibly while framebuffers still reference it.
+        return !m_released && m_deviceID == m_deviceContext.GetDeviceId() && m_width == width && m_height == height &&
+               m_texture.Format == format && m_texture.Flags == flags && m_texture.NumLayers == numLayers;
+    }
+
+    DepthStencilTexture GeneratedDepthStencil::Release()
+    {
+        if (m_released || m_deviceID != m_deviceContext.GetDeviceId() || !bgfx::isValid(m_texture.Handle))
+        {
+            return {};
+        }
+
+        m_released = true;
+        return m_texture;
     }
 
     bgfx::FrameBufferHandle FrameBuffer::Handle() const
@@ -117,7 +188,7 @@ namespace Babylon::Graphics
     bool FrameBuffer::IsMultisampled() const
     {
         // The window's sample count can change without recreating its wrapper.
-        return m_defaultBackBuffer && !bgfx::isValid(m_handle) ? m_deviceContext.GetMSAASamples() > 1 : m_isMultisampled;
+        return m_defaultBackBuffer && !bgfx::isValid(m_handle) ? m_deviceContext.IsBackBufferMultisampled() : m_isMultisampled;
     }
 
     void FrameBuffer::Bind()
@@ -147,13 +218,34 @@ namespace Babylon::Graphics
         }
     }
 
-    void FrameBuffer::Clear(bgfx::Encoder& encoder, uint16_t flags, float r, float g, float b, float a, float depth, uint8_t stencil, uint8_t colorAttachmentMask, bool ignoreScissor)
+    void FrameBuffer::Clear(bgfx::Encoder& encoder, uint16_t flags, float r, float g, float b, float a, float depth, uint8_t stencil, uint8_t colorAttachmentMask, bool ignoreScissor, ClearOperation operation)
     {
+        // An enabled scissor that covers nothing (see GetBgfxScissor) clears nothing. bgfx would
+        // raise its zero-size view rect to 1x1, outside the target, so skip the clear instead.
+        if (!ignoreScissor && (m_desiredScissor.Width == 0.0f || m_desiredScissor.Height == 0.0f) &&
+            !(m_desiredScissor.X == 0.0f && m_desiredScissor.Y == 0.0f && m_desiredScissor.Width == 0.0f && m_desiredScissor.Height == 0.0f))
+        {
+            return;
+        }
+
         const bool maskColorAttachments{colorAttachmentMask != UINT8_MAX && bgfx::isValid(m_handle) && SupportsClearAttachmentMasking()};
+        const bool hasAttachmentInfo{bgfx::isValid(m_handle)};
+        const uint8_t clearedAttachments{static_cast<uint8_t>((maskColorAttachments ? colorAttachmentMask : UINT8_MAX) & (hasAttachmentInfo ? m_colorAttachmentMask : UINT8_MAX))};
+        const uint8_t signedAttachments{static_cast<uint8_t>(hasAttachmentInfo ? clearedAttachments & m_signedIntegerColorAttachmentMask : 0)};
+        const uint8_t unsignedAttachments{static_cast<uint8_t>(hasAttachmentInfo ? clearedAttachments & m_unsignedIntegerColorAttachmentMask : 0)};
+        const uint8_t normalizedAttachments{static_cast<uint8_t>(clearedAttachments & ~(signedAttachments | unsignedAttachments))};
         const std::array<float, 4> color{r, g, b, a};
-        const auto packedColor = maskColorAttachments ? std::nullopt : PackClearColor(color);
+        const auto packedColor = maskColorAttachments || (signedAttachments | unsignedAttachments) != 0 ? std::nullopt : PackClearColor(color);
         const bool usePalette = (flags & BGFX_CLEAR_COLOR) != 0 && !packedColor.has_value();
-        const auto paletteIndex = usePalette ? m_deviceContext.AcquireClearPaletteIndex(color) : uint8_t{};
+
+        // Only attachments being cleared take palette entries; there are 16 per physical frame.
+        const bool clearAttachments{operation == ClearOperation::ClearAttachments};
+        const auto acquire = [&](uint8_t attachments, const std::array<float, 4>& paletteColor) {
+            return usePalette && attachments != 0 ? m_deviceContext.AcquireClearPaletteIndex(paletteColor) : uint8_t{};
+        };
+        const auto paletteIndex = acquire(normalizedAttachments, color);
+        const auto signedPaletteIndex = acquire(signedAttachments, ToIntegerClearColor(color, clearAttachments, clearAttachments ? 1.0 : 255.0));
+        const auto unsignedPaletteIndex = acquire(unsignedAttachments, ToIntegerClearColor(color, clearAttachments, 255.0));
 
         // BGFX requires us to create a new viewID, this will ensure that the view gets cleared.
         m_viewId = m_deviceContext.AcquireNewViewId();
@@ -166,7 +258,11 @@ namespace Babylon::Graphics
             uint8_t indices[MaxColorAttachments];
             for (uint8_t attachment = 0; attachment < MaxColorAttachments; ++attachment)
             {
-                indices[attachment] = !maskColorAttachments || (colorAttachmentMask & (1 << attachment)) != 0 ? paletteIndex : UINT8_MAX;
+                const uint8_t bit = static_cast<uint8_t>(1 << attachment);
+                indices[attachment] = (clearedAttachments & bit) == 0    ? UINT8_MAX
+                                      : (signedAttachments & bit) != 0   ? signedPaletteIndex
+                                      : (unsignedAttachments & bit) != 0 ? unsignedPaletteIndex
+                                                                         : paletteIndex;
             }
             bgfx::setViewClear(m_viewId.value(), flags, depth, stencil,
                 indices[0], indices[1], indices[2], indices[3], indices[4], indices[5], indices[6], indices[7]);
@@ -229,6 +325,11 @@ namespace Babylon::Graphics
     {
         m_desiredScissor = GetBgfxScissor(x, y, width, height);
         SetBgfxViewPortAndScissor(m_desiredViewPort, m_desiredScissor);
+    }
+
+    void FrameBuffer::InheritScissor(float x, float y, float width, float height)
+    {
+        m_desiredScissor = GetBgfxScissor(x, y, width, height);
     }
 
     void FrameBuffer::Submit(bgfx::Encoder& encoder, bgfx::ProgramHandle programHandle, uint8_t flags)
@@ -304,6 +405,13 @@ namespace Babylon::Graphics
         if (Height() < y + height)
         {
             height = Height() - y;
+        }
+
+        // Covers nothing. Use an empty rect at the far corner: an all-zero rect would disable
+        // the scissor, and a negative size would wrap to the full target when cast to uint16_t.
+        if (width <= 0.0f || height <= 0.0f)
+        {
+            return Rect{static_cast<float>(Width()), static_cast<float>(Height()), 0.0f, 0.0f};
         }
 
         y = (Height() - y) - height;

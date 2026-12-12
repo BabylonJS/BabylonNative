@@ -17,8 +17,8 @@ import com.babylonjs.embedding.BabylonNative;
  * {@code surfaceCreated}, resize in {@code surfaceChanged}, detach in
  * {@code surfaceDestroyed}.
  *
- * <p>All sizes and coordinates passed to native are physical pixels —
- * the Device queries DPR internally.
+ * <p>Sizes and coordinates passed to native are physical pixels, except for
+ * the mobile test surface's density-independent reference dimensions.
  *
  * <p>The host Activity owns process-wide {@code setContext} /
  * {@code setCurrentActivity} / {@code pause} / {@code resume} /
@@ -41,6 +41,10 @@ public class BabylonView extends FrameLayout implements SurfaceHolder.Callback2,
     private int mTestWidth = 0;
     private int mTestHeight = 0;
     private static native void resizeTestSurface(long viewHandle, int width, int height);
+
+    /** Current surface-buffer size in physical pixels (0 until surfaceChanged). */
+    private int mSurfaceWidth = 0;
+    private int mSurfaceHeight = 0;
 
     public BabylonView(Context context, long runtimeHandle) {
         super(context);
@@ -93,6 +97,15 @@ public class BabylonView extends FrameLayout implements SurfaceHolder.Callback2,
     }
 
     /**
+     * Fixes the render surface size in physical pixels, independent of the
+     * view layout (the compositor scales it to fit). Must be called on the
+     * UI thread.
+     */
+    public void setSurfaceSize(int width, int height) {
+        this.primarySurfaceView.getHolder().setFixedSize(width, height);
+    }
+
+    /**
      * This method is part of the SurfaceHolder.Callback interface, and is
      * not normally called or subclassed by clients of BabylonView.
      */
@@ -119,6 +132,8 @@ public class BabylonView extends FrameLayout implements SurfaceHolder.Callback2,
      * not normally called or subclassed by clients of BabylonView.
      */
     public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
+        mSurfaceWidth = w;
+        mSurfaceHeight = h;
         if (mViewHandle != 0) {
             resizeSurface(w, h);
         }
@@ -130,9 +145,14 @@ public class BabylonView extends FrameLayout implements SurfaceHolder.Callback2,
             return false;
         }
 
+        // The surface buffer may be a fixed size (setSurfaceSize) scaled to the view's layout
+        // size, so map view coordinates into surface-buffer pixels.
+        float scaleX = mSurfaceWidth > 0 && getWidth() > 0 ? (float) mSurfaceWidth / getWidth() : 1.0f;
+        float scaleY = mSurfaceHeight > 0 && getHeight() > 0 ? (float) mSurfaceHeight / getHeight() : 1.0f;
+
         int pointerId = event.getPointerId(event.getActionIndex());
-        float x = event.getX(event.getActionIndex());
-        float y = event.getY(event.getActionIndex());
+        float x = event.getX(event.getActionIndex()) * scaleX;
+        float y = event.getY(event.getActionIndex()) * scaleY;
 
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:

@@ -141,6 +141,10 @@ namespace Babylon::Graphics
 
     void Texture::Dispose()
     {
+        if (m_externalBinding)
+        {
+            m_externalBinding->Value = nullptr;
+        }
         if (m_ownsHandle && bgfx::isValid(m_handle) && m_deviceID == m_deviceContext.GetDeviceId())
         {
             bgfx::destroy(m_handle);
@@ -156,6 +160,8 @@ namespace Babylon::Graphics
                 .then(m_deviceContext.AfterRenderScheduler(), arcana::cancellation::none(),
                     [owner = std::move(m_nativeTextureOwner)] { (void)owner; });
         }
+
+        m_layerDepthStencils.clear();
     }
 
     bool Texture::IsValid() const
@@ -168,6 +174,10 @@ namespace Babylon::Graphics
         if (!IsValid() || !m_hasMips || (m_flags & BGFX_TEXTURE_RT_MASK) == 0)
         {
             throw std::runtime_error{"Explicit mip generation requires a render-target texture with mip storage"};
+        }
+        if ((m_flags & BGFX_TEXTURE_RT_WRITE_ONLY) != 0)
+        {
+            throw std::runtime_error{"Cannot generate mipmaps for a render-target-only texture"};
         }
         const auto renderer = bgfx::getRendererType();
         if (m_is3D && (renderer == bgfx::RendererType::Direct3D12 || renderer == bgfx::RendererType::Vulkan))
@@ -222,9 +232,25 @@ namespace Babylon::Graphics
         m_numLayers = numLayers;
         m_format = format;
         m_flags = flags;
+        if (m_externalBinding)
+        {
+            m_externalBinding->Value = this;
+        }
+        m_blitFormat = format;
+        m_blitFlags = flags;
     }
 
-    void Texture::Create2D(uint16_t width, uint16_t height, bool hasMips, uint16_t numLayers, bgfx::TextureFormat::Enum format, uint64_t flags, uintptr_t nativeTextureHandle, std::shared_ptr<void> nativeTextureOwner)
+    void Texture::Create2D(
+        uint16_t width,
+        uint16_t height,
+        bool hasMips,
+        uint16_t numLayers,
+        bgfx::TextureFormat::Enum format,
+        uint64_t flags,
+        uintptr_t nativeTextureHandle,
+        std::shared_ptr<void> nativeTextureOwner,
+        bgfx::TextureFormat::Enum blitFormat,
+        uint64_t blitFlags)
     {
         Dispose();
 
@@ -239,7 +265,13 @@ namespace Babylon::Graphics
 
         m_ownsHandle = true;
         m_nativeTextureOwner = std::move(nativeTextureOwner);
+        if (nativeTextureHandle != 0 && !m_externalBinding)
+        {
+            m_externalBinding = std::make_shared<ExternalBinding>();
+        }
         SetMetadata(width, height, 0, hasMips, false, false, numLayers, format, flags);
+        m_blitFormat = blitFormat == bgfx::TextureFormat::Unknown ? format : blitFormat;
+        m_blitFlags = blitFormat == bgfx::TextureFormat::Unknown ? flags : blitFlags;
 
         // Make sure render targets are filled with 0 : https://registry.khronos.org/webgl/specs/latest/1.0/#TEXIMAGE2D
         if (nativeTextureHandle == 0 && (flags & BGFX_TEXTURE_RT_MASK) != 0)
@@ -388,6 +420,21 @@ namespace Babylon::Graphics
         return m_flags;
     }
 
+    const std::shared_ptr<Texture::ExternalBinding>& Texture::GetExternalBinding() const
+    {
+        return m_externalBinding;
+    }
+
+    bgfx::TextureFormat::Enum Texture::BlitFormat() const
+    {
+        return m_blitFormat;
+    }
+
+    uint64_t Texture::BlitFlags() const
+    {
+        return m_blitFlags;
+    }
+
     uint32_t Texture::SamplerFlags() const
     {
         return m_samplerFlags;
@@ -426,5 +473,24 @@ namespace Babylon::Graphics
     void Texture::ViewNumLayers(uint16_t value)
     {
         m_viewNumLayers = value;
+    }
+
+    std::shared_ptr<GeneratedDepthStencil> Texture::FindLayerDepthStencil(uint16_t width, uint16_t height, bgfx::TextureFormat::Enum format, uint64_t flags, uint16_t numLayers)
+    {
+        m_layerDepthStencils.erase(std::remove_if(m_layerDepthStencils.begin(), m_layerDepthStencils.end(), [](const auto& entry) { return entry.expired(); }), m_layerDepthStencils.end());
+        for (const auto& entry : m_layerDepthStencils)
+        {
+            auto depthStencil = entry.lock();
+            if (depthStencil && depthStencil->Matches(width, height, format, flags, numLayers))
+            {
+                return depthStencil;
+            }
+        }
+        return {};
+    }
+
+    void Texture::AddLayerDepthStencil(const std::shared_ptr<GeneratedDepthStencil>& depthStencil)
+    {
+        m_layerDepthStencils.push_back(depthStencil);
     }
 }

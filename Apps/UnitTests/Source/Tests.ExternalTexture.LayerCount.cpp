@@ -50,6 +50,10 @@ TEST(ExternalTexture, WrapNativeTextureLayerCount)
 #else
     Babylon::Graphics::Device device{g_deviceConfig};
 
+    // NativeEngine::Initialize reads bgfx caps on the runtime thread, so initialize bgfx first.
+    device.StartRenderingCurrentFrame();
+    device.FinishRenderingCurrentFrame();
+
     Babylon::AppRuntime::Options options{};
     options.UnhandledExceptionHandler = [](const Napi::Error& error) {
         std::cerr << "[Uncaught Error] " << Napi::GetErrorString(error) << std::endl;
