@@ -15,6 +15,7 @@
 #include <fstream>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <regex>
 #include <string>
 #include <thread>
@@ -248,7 +249,29 @@ namespace
                     {
                         break; // listener closed during teardown
                     }
-                    m_accepted.push_back(connection); // hold open, never respond
+                    {
+                        std::lock_guard<std::mutex> lock{m_mutex};
+                        m_accepted.push_back(connection); // hold open, never respond
+                    }
+
+                    // Read the request headers so the test can tell the request is in flight.
+                    constexpr int BufferSize = 512;
+                    char buffer[BufferSize];
+                    std::string received{};
+                    while (received.find("\r\n\r\n") == std::string::npos)
+                    {
+                        const auto count = ::recv(connection, buffer, BufferSize, 0);
+                        if (count <= 0)
+                        {
+                            break; // client gave up or teardown shut the connection down
+                        }
+                        received.append(buffer, static_cast<size_t>(count));
+                    }
+                    if (received.find("\r\n\r\n") != std::string::npos && !m_requestSignalled)
+                    {
+                        m_requestSignalled = true;
+                        m_requestReceived.set_value();
+                    }
                 }
             }};
         }
@@ -266,6 +289,14 @@ namespace
                 // close() in another thread does not interrupt the blocking accept().
                 ShutdownSocket(m_listener);
                 CloseSocket(m_listener);
+            }
+            {
+                // Wake the accept thread if it is still reading a request.
+                std::lock_guard<std::mutex> lock{m_mutex};
+                for (NativeSocket connection : m_accepted)
+                {
+                    ShutdownSocket(connection);
+                }
             }
             if (m_acceptThread.joinable())
             {
@@ -287,10 +318,20 @@ namespace
             return "http://127.0.0.1:" + std::to_string(m_port) + "/";
         }
 
+        // True once the server has received a complete set of request headers.
+        bool WaitForRequest(std::chrono::milliseconds timeout)
+        {
+            return m_requestReceivedFuture.wait_for(timeout) == std::future_status::ready;
+        }
+
     private:
         NativeSocket m_listener{InvalidSocket};
         uint16_t m_port{0};
+        std::mutex m_mutex{};
         std::vector<NativeSocket> m_accepted{};
+        std::promise<void> m_requestReceived{};
+        std::future<void> m_requestReceivedFuture{m_requestReceived.get_future()};
+        bool m_requestSignalled{false};
         std::thread m_acceptThread{};
     };
 
@@ -481,10 +522,12 @@ TEST(UrlRequestErrorReporting, AbortInterruptsInFlightRequest)
             done->set_value();
         });
 
-    // Let the request connect to the hanging server and start waiting for a response that never
-    // comes, then abort. Without Abort() being observed on this backend the request would block
-    // until the transport's own timeout.
-    std::this_thread::sleep_for(std::chrono::milliseconds{250});
+    // Abort only once the server holds the request and the request is still waiting for a
+    // response, so an early connection failure can't pass as a successful abort. Without Abort()
+    // being observed on this backend the request would block until the transport's own timeout.
+    ASSERT_TRUE(server.WaitForRequest(std::chrono::seconds{15})) << "the request never reached the server";
+    ASSERT_EQ(future.wait_for(std::chrono::seconds{0}), std::future_status::timeout)
+        << "the request completed before Abort()";
     request.Abort();
 
     ASSERT_EQ(future.wait_for(std::chrono::seconds{15}), std::future_status::ready)
