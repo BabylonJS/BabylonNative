@@ -262,11 +262,13 @@ if(ENABLE_SANITIZERS)
 endif()
 
 if(ENABLE_THREAD_SANITIZER)
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    # clang-cl reports Clang but has no ThreadSanitizer, so Windows is rejected
+    # here instead of failing later at compile or link time.
+    if(NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "Clang|GNU" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
         add_link_options(-fsanitize=thread)
     else()
-        message(FATAL_ERROR "ThreadSanitizer not supported on this compiler.")
+        message(FATAL_ERROR "ThreadSanitizer requires Clang or GCC for both C and C++ on a non-Windows target.")
     endif()
 endif()
 
