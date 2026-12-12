@@ -4184,7 +4184,8 @@
         },
         {
             "title": "OpenPBR Subsurface Transmission Volume Blending with Textures",
-            "playgroundId": "#SXXR4T#3",
+            "playgroundId": "#ROJ801#0",
+            "reason": "Uses the native-authored OpenPBR playground from https://github.com/BabylonJS/Babylon.js/pull/19070 instead of the 9.38.1 #SXXR4T#3. Remove once the Babylon.js bump includes that change. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2190",
             "referenceImage": "OpenPBR-Subsurface-Transmission-Volume-Blending-with-Textures.png",
             "workarounds": ["wait-for-transmission-helper"]
         },
@@ -4218,6 +4219,8 @@
             "title": "OpenPBR glTF Surface Tinting",
             "playgroundId": "#GRQHVV#325",
             "referenceImage": "OpenPBR-glTF-Surface-Tinting.png",
+            "excludeFromAutomaticTesting": true,
+            "reason": "All configurations: rendering changes in https://github.com/BabylonJS/Babylon.js/pull/19070. Re-enable with the first Babylon.js version that includes it, together with the updated reference image. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2190",
             "workarounds": ["wait-for-transmission-helper"]
         },
         {
