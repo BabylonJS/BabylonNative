@@ -13,6 +13,10 @@ jobs:
         with:
           pattern: UnitTests-Android-JsRuntimeHost-*
           path: test-artifacts
+      - uses: actions/download-artifact@v7
+        with:
+          name: UnitTests-Android-BabylonNative-V8
+          path: babylon-native-test-artifacts/UnitTests-Android-BabylonNative-V8
       - name: Enable emulator acceleration
         run: sudo chmod 0666 /dev/kvm
       - name: Identify emulator image
@@ -63,7 +67,9 @@ jobs:
           avd-name: babylon-native-tests
           force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -no-boot-anim -no-audio -gpu swiftshader_indirect
-          script: bash .github/scripts/run-android-runtime-tests.sh test-artifacts JavaScriptCore V8 QuickJS
+          script: |
+            bash .github/scripts/run-android-runtime-tests.sh test-artifacts JavaScriptCore V8 QuickJS
+            bash .github/scripts/run-android-runtime-tests.sh --component BabylonNative --package com.babylonnative.unittests babylon-native-test-artifacts V8
       - name: Upload test results
         if: ${{ !cancelled() && hashFiles('test-results/**') != '' }}
         uses: actions/upload-artifact@v6

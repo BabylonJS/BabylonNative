@@ -1,6 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+component=JsRuntimeHost
+application=com.jsruntimehost.unittests
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --component)
+            component="${2:?Expected component name}"
+            shift 2
+            ;;
+        --package)
+            application="${2:?Expected Android application package}"
+            shift 2
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
 artifact_root="${1:?Expected artifact directory}"
 shift
 if [[ $# -eq 0 ]]; then
@@ -34,15 +52,14 @@ if [[ ${#artifacts[@]} -ne $# ]]; then
     exit 1
 fi
 for engine in "$@"; do
-    directory="$artifact_root/UnitTests-Android-JsRuntimeHost-$engine"
+    directory="$artifact_root/UnitTests-Android-$component-$engine"
     test -f "$directory/app.apk"
     test -f "$directory/tests.apk"
 done
 
 failed=()
-application=com.jsruntimehost.unittests
 for engine in "$@"; do
-    name="UnitTests-Android-JsRuntimeHost-$engine"
+    name="UnitTests-Android-$component-$engine"
     directory="$artifact_root/$name"
     echo "::group::Running $name"
     set +e

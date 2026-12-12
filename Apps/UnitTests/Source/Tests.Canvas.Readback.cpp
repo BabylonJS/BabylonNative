@@ -19,12 +19,15 @@
 #include "../../../Polyfills/Canvas/Source/nanovg/nanovg.h"
 #include "../../../Polyfills/Canvas/Source/nanovg/nanovg_filterstack.h"
 #include <napi/pointer.h>
+#include "App.h"
 #include "DeviceImplTestAccess.h"
 
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <fstream>
 #include <future>
+#include <iterator>
 #include <limits>
 #include <iostream>
 #include <memory>
@@ -900,5 +903,45 @@ TEST(CanvasReadback, EncodesPngWithoutInputImageLoading)
             EXPECT_EQ(url.find("data:image/png;base64,iVBORw0KGgo"), 0u);
             EXPECT_GT(url.size(), 32u);
         }
+    });
+}
+
+TEST(CanvasReadback, DefaultFontUsesSpec10PxBeforeFontAssignment)
+{
+    const auto fontPath = GetExecutableDirectory() / "Assets" / "droidsans.ttf";
+    std::ifstream file{fontPath, std::ios::binary};
+    ASSERT_TRUE(file.is_open()) << "Failed to open packaged test font: " << fontPath.string();
+    const std::vector<uint8_t> bytes{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+    ASSERT_FALSE(bytes.empty());
+
+    RunCanvasTest([&](Napi::Env env) {
+        const auto resetFonts = gsl::finally([] {
+            Babylon::Polyfills::Internal::NativeCanvas::fontsInfos.clear();
+        });
+        Babylon::Polyfills::Internal::NativeCanvas::fontsInfos.clear();
+
+        auto canvasCtor = Babylon::JsRuntime::NativeObject::GetFromJavaScript(env).Get("Canvas").As<Napi::Function>();
+        auto arrayBuffer = Napi::ArrayBuffer::New(env, bytes.size());
+        std::copy(bytes.begin(), bytes.end(), static_cast<uint8_t*>(arrayBuffer.Data()));
+        canvasCtor.Get("loadTTF").As<Napi::Function>().Call(canvasCtor, {Napi::String::New(env, "DroidSans"), arrayBuffer});
+
+        auto canvas = canvasCtor.New({});
+        canvas.Set("width", 128);
+        canvas.Set("height", 64);
+        auto ctx = canvas.Get("getContext").As<Napi::Function>().Call(canvas, {Napi::String::New(env, "2d")}).As<Napi::Object>();
+        auto measureWidth = [&](const char* text) {
+            return ctx.Get("measureText").As<Napi::Function>().Call(ctx, {Napi::String::New(env, text)}).As<Napi::Object>()
+                .Get("width").As<Napi::Number>().FloatValue();
+        };
+
+        // Fresh context defaults to 10px even before ctx.font is assigned (not NanoVG's 16px default).
+        EXPECT_EQ(ctx.Get("font").As<Napi::String>().Utf8Value(), "10px \"sans-serif\"");
+        const float defaultWidth = measureWidth("Start Story");
+        EXPECT_GT(defaultWidth, 0.f);
+
+        ctx.Set("font", Napi::String::New(env, "20px DroidSans"));
+        const float width20 = measureWidth("Start Story");
+        EXPECT_GT(width20 / defaultWidth, 1.75f);
+        EXPECT_LT(width20 / defaultWidth, 2.25f);
     });
 }
