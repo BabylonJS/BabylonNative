@@ -57,6 +57,12 @@ endif()
 
 if (ANDROID)
     if(XR_ANDROID_BACKEND STREQUAL "OpenXR")
+        # The Android OpenXR backend uses the XR_KHR_opengl_es_enable graphics binding and
+        # hands GLES texture names to bgfx, so it only works with the OpenGL renderer.
+        if(NOT GRAPHICS_API STREQUAL "OpenGL")
+            message(FATAL_ERROR "XR_ANDROID_BACKEND=OpenXR requires GRAPHICS_API=OpenGL (got '${GRAPHICS_API}').")
+        endif()
+
         set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
         set(BUILD_CONFORMANCE_TESTS OFF CACHE BOOL "" FORCE)
         set(BUILD_API_LAYERS OFF CACHE BOOL "" FORCE)

@@ -14,7 +14,8 @@ namespace xr
         RGBA8_SRGB,
         BGRA8_SRGB,
         D24S8,
-        D16
+        D16,
+        D32F
     };
 
     enum class SessionType

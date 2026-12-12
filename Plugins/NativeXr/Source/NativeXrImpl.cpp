@@ -33,6 +33,8 @@ namespace Babylon
                 return bgfx::TextureFormat::D24S8;
             case xr::TextureFormat::D16:
                 return bgfx::TextureFormat::D16;
+            case xr::TextureFormat::D32F:
+                return bgfx::TextureFormat::D32F;
 
             default:
                 throw std::runtime_error{ "Unsupported texture format" };

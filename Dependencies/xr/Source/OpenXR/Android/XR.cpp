@@ -20,6 +20,7 @@
 #include <cassert>
 #include <chrono>
 #include <cstring>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -62,7 +63,7 @@ namespace
     constexpr int64_t OPENXR_COLOR_FORMAT_SRGB = 0x8C43;    // GL_SRGB8_ALPHA8
     constexpr int64_t OPENXR_COLOR_FORMAT_UNORM = 0x8058;   // GL_RGBA8
     constexpr int64_t OPENXR_DEPTH_FORMAT_D24S8 = 0x88F0;   // GL_DEPTH24_STENCIL8
-    constexpr int64_t OPENXR_DEPTH_FORMAT_D32 = 0x8CAC;     // GL_DEPTH_COMPONENT32F
+    constexpr int64_t OPENXR_DEPTH_FORMAT_D32F = 0x8CAC;    // GL_DEPTH_COMPONENT32F
 
     constexpr XrPosef IDENTITY_POSE{
         {0.f, 0.f, 0.f, 1.f},
@@ -76,7 +77,7 @@ namespace
 
     constexpr std::array<int64_t, 2> SUPPORTED_DEPTH_FORMATS{
         OPENXR_DEPTH_FORMAT_D24S8,
-        OPENXR_DEPTH_FORMAT_D32,
+        OPENXR_DEPTH_FORMAT_D32F,
     };
 
     // Layout matches WebXROculusTouchMotionController (oculus-touch WebXR profile).
@@ -115,8 +116,8 @@ namespace
                 return xr::TextureFormat::RGBA8_SRGB;
             case OPENXR_DEPTH_FORMAT_D24S8:
                 return xr::TextureFormat::D24S8;
-            case OPENXR_DEPTH_FORMAT_D32:
-                return xr::TextureFormat::D16;
+            case OPENXR_DEPTH_FORMAT_D32F:
+                return xr::TextureFormat::D32F;
             default:
                 return xr::TextureFormat::RGBA8_SRGB;
         }
@@ -178,7 +179,7 @@ namespace
         return GetEnvForCurrentThread()->NewGlobalRef(transient);
     }
 
-    void InitializeLoader()
+    void InitializeLoaderImpl()
     {
         PFN_xrInitializeLoaderKHR initializeLoader = nullptr;
         XrCheck(
@@ -195,6 +196,15 @@ namespace
         loaderInitInfo.applicationVM = javaVm;
         loaderInitInfo.applicationContext = ToPersistentGlobalRef(GetAppContext());
         XrCheck(initializeLoader(reinterpret_cast<XrLoaderInitInfoBaseHeaderKHR*>(&loaderInitInfo)), "xrInitializeLoaderKHR");
+    }
+
+    // The loader only needs initializing once per process. Doing it on every TryInitialize()
+    // retry would also leak a new application-context global ref each time. If it throws,
+    // std::call_once lets the next call try again.
+    void InitializeLoader()
+    {
+        static std::once_flag loaderInitialized;
+        std::call_once(loaderInitialized, InitializeLoaderImpl);
     }
 
     std::vector<const char*> SelectEnabledInstanceExtensions()
@@ -368,6 +378,8 @@ namespace xr
     struct XrContextOpenXR : public IXrContextOpenXR
     {
         XrInstance InstanceHandle{XR_NULL_HANDLE};
+        // Global ref to the activity passed to xrCreateInstance; it must outlive InstanceHandle.
+        jobject InstanceActivityRef{nullptr};
         XrSystemId SystemId{XR_NULL_SYSTEM_ID};
         XrSession SessionHandle{XR_NULL_HANDLE};
         XrSpace ReferenceSpace{XR_NULL_HANDLE};
@@ -457,7 +469,8 @@ namespace xr
 
             XrInstanceCreateInfoAndroidKHR instanceCreateInfoAndroid = MakeXrStruct<XrInstanceCreateInfoAndroidKHR>(XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR);
             instanceCreateInfoAndroid.applicationVM = javaVm;
-            instanceCreateInfoAndroid.applicationActivity = ToPersistentGlobalRef(GetCurrentActivity());
+            XrContext->InstanceActivityRef = ToPersistentGlobalRef(GetCurrentActivity());
+            instanceCreateInfoAndroid.applicationActivity = XrContext->InstanceActivityRef;
 
             XrInstanceCreateInfo createInfo = MakeXrStruct<XrInstanceCreateInfo>(XR_TYPE_INSTANCE_CREATE_INFO);
             createInfo.next = &instanceCreateInfoAndroid;
@@ -469,20 +482,44 @@ namespace xr
             createInfo.applicationInfo.engineVersion = 1;
             createInfo.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
 
-            XrCheck(xrCreateInstance(&createInfo, &XrContext->InstanceHandle), "xrCreateInstance");
+            const XrResult createResult = xrCreateInstance(&createInfo, &XrContext->InstanceHandle);
+            if (XR_FAILED(createResult))
+            {
+                ReleaseInstanceActivityRef();
+            }
+            XrCheck(createResult, "xrCreateInstance");
 
             XrSystemGetInfo systemInfo = MakeXrStruct<XrSystemGetInfo>(XR_TYPE_SYSTEM_GET_INFO);
             systemInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
             const XrResult systemResult = xrGetSystem(XrContext->InstanceHandle, &systemInfo, &XrContext->SystemId);
-            if (systemResult == XR_ERROR_FORM_FACTOR_UNAVAILABLE)
+            if (XR_FAILED(systemResult))
             {
-                return false;
+                // The runtime allows only one XrInstance per process (Quest), so release this
+                // one (and the activity ref it holds) before the next attempt creates another.
+                xrDestroyInstance(XrContext->InstanceHandle);
+                XrContext->InstanceHandle = XR_NULL_HANDLE;
+                XrContext->SystemId = XR_NULL_SYSTEM_ID;
+                ReleaseInstanceActivityRef();
+
+                if (systemResult == XR_ERROR_FORM_FACTOR_UNAVAILABLE)
+                {
+                    return false;
+                }
+                XrCheck(systemResult, "xrGetSystem");
             }
-            XrCheck(systemResult, "xrGetSystem");
 
             CreateActionSetOnce();
 
             return true;
+        }
+
+        void ReleaseInstanceActivityRef()
+        {
+            if (XrContext->InstanceActivityRef != nullptr)
+            {
+                GetEnvForCurrentThread()->DeleteGlobalRef(XrContext->InstanceActivityRef);
+                XrContext->InstanceActivityRef = nullptr;
+            }
         }
 
         void CreateActionSetOnce()
@@ -1103,7 +1140,8 @@ namespace xr
 
             CachedViews = MakeXrStructVector<XrView>(viewCount, XR_TYPE_VIEW);
             ProjectionLayerViews = MakeXrStructVector<XrCompositionLayerProjectionView>(viewCount, XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW);
-            ActiveFrameViews.assign(viewCount, {});
+            // Populated per frame by PopulateViews(), only once swapchain images are acquired.
+            ActiveFrameViews.clear();
 
             uint32_t blendModeCount = 0;
             XrCheck(
@@ -1311,6 +1349,8 @@ namespace xr
             const uint32_t depthImageIndex = AcquireAndWaitForSwapchainImage(DepthSwapchain.Handle);
             const XrRect2Di imageRect{{0, 0}, {static_cast<int32_t>(ColorSwapchain.Width), static_cast<int32_t>(ColorSwapchain.Height)}};
 
+            ActiveFrameViews.assign(CachedViews.size(), {});
+
             for (uint32_t viewIndex = 0; viewIndex < CachedViews.size(); ++viewIndex)
             {
                 auto& view = ActiveFrameViews[viewIndex];
@@ -1352,6 +1392,10 @@ namespace xr
         void BeginFrame()
         {
             FrameBegun = false;
+
+            // Views are only valid for a frame whose swapchain images were acquired; never expose
+            // the previous frame's (already released) images or zeroed placeholder views.
+            ActiveFrameViews.clear();
 
             if (!XrContext->SessionRunning)
             {
@@ -1436,6 +1480,16 @@ namespace xr
             XrCheck(xrEndFrame(XrContext->SessionHandle, &endInfo), "xrEndFrame");
         }
 
+        std::unique_ptr<Session::Frame> MakeEmptyFrame()
+        {
+            // NativeXr calls Render() on every returned frame, including while the session ends.
+            // With no views and no xrBeginFrame, Render() (EndFrame) is a no-op.
+            ActiveFrameViews.clear();
+            FrameBegun = false;
+            ShouldRender = false;
+            return std::make_unique<Session::Frame>(*this);
+        }
+
         std::unique_ptr<Session::Frame> GetNextFrame(
             bool& shouldEndSession,
             bool& shouldRestartSession,
@@ -1456,7 +1510,7 @@ namespace xr
                 {
                     shouldEndSession = true;
                     shouldRestartSession = ignoredRestart;
-                    return nullptr;
+                    return MakeEmptyFrame();
                 }
                 if (XrContext->SessionRunning)
                 {
@@ -1468,7 +1522,7 @@ namespace xr
             PollEvents(shouldEndSession, shouldRestartSession);
             if (shouldEndSession)
             {
-                return nullptr;
+                return MakeEmptyFrame();
             }
 
             BeginFrame();
