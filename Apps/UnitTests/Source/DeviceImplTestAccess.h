@@ -42,6 +42,12 @@ namespace Babylon::Graphics
             return device.m_frameVertexLayouts.size();
         }
 
+        static int WaitingFrameScopes(DeviceImpl& device)
+        {
+            std::scoped_lock lock{device.m_frameSyncMutex};
+            return device.m_waitingFrameScopes;
+        }
+
         static size_t PendingReadbacks(const DeviceImpl& device)
         {
             return device.m_readTextureRequests.size();
