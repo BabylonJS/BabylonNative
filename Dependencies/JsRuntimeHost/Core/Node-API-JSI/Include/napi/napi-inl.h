@@ -299,7 +299,9 @@ inline T Value::As() const {
 }
 
 inline Boolean Value::ToBoolean() const {
+  NAPI_TRY()
   return {_env, _env->boolean_func.call(_env->rt, _value)};
+  NAPI_CATCH()
 }
 
 inline Number Value::ToNumber() const {
@@ -322,7 +324,9 @@ inline Number Value::ToNumber() const {
 }
 
 inline String Value::ToString() const {
+  NAPI_TRY()
   return {_env, {_env->rt, _value.toString(_env->rt)}};
+  NAPI_CATCH()
 }
 
 inline Object Value::ToObject() const {
@@ -1590,6 +1594,11 @@ inline Error Error::New(napi_env env, const std::exception_ptr& exception_ptr) {
     std::rethrow_exception(exception_ptr);
   } catch (const Napi::Error& error) {
     return error;
+  } catch (const jsi::JSError& error) {
+    if (error.value().isObject()) {
+      return Error{env, jsi::Value{env->rt, error.value()}};
+    }
+    return Error::New(env, error);
   } catch (const std::exception& exception) {
     return Error::New(env, exception);
   }

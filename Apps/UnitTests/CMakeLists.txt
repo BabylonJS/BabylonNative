@@ -78,6 +78,7 @@ set(SOURCES
     "Source/Tests.NativeEngine.TextureFormats.cpp"
     "Source/Tests.NativeEngine.Textures.cpp"
     "Source/Tests.NativeOptimizations.cpp"
+    "Source/Tests.NativeXr.EnabledFeatures.cpp"
     "Source/Tests.NativeEngine.VertexArray.cpp"
     "Source/Tests.ShaderCache.cpp"
     "Source/Tests.ShaderCache.TransformFeedback.cpp"
@@ -164,6 +165,9 @@ target_link_libraries(UnitTests
     ${ADDITIONAL_LIBRARIES})
 
 target_compile_definitions(UnitTests PRIVATE ${ADDITIONAL_COMPILE_DEFINITIONS})
+if(NAPI_JAVASCRIPT_ENGINE STREQUAL "JSI")
+    target_compile_definitions(UnitTests PRIVATE BABYLON_NATIVE_NAPI_ENGINE_JSI)
+endif()
 
 if(BABYLON_NATIVE_PLUGIN_SHADERCOMPILER)
     target_link_libraries(UnitTests PRIVATE ShaderCompilerInternal)

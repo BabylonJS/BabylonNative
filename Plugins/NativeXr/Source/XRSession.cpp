@@ -22,6 +22,8 @@
 #include "XRPlane.h"
 #include "XRMesh.h"
 #include "XRHand.h"
+#include "XREnabledFeatures.h"
+#include "XRRequestedFeatures.h"
 #include "NativeXrImpl.h"
 #include "XRSession.h"
 #include "XRFrame.h"
@@ -209,6 +211,37 @@ namespace Babylon
 
             return Napi::Persistent(jsInputSource);
         }
+
+        xr::SessionType ToSessionType(const std::string& sessionType)
+        {
+            if (sessionType == XRSessionType::IMMERSIVE_VR)
+            {
+                return xr::SessionType::IMMERSIVE_VR;
+            }
+            else if (sessionType == XRSessionType::IMMERSIVE_AR)
+            {
+                return xr::SessionType::IMMERSIVE_AR;
+            }
+            else if (sessionType == XRSessionType::INLINE)
+            {
+                return xr::SessionType::INLINE;
+            }
+
+            return xr::SessionType::INVALID;
+        }
+
+        Napi::Array CreateFrozenStringArray(Napi::Env env, const std::vector<std::string>& strings)
+        {
+            auto array{ Napi::Array::New(env, strings.size()) };
+            for (uint32_t idx = 0; idx < strings.size(); idx++)
+            {
+                array.Set(idx, Napi::String::New(env, strings[idx]));
+            }
+
+            const auto object{ env.Global().Get("Object").As<Napi::Object>() };
+            object.Get("freeze").As<Napi::Function>().Call(object, { array });
+            return array;
+        }
     }
 
     // Using Plugins namespace warning C5046: 'Babylon::`anonymous-namespace'::XRFrame::xxx': Symbol involving type with internal linkage not defined
@@ -221,6 +254,7 @@ namespace Babylon
                 JS_CLASS_NAME,
                 {
                     InstanceAccessor("inputSources", &XRSession::GetInputSources, nullptr),
+                    InstanceAccessor("enabledFeatures", &XRSession::GetEnabledFeatures, nullptr),
                     InstanceMethod("addEventListener", &XRSession::AddEventListener),
                     InstanceMethod("removeEventListener", &XRSession::RemoveEventListener),
                     InstanceMethod("requestReferenceSpace", &XRSession::RequestReferenceSpace),
@@ -241,12 +275,34 @@ namespace Babylon
 
         Napi::Promise XRSession::CreateAsync(const Napi::CallbackInfo& info, std::shared_ptr<Plugins::NativeXr::Impl> nativeXr)
         {
+            auto deferred{ Napi::Promise::Deferred::New(info.Env()) };
+            XRRequestedSessionFeatures requestedFeatures{};
+            if (!TryParseRequestedFeaturesForSession(info.Env(), info[1], deferred, requestedFeatures))
+            {
+                return deferred.Promise();
+            }
+
             auto jsSession{ Napi::Persistent(info.Env().Global().Get(JS_CLASS_NAME).As<Napi::Function>().New({info[0]})) };
             auto& session{ *XRSession::Unwrap(jsSession.Value()) };
             session.m_xr = std::move(nativeXr);
 
-            auto featureObject = info[1].As<Napi::Object>();
-            if (featureObject.Has("trackedImages"))
+            // Report the requested features the backend supports. Hit testing and anchors are served on every session
+            // (requestHitTestSource, createAnchor), and feature point clouds, mesh detection and plane detection can be
+            // turned on during the session (trySetFeaturePointCloudEnabled, trySetMeshDetectorEnabled and
+            // updateWorldTrackingState), so these are listed whenever the backend supports them, even when not requested:
+            // an application can start using them at any time. Image tracking is listed only when requested, since the
+            // images to track are given when the session is created.
+            // Unsupported features, required or not, are left out rather than failing the request.
+            const auto enabledFeatures{ ResolveXREnabledFeatures(
+                requestedFeatures.RequiredFeatures,
+                requestedFeatures.OptionalFeatures,
+                xr::System::GetSupportedFeatures(ToSessionType(info[0].As<Napi::String>().Utf8Value())),
+                { xr::FeatureDescriptor::HIT_TEST, xr::FeatureDescriptor::ANCHORS, xr::FeatureDescriptor::FEATURE_POINTS,
+                    xr::FeatureDescriptor::MESH_DETECTION, xr::FeatureDescriptor::PLANE_DETECTION }) };
+            session.m_enabledFeatures = Napi::Persistent(CreateFrozenStringArray(info.Env(), enabledFeatures));
+
+            const auto& featureObject{ requestedFeatures.FeatureObject };
+            if (!featureObject.IsEmpty() && featureObject.Has("trackedImages"))
             {
                 const auto napiTrackedImages{ featureObject.Get("trackedImages").As<Napi::Array>() };
                 session.m_imageTrackingRequests.resize(napiTrackedImages.Length());
@@ -277,7 +333,6 @@ namespace Babylon
                 }
             }
 
-            auto deferred{ Napi::Promise::Deferred::New(info.Env()) };
             session.m_xr->BeginSessionAsync()
                 .then(session.m_runtimeScheduler, arcana::cancellation::none(),
                     [deferred, jsSession{ std::move(jsSession) }, env{ info.Env() }](const arcana::expected<void, std::exception_ptr>& result) {
