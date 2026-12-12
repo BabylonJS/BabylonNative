@@ -74,7 +74,13 @@ option(BABYLON_DEBUG_TRACE "Debug Trace callback."  OFF)
 
 # Core
 option(JSRUNTIMEHOST_CORE_APPRUNTIME "Include JsRuntimeHost Core AppRuntime" ON)
-option(JSRUNTIMEHOST_CORE_APPRUNTIME_V8_INSPECTOR "Include the V8 inspector protocol required to debug JavaScript with a V8 debugger." ON)
+if(UNIX AND NOT APPLE AND NOT ANDROID)
+    # The inspector hasn't been ported to Linux yet.
+    set(JSRUNTIMEHOST_V8_INSPECTOR_DEFAULT OFF)
+else()
+    set(JSRUNTIMEHOST_V8_INSPECTOR_DEFAULT ON)
+endif()
+option(JSRUNTIMEHOST_CORE_APPRUNTIME_V8_INSPECTOR "Include the V8 inspector protocol required to debug JavaScript with a V8 debugger." ${JSRUNTIMEHOST_V8_INSPECTOR_DEFAULT})
 option(JSRUNTIMEHOST_CORE_SCRIPTLOADER "Include JsRuntimeHost Core ScriptLoader" ON)
 
 # Polyfills

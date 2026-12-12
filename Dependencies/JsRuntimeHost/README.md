@@ -61,6 +61,28 @@ If you don't have an Android device plugged in or no Android image in the Androi
 **Troubleshooting:**
 If the `app\cpp` folder on the left navigation pane is empty, select `File` -> `Sync Project with Gradle Files` and try to re-run the project by selecting `Run` -> `Run 'All Tests'`.
 
+## **Building on Linux with V8**
+
+Linux builds use JavaScriptCore by default. V8 needs V8 11 to 13.x from the system or your
+build. A distribution's Node.js development package has it (`libnode-dev` on Debian 13 and
+Ubuntu 26.04, `nodejs-devel` on Fedora), and CMake finds its headers in `include/node` and
+`libnode`:
+
+```
+cmake -B Build/linux-v8 -G Ninja -D NAPI_JAVASCRIPT_ENGINE=V8
+```
+
+- Elsewhere, give `V8_INCLUDE_DIR` (V8's headers) and `V8_LIBRARIES` (`libnode`, or V8's own
+  `v8`, `v8_libplatform` and `v8_libbase`).
+- `V8_COMPILE_DEFINITIONS` gives the definitions V8 was built with that its headers need: none
+  for Node.js's V8, `V8_COMPRESS_POINTERS;V8_31BIT_SMIS_ON_64BIT_ARCH;V8_ENABLE_SANDBOX` for V8's
+  default 64-bit build. If they don't match, V8 stops at startup with "Embedder-vs-V8 build
+  configuration mismatch".
+- The V8 inspector (`JSRUNTIMEHOST_CORE_APPRUNTIME_V8_INSPECTOR`) doesn't build on Linux yet, so
+  it's off there.
+- V8 10.2 (Ubuntu 24.04's) builds, but its async WebAssembly promises (`WebAssembly.instantiate`)
+  don't settle.
+
 ## Contributing
 
 Please read [CONTRIBUTING.md](../../CONTRIBUTING.md) for details on our code of conduct, and

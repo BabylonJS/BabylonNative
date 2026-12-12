@@ -60,4 +60,38 @@ namespace Babylon::Internal
         // Disposal can request a runner after unregistration. Never recreate routing.
         return entry == m_taskRunners.end() ? m_inactiveRunner : entry->second;
     }
+
+#if JSRH_V8_AT_LEAST(12, 2)
+    void V8Platform::PostTaskOnWorkerThreadImpl(v8::TaskPriority priority, std::unique_ptr<v8::Task> task, const v8::SourceLocation& location)
+    {
+        // The inner platform's *Impl methods are protected: go through its public entry points.
+#if JSRH_V8_AT_LEAST(13, 3)
+        m_inner->PostTaskOnWorkerThread(priority, std::move(task), location);
+#else
+        switch (priority)
+        {
+            case v8::TaskPriority::kUserBlocking:
+                m_inner->CallBlockingTaskOnWorkerThread(std::move(task), location);
+                break;
+            case v8::TaskPriority::kBestEffort:
+                m_inner->CallLowPriorityTaskOnWorkerThread(std::move(task), location);
+                break;
+            default:
+                m_inner->CallOnWorkerThread(std::move(task), location);
+                break;
+        }
+#endif
+    }
+
+    void V8Platform::PostDelayedTaskOnWorkerThreadImpl(v8::TaskPriority priority, std::unique_ptr<v8::Task> task, double delayInSeconds, const v8::SourceLocation& location)
+    {
+#if JSRH_V8_AT_LEAST(13, 3)
+        m_inner->PostDelayedTaskOnWorkerThread(priority, std::move(task), delayInSeconds, location);
+#else
+        // Before 13.3 the public entry point posts delayed tasks at the default priority only.
+        static_cast<void>(priority);
+        m_inner->CallDelayedOnWorkerThread(std::move(task), delayInSeconds, location);
+#endif
+    }
+#endif
 }
