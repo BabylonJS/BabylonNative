@@ -30,15 +30,14 @@
 #include <unistd.h>
 #endif
 
-// The Windows and Android backends do not populate transport-error detail yet (see the
-// platform-support note in README.md). Skip the assertions that depend on it so the gap
-// stays loudly visible in test output without failing the suite.
+// The Windows backend leaves the transport-error accessors empty (see the platform-support
+// note in README.md). Each test runs its status, response, reuse and cancellation checks on every
+// backend first, then skips the ErrorString/ErrorSymbol/ErrorCode assertions where they aren't
+// populated, so the gap stays visible in test output without hiding the shared checks. A test that
+// fails a shared check is still reported as failed.
 #if defined(_WIN32)
 #define SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL() \
     GTEST_SKIP() << "the Windows backend does not populate transport-error detail yet"
-#elif defined(__ANDROID__)
-#define SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL() \
-    GTEST_SKIP() << "the Android backend does not populate transport-error detail yet"
 #else
 #define SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL() (void)0
 #endif
@@ -351,8 +350,6 @@ TEST(UrlRequestErrorReporting, SuccessfulLocalFileReportsNoError)
 
 TEST(UrlRequestErrorReporting, MissingLocalFileReportsError)
 {
-    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
-
     const TempFile missing{"missing", nullptr};
 
     UrlLib::UrlRequest request{};
@@ -360,6 +357,9 @@ TEST(UrlRequestErrorReporting, MissingLocalFileReportsError)
     ASSERT_TRUE(SendAndWait(request));
 
     EXPECT_EQ(request.StatusCode(), UrlLib::UrlStatusCode::None);
+    EXPECT_TRUE(request.ResponseString().empty());
+
+    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
     EXPECT_FALSE(request.ErrorString().empty());
 #if defined(__APPLE__)
     EXPECT_EQ(request.ErrorSymbol(), "NSURLErrorFileDoesNotExist") << request.ErrorString();
@@ -372,8 +372,6 @@ TEST(UrlRequestErrorReporting, MissingLocalFileReportsError)
 
 TEST(UrlRequestErrorReporting, ConnectionRefusedReportsError)
 {
-    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
-
     const auto port = RefusingPort::Acquire();
     ASSERT_TRUE(port.has_value());
 
@@ -382,6 +380,9 @@ TEST(UrlRequestErrorReporting, ConnectionRefusedReportsError)
     ASSERT_TRUE(SendAndWait(request));
 
     EXPECT_EQ(request.StatusCode(), UrlLib::UrlStatusCode::None);
+    EXPECT_TRUE(request.ResponseString().empty());
+
+    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
     EXPECT_FALSE(request.ErrorString().empty());
 #if defined(__APPLE__)
     EXPECT_EQ(request.ErrorSymbol(), "NSURLErrorCannotConnectToHost") << request.ErrorString();
@@ -396,13 +397,14 @@ TEST(UrlRequestErrorReporting, ConnectionRefusedReportsError)
 
 TEST(UrlRequestErrorReporting, DnsResolutionFailureReportsError)
 {
-    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
-
     UrlLib::UrlRequest request{};
     request.Open(UrlLib::UrlMethod::Get, "http://urllib-error-reporting-test.invalid/");
     ASSERT_TRUE(SendAndWait(request));
 
     EXPECT_EQ(request.StatusCode(), UrlLib::UrlStatusCode::None);
+    EXPECT_TRUE(request.ResponseString().empty());
+
+    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
     EXPECT_FALSE(request.ErrorString().empty());
 #if defined(__APPLE__)
     // Depending on resolver/network state this surfaces as CannotFindHost (-1003),
@@ -439,15 +441,14 @@ TEST(UrlRequestErrorReporting, ErrorStringMatchesGreppableGrammar)
 
 TEST(UrlRequestErrorReporting, ReopenClearsPriorError)
 {
-    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
-
     const auto port = RefusingPort::Acquire();
     ASSERT_TRUE(port.has_value());
 
     UrlLib::UrlRequest request{};
     request.Open(UrlLib::UrlMethod::Get, port->Url());
     ASSERT_TRUE(SendAndWait(request));
-    ASSERT_FALSE(request.ErrorString().empty());
+    ASSERT_EQ(request.StatusCode(), UrlLib::UrlStatusCode::None);
+    const bool priorErrorReported = !request.ErrorString().empty();
 
     const TempFile file{"reuse", "reused"};
     request.Open(UrlLib::UrlMethod::Get, file.Url());
@@ -459,15 +460,14 @@ TEST(UrlRequestErrorReporting, ReopenClearsPriorError)
     EXPECT_EQ(request.StatusCode(), UrlLib::UrlStatusCode::Ok);
     EXPECT_EQ(request.ResponseString(), "reused");
     EXPECT_TRUE(request.ErrorString().empty()) << request.ErrorString();
+
+    // The checks above only prove that Open clears the error if the failed request recorded one.
+    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
+    EXPECT_TRUE(priorErrorReported);
 }
 
 TEST(UrlRequestErrorReporting, AbortInterruptsInFlightRequest)
 {
-    // The Windows backend already observes Abort() (its WinRT continuations are guarded by
-    // m_cancellationSource), but it does not populate the transport-error accessors, so the
-    // symbol assertions below are gated to the backends that do.
-    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
-
     HangingServer server{};
     ASSERT_TRUE(server.Valid());
 
@@ -491,6 +491,10 @@ TEST(UrlRequestErrorReporting, AbortInterruptsInFlightRequest)
         << "Abort did not interrupt the in-flight request";
 
     EXPECT_EQ(request.StatusCode(), UrlLib::UrlStatusCode::None);
+
+    // The Windows backend cancels the in-flight WinRT operation on Abort() but does not populate
+    // the transport-error accessors.
+    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
     EXPECT_FALSE(request.ErrorString().empty());
 #if defined(__APPLE__)
     EXPECT_EQ(request.ErrorSymbol(), "NSURLErrorCancelled") << request.ErrorString();
@@ -503,7 +507,6 @@ TEST(UrlRequestErrorReporting, AbortInterruptsInFlightRequest)
 #endif
 }
 
-#if defined(__APPLE__)
 TEST(UrlRequestErrorReporting, MissingAppResourceReportsError)
 {
     UrlLib::UrlRequest request{};
@@ -511,13 +514,21 @@ TEST(UrlRequestErrorReporting, MissingAppResourceReportsError)
     ASSERT_TRUE(SendAndWait(request));
 
     EXPECT_EQ(request.StatusCode(), UrlLib::UrlStatusCode::None);
+    EXPECT_TRUE(request.ResponseString().empty());
+
+    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
+    EXPECT_FALSE(request.ErrorString().empty());
+#if defined(__APPLE__)
     EXPECT_EQ(request.ErrorSymbol(), "AppResourceNotFound") << request.ErrorString();
     // A genuine failure that intentionally reports code 0, so consumers must key off
     // ErrorString()/ErrorSymbol() emptiness -- not ErrorCode() -- to detect failures.
     EXPECT_EQ(request.ErrorCode(), 0) << request.ErrorString();
-    EXPECT_FALSE(request.ErrorString().empty());
     const std::string errorString{request.ErrorString()};
     EXPECT_NE(errorString.find("urllib:AppResourceNotFound(0): "), std::string::npos) << errorString;
     EXPECT_NE(errorString.find("app:///urllib_error_reporting_missing.js"), std::string::npos) << errorString;
-}
+#else
+    // libcurl serves app:// as a file next to the executable.
+    EXPECT_EQ(request.ErrorSymbol(), "CURLE_FILE_COULDNT_READ_FILE") << request.ErrorString();
+    EXPECT_EQ(request.ErrorCode(), 37) << request.ErrorString();
 #endif
+}
