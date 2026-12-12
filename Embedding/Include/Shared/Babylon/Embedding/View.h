@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Babylon/Embedding/Config.h>
 #include <Babylon/Graphics/Platform.h>
 
 #include <cstdint>

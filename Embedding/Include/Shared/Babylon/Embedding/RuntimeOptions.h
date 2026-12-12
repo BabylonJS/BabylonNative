@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Babylon/Embedding/Config.h>
 #include <Babylon/Embedding/LogLevel.h>
 
 #include <cstdint>
