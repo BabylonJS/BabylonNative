@@ -1,5 +1,7 @@
 #include "UrlRequest_Base.h"
 
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <Unknwn.h>
@@ -123,12 +125,21 @@ namespace UrlLib
             // The continuations below are guarded by m_cancellationSource, but that alone does not stop
             // the in-flight WinRT operation, so Abort() would otherwise wait for the transport's own
             // timeout. Cancelling the operation completes it with AsyncStatus::Canceled, which
-            // surfaces as an error. emplace releases the previous send's listener.
-            m_sendCancellationTicket.emplace(m_cancellationSource.add_listener([sendOperation]() {
-                sendOperation.Cancel();
+            // surfaces as an error. The listener reaches the operation through a holder that is
+            // cleared once the send finishes, so a long-lived request does not keep the completed
+            // operation (and the response it buffers) alive. emplace releases the previous send's
+            // listener.
+            auto pendingSend = std::make_shared<PendingSend>(sendOperation);
+            m_sendCancellationTicket.emplace(m_cancellationSource.add_listener([pendingSend]() {
+                pendingSend->Cancel();
             }));
 
             return arcana::create_task<std::exception_ptr>(sendOperation)
+                .then(arcana::inline_scheduler, arcana::cancellation::none(), [pendingSend](const arcana::expected<Web::Http::HttpResponseMessage, std::exception_ptr>& result)
+                {
+                    pendingSend->Release();
+                    return result;
+                })
                 .then(arcana::inline_scheduler, m_cancellationSource, [this](Web::Http::HttpResponseMessage responseMessage)
                 {
                     m_statusCode = static_cast<UrlStatusCode>(responseMessage.StatusCode());
@@ -191,6 +202,44 @@ namespace UrlLib
 
         std::vector<std::byte> m_fileResponseBuffer;
 #endif
+
+        // Shared between the Abort() listener and the send's completion, which can run on different
+        // threads. Cancel() calls into WinRT outside the lock because cancelling can complete the
+        // operation (and so call Release()) synchronously.
+        class PendingSend
+        {
+        public:
+            using Operation = Foundation::IAsyncOperationWithProgress<Web::Http::HttpResponseMessage, Web::Http::HttpProgress>;
+
+            explicit PendingSend(Operation operation)
+                : m_operation{std::move(operation)}
+            {
+            }
+
+            void Cancel()
+            {
+                Operation operation{nullptr};
+                {
+                    std::lock_guard<std::mutex> lock{m_mutex};
+                    operation = m_operation;
+                }
+
+                if (operation)
+                {
+                    operation.Cancel();
+                }
+            }
+
+            void Release()
+            {
+                std::lock_guard<std::mutex> lock{m_mutex};
+                m_operation = nullptr;
+            }
+
+        private:
+            std::mutex m_mutex{};
+            Operation m_operation{nullptr};
+        };
 
         Storage::Streams::IBuffer m_responseBuffer{};
         Foundation::Uri m_uri{nullptr};
