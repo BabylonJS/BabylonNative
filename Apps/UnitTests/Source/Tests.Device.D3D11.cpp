@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <Babylon/Graphics/Device.h>
+#include <Babylon/Plugins/ExternalTexture.h>
 
 #include "Helpers.h"
 
@@ -8,6 +9,7 @@
 
 #include <iterator>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 extern Babylon::Graphics::Configuration g_deviceConfig;
@@ -64,6 +66,23 @@ namespace
         EXPECT_HRESULT_SUCCEEDED(device->CreateRenderTargetView(texture.get(), &rtvDesc, view.put()));
 
         return {texture, view};
+    }
+
+    winrt::com_ptr<ID3D11Texture2D> CreateTextureWithFormat(ID3D11Device* device, DXGI_FORMAT format)
+    {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = 256;
+        desc.Height = 256;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = format;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+        winrt::com_ptr<ID3D11Texture2D> texture;
+        winrt::check_hresult(device->CreateTexture2D(&desc, nullptr, texture.put()));
+        return texture;
     }
 }
 
@@ -126,4 +145,23 @@ TEST(Device, UpdateDeviceThrowsWhenRenderingEnabled)
     // Permitted again after DisableRendering.
     device.DisableRendering();
     EXPECT_NO_THROW(device.UpdateDevice(d3dDevice.get()));
+}
+
+TEST(ExternalTexture, RejectsUnmappedNativeFormat)
+{
+    auto d3dDevice = CreateDevice();
+    auto unmapped = CreateTextureWithFormat(d3dDevice.get(), DXGI_FORMAT_B8G8R8X8_UNORM);
+    auto mapped = CreateTextureWithFormat(d3dDevice.get(), DXGI_FORMAT_R8G8B8A8_UNORM);
+
+    try
+    {
+        Babylon::Plugins::ExternalTexture externalTexture{unmapped.get()};
+        FAIL() << "Unmapped native format was accepted";
+    }
+    catch (const std::runtime_error& error)
+    {
+        EXPECT_EQ(error.what(), "ExternalTexture: unsupported Direct3D 11 texture format " +
+            std::to_string(DXGI_FORMAT_B8G8R8X8_UNORM));
+    }
+    EXPECT_NO_THROW(Babylon::Plugins::ExternalTexture{mapped.get()});
 }
