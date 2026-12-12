@@ -17,6 +17,7 @@
 #include <Babylon/Embedding/Runtime.h>
 #include <Babylon/Embedding/View.h>
 #include <Babylon/Embedding/Android/RuntimeHandle.h>
+#include <Babylon/Embedding/Android/ViewHandle.h>
 
 #include <AndroidExtensions/Globals.h>
 
@@ -296,6 +297,11 @@ namespace Babylon::Embedding::Android
     Runtime* RuntimeFromHandle(jlong handle)
     {
         return handle == 0 ? nullptr : AsRuntime(handle);
+    }
+
+    View* ViewFromHandle(jlong handle)
+    {
+        return handle == 0 ? nullptr : AsView(handle);
     }
 
     void SetLogCallback(std::function<void(LogLevel, std::string_view)> callback)

@@ -19,6 +19,7 @@ android {
     compileSdk = 34
 
     defaultConfig {
+        buildConfigField "boolean", "MOBILE_VISUAL_TESTS", project.hasProperty("mobileVisualTests") ? "true" : "false"
         applicationId = "com.android.babylonnative.playground"
         minSdk = platformVersion
         targetSdk = 33
@@ -46,6 +47,12 @@ android {
     }
 
     namespace = 'com.android.babylonnative.playground'
+    buildFeatures {
+        buildConfig = true
+    }
+    if (project.hasProperty("mobileVisualTests")) {
+        sourceSets.main.assets.srcDir layout.buildDirectory.dir("mobile-test-assets").get().asFile
+    }
 }
 
 dependencies {
@@ -156,7 +163,17 @@ tasks.register('copyFiles') {
         copy {
             from '../../Scripts'
             include "*.js", "config.json"
+            exclude "mobilePlaywright.js"
             into 'src/main/assets/Scripts'
+        }
+        if (project.hasProperty("mobileVisualTests")) {
+            project.sync { assets ->
+                assets.from('../../Scripts') { scripts ->
+                    scripts.include 'mobilePlaywright.js'
+                    scripts.into 'Scripts'
+                }
+                assets.into layout.buildDirectory.dir("mobile-test-assets")
+            }
         }
         copy {
             from '../../ReferenceImages'
