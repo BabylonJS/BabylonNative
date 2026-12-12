@@ -1,5 +1,6 @@
 #include "UrlRequest_Base.h"
 
+#include <optional>
 #include <sstream>
 #include <Unknwn.h>
 #include <PathCch.h>
@@ -117,7 +118,17 @@ namespace UrlLib
             Web::Http::Filters::HttpBaseProtocolFilter filter;
             filter.CacheControl().ReadBehavior(Web::Http::Filters::HttpCacheReadBehavior::NoCache);
             Web::Http::HttpClient client{filter};
-            return arcana::create_task<std::exception_ptr>(client.SendRequestAsync(requestMessage))
+            auto sendOperation = client.SendRequestAsync(requestMessage);
+
+            // The continuations below are guarded by m_cancellationSource, but that alone does not stop
+            // the in-flight WinRT operation, so Abort() would otherwise wait for the transport's own
+            // timeout. Cancelling the operation completes it with AsyncStatus::Canceled, which
+            // surfaces as an error. emplace releases the previous send's listener.
+            m_sendCancellationTicket.emplace(m_cancellationSource.add_listener([sendOperation]() {
+                sendOperation.Cancel();
+            }));
+
+            return arcana::create_task<std::exception_ptr>(sendOperation)
                 .then(arcana::inline_scheduler, m_cancellationSource, [this](Web::Http::HttpResponseMessage responseMessage)
                 {
                     m_statusCode = static_cast<UrlStatusCode>(responseMessage.StatusCode());
@@ -183,5 +194,6 @@ namespace UrlLib
 
         Storage::Streams::IBuffer m_responseBuffer{};
         Foundation::Uri m_uri{nullptr};
+        std::optional<arcana::cancellation::ticket> m_sendCancellationTicket{};
     };
 }
