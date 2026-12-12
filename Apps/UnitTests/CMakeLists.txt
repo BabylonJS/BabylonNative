@@ -232,10 +232,16 @@ if(GRAPHICS_API STREQUAL "OpenGL")
     #
     # Flipped sampling: the sampler and texture row flips these tests cover only run on
     # top-left-origin backends; GLSL samples in GL's native bottom-left orientation.
+    #
+    # Layer views: sampling one layer of an imported array through a sampler2D needs a texture
+    # view, which bgfx does not create for imported textures on the ES 3.0 renderer, so the
+    # layer renders black.
+    # See https://github.com/BabylonJS/BabylonNative/issues/2187.
     target_compile_definitions(UnitTests PRIVATE
         SKIP_MULTISAMPLE_TESTS
         SKIP_DEVICE_LOSS_TESTS
-        SKIP_FLIPPED_SAMPLING_TESTS)
+        SKIP_FLIPPED_SAMPLING_TESTS
+        SKIP_EXTERNAL_TEXTURE_LAYER_VIEW_TESTS)
 endif()
 
 add_test(NAME UnitTests COMMAND UnitTests)
