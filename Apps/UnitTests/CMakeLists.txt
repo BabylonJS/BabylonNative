@@ -34,7 +34,19 @@ set(PACKAGED_TEST_ASSETS
 file(GLOB TEST_SCRIPTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/JavaScript/src/*.ts")
 set_source_files_properties(${TEST_SCRIPTS} PROPERTIES HEADER_FILE_ONLY TRUE)
 
-find_program(BABYLON_NATIVE_TESTS_NPM_EXECUTABLE NAMES npm.cmd npm REQUIRED)
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
+    find_program(BABYLON_NATIVE_TESTS_NPM_EXECUTABLE NAMES npm.cmd npm REQUIRED)
+else()
+    if(BABYLON_NATIVE_TESTS_NPM_EXECUTABLE MATCHES "\\.cmd$")
+        unset(BABYLON_NATIVE_TESTS_NPM_EXECUTABLE CACHE)
+    endif()
+    find_program(BABYLON_NATIVE_TESTS_NPM_EXECUTABLE NAMES npm REQUIRED)
+    if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND BABYLON_NATIVE_TESTS_NPM_EXECUTABLE MATCHES "^/mnt/[A-Za-z]/")
+        message(FATAL_ERROR
+            "npm resolves to a Windows path under WSL. "
+            "Install Linux Node.js/npm and ensure it precedes Windows paths on PATH.")
+    endif()
+endif()
 add_custom_command(
     OUTPUT ${TEST_ASSETS}
     COMMAND "${BABYLON_NATIVE_TESTS_NPM_EXECUTABLE}" run build -- --output-path "${TEST_ASSET_DIRECTORY}" --no-output-compare-before-emit

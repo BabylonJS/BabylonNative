@@ -6,7 +6,9 @@ for developers familiar with common native development practices.
 
 ## **All Development Platforms**
 
-**Required Tools:** [git](https://git-scm.com/), [CMake](https://cmake.org/), [node.js](https://nodejs.org/en/)
+**Required Tools:** [git](https://git-scm.com/), [CMake 3.21 or newer](https://cmake.org/),
+and [Node.js](https://nodejs.org/en/) `^20.19.0` or `>=22.12.0`. CMake runs
+`npm install` while configuring applications, so `node` and `npm` must be on `PATH`.
 
 The first step for all development environments and targets is to clone the repo. Use a
 git-enabled terminal to follow the steps below.
@@ -50,19 +52,25 @@ subfolders inside the `build` folder, such as `build/win32_x86` and `build/uwp_x
 house the builds for different platforms, with each subfolder treated just like the
 `build` folder in the instructions below.
 
+The reproducible desktop configurations below match CI: Win32 x64 with Visual Studio
+2022 and D3D11, and Ubuntu 24.04 x86_64 with JavaScriptCore 4.1 and OpenGL. WSL requires
+WSL2. WSL1, other Linux distributions, and 32-bit Linux are not tested. D3D12, Vulkan,
+and NativeWebGPU are not part of this baseline; see their sections below for current
+limitations.
+
 ## **Building on Windows 10, Targeting Windows Desktop (Win32)**
 
 _Follow the steps from [All Development Platforms](#all-development-platforms) before proceeding._
 
-**Required Tools:** [Visual Studio 2022](https://visualstudio.microsoft.com/vs/) with
-C++ development tools, [Python 3.0](https://www.python.org/) or newer (required by
-dependencies)
+**Required Tools:** [Visual Studio 2022](https://visualstudio.microsoft.com/vs/) 17.x
+with the **Desktop development with C++** workload and a Windows SDK, and
+[Python 3](https://www.python.org/) (required by dependencies).
 
 For Windows development, CMake will generate a Visual Studio solution. From the root
 of the repository on the command line, run the following command:
 
-```
-cmake -B build\win32
+```powershell
+cmake -S . -B build\win32 -G "Visual Studio 17 2022" -A x64 -DGRAPHICS_API=D3D11
 ```
 
 Note that, by default, this will target the same processor architecture that is being
@@ -86,6 +94,29 @@ start build\win32\BabylonNative.sln
 
 By default, the `Playground` demo app will be set as the Visual Studio start-up
 project.
+
+To build the x64 D3D11 `RelWithDebInfo` applications and run UnitTests:
+
+```powershell
+cmake --build build\win32 --config RelWithDebInfo --target UnitTests Playground -- /m:6
+Push-Location build\win32\Apps\UnitTests\RelWithDebInfo
+.\UnitTests.exe
+Pop-Location
+```
+
+### Windows visual validation (V8)
+
+CI runs the D3D11 visual-validation catalog only with V8. Use a separate build
+directory because JavaScript engines cannot share a CMake cache:
+
+```powershell
+cmake -S . -B build\win32_v8 -G "Visual Studio 17 2022" -A x64 `
+    -DGRAPHICS_API=D3D11 -DNAPI_JAVASCRIPT_ENGINE=V8
+cmake --build build\win32_v8 --config RelWithDebInfo --target Playground -- /m:6
+Push-Location build\win32_v8\Apps\Playground\RelWithDebInfo
+.\Playground.exe --test-timeout=120 app:///Scripts/validation_native.js
+Pop-Location
+```
 
 ### NativeWebGPU WebGPU (experimental)
 
@@ -138,7 +169,7 @@ The default validation run compares rendered pixels against committed references
 and writes images; it is not a pixel-regression check. Software-adapter output may differ from
 hardware-generated references, so the CI smoke run uses reference-generation mode.
 
-### Windows Chakra validation
+### Windows Chakra build and UnitTests
 
 For Win32/x64/D3D11 with Windows Chakra (not ChakraCore), use:
 
@@ -148,17 +179,14 @@ cmake --build build\win32 --config RelWithDebInfo --target UnitTests Playground 
 Push-Location build\win32\Apps\UnitTests\RelWithDebInfo
 .\UnitTests.exe
 Pop-Location
-Push-Location build\win32\Apps\Playground\RelWithDebInfo
-.\Playground.exe --headless app:///Scripts/validation_native.js
-Pop-Location
 Push-Location build\win32\Apps\ModuleLoadTest\RelWithDebInfo
 .\ModuleLoadTest.exe
 Pop-Location
 ```
 
 The apps load the published ECMAScript 5 (ES5) bundles for Chakra compatibility.
+Full visual validation is not supported with Chakra; use the V8 configuration above.
 Use short build paths if Windows compiler paths approach 260 characters.
-The full validation command intentionally has no `--once` or test filter.
 
 ## **Building on Windows 10, Targeting Universal Windows Platform (UWP)**
 
@@ -366,32 +394,49 @@ on how to install the emulator are [available here](Documentation/AndroidEmulato
 _Follow the steps from [All Development Platforms](#all-development-platforms) before proceeding._
 
 **Required Tools:**
-[Clang](https://clang.llvm.org/) or [GCC](https://gcc.gnu.org/)
+[Clang](https://clang.llvm.org/) or [GCC](https://gcc.gnu.org/), Ninja, and the
+common tools listed above.
 
 *See also: [**Building on Windows using WSL**](Documentation/WSL.md)*
 
 The minimal requirement target is an OpenGL 3.3 compatible GPU. Clang 9+ or GCC 9+ are required for building.
 
-First step is to install packages mandatory for building. For example, with a GCC toolchain:
+The commands below target Ubuntu 24.04 x86_64 with JavaScriptCore 4.1 and OpenGL.
+Ubuntu 24.04's default Node.js 18 package is too old; install a supported Node.js
+release listed under [All Development Platforms](#all-development-platforms) first.
+Install the build and headless-test dependencies:
 
+```bash
+sudo apt-get update
+sudo apt-get install -y \
+    libjavascriptcoregtk-4.1-dev libgl1-mesa-dev libcurl4-openssl-dev \
+    libwayland-dev clang cmake ninja-build xvfb xauth
 ```
-sudo apt-get install libgl1-mesa-dev x11proto-core-dev libx11-dev libcurl4-openssl-dev g++ cmake ninja-build
-```
-
-Depending on the JavaScript engine you want to use, you will have to install the package accordingly:
 
 ### JavaScriptCore
 
-Install the following package:
+Configure and build the applications:
 
-```
-sudo apt-get install libjavascriptcoregtk-4.1-dev
-```
-
-Then, run cmake targetting a Ninja make file:
-
-```
-cmake -B build/linux -G Ninja
+```bash
+cmake -S . -B build/Linux -G Ninja \
+    -D JAVASCRIPTCORE_LIBRARY=/usr/lib/x86_64-linux-gnu/libjavascriptcoregtk-4.1.so \
+    -D NAPI_JAVASCRIPT_ENGINE=JavaScriptCore \
+    -D CMAKE_BUILD_TYPE=RelWithDebInfo \
+    -D BX_CONFIG_DEBUG=ON \
+    -D BABYLON_NATIVE_BGFX_TRACE=OFF \
+    -D GRAPHICS_API=OpenGL \
+    -D OpenGL_GL_PREFERENCE=GLVND \
+    -D BABYLON_DEBUG_TRACE=ON
+cmake --build build/Linux --target UnitTests Playground -j 6
+(
+    cd build/Linux/Apps/UnitTests
+    xvfb-run --auto-servernum ./UnitTests
+)
+(
+    cd build/Linux/Apps/Playground
+    xvfb-run --auto-servernum ./Playground --test-timeout=120 \
+        app:///Scripts/validation_native.js
+)
 ```
 
 ### V8
@@ -402,34 +447,82 @@ Install the following package:
 sudo apt-get install libv8-dev
 ```
 
-Then, run cmake targetting a Ninja make file:
+Then, configure a Ninja build:
 
 ```
-cmake -B build/linux -G Ninja -D NAPI_JAVASCRIPT_ENGINE=V8
+cmake -B build/LinuxV8 -G Ninja -D NAPI_JAVASCRIPT_ENGINE=V8
 ```
 
-And finally, for any JavaScript engine, run a build:
+For other configurations, run a build after configuring:
 
 ```
-cmake --build build/linux
+cmake --build <build-directory>
 ```
 
-You can switch compiler between GCC and Clang by defining shell variables.
-And example for clang
+Select GCC or Clang before the first configure. For example, for Clang:
 
 ```
 export CC=/usr/bin/clang
 export CXX=/usr/bin/clang++
 ```
 
-and GCC
+For GCC:
 
 ```
 export CC=/usr/bin/gcc
 export CXX=/usr/bin/g++
 ```
 
-You will have to run CMake again to take changes into account.
+Changing compilers requires a new build directory; CMake caches the compiler
+after the first configure.
+
+## Testing an Installed Build
+
+The install consumer supports desktop Win32 and Linux. Use an explicit install prefix
+and pass that exact, case-sensitive path to `Install/Test`. The cached default is
+`<build>/install` (lowercase); do not point the consumer at a different or stale
+`<build>/Install` directory.
+
+On Linux:
+
+```bash
+sudo apt-get install -y libgles-dev
+cmake -S . -B build/InstallLinux -G Ninja \
+    -D CMAKE_BUILD_TYPE=RelWithDebInfo \
+    -D BABYLON_NATIVE_BUILD_APPS=OFF \
+    -D BABYLON_DEBUG_TRACE=ON
+cmake --build build/InstallLinux -j 6
+cmake --install build/InstallLinux \
+    --prefix "$PWD/build/InstallLinux/Install"
+cmake -S Install/Test -B build/TestInstallLinux -G Ninja \
+    -D CMAKE_BUILD_TYPE=RelWithDebInfo \
+    -D INSTALL_DIR="$PWD/build/InstallLinux/Install"
+cmake --build build/TestInstallLinux -j 6
+(
+    cd build/TestInstallLinux
+    ./TestInstallEmbedding
+    xvfb-run --auto-servernum ./TestInstall \
+        --gtest_filter='-JavaScript.All:ShaderCache.SaveAndLoad'
+)
+```
+
+On Windows:
+
+```powershell
+$installDir = "$PWD\build\InstallWin32\Install"
+cmake -S . -B build\InstallWin32 -G "Visual Studio 17 2022" -A x64 `
+    -DBABYLON_NATIVE_BUILD_APPS=OFF -DBABYLON_DEBUG_TRACE=ON
+cmake --build build\InstallWin32 --config RelWithDebInfo -- /m:6
+cmake --install build\InstallWin32 --prefix "$installDir" --config RelWithDebInfo
+cmake -S Install\Test -B build\TestInstallWin32 -DINSTALL_DIR="$installDir"
+cmake --build build\TestInstallWin32 --config RelWithDebInfo -- /m:6
+Push-Location build\TestInstallWin32\RelWithDebInfo
+.\TestInstallEmbedding.exe
+.\TestInstall.exe --gtest_filter=-JavaScript.All:ShaderCache.SaveAndLoad
+Pop-Location
+```
+
+The two excluded tests load npm assets that are not part of the installed tree.
 
 ## Image Format Parsing
 
@@ -450,6 +543,18 @@ With CMake, add this parameter to the command line:
 For Win32 and UWP, `<XXX>` can be `D3D11` (default), `D3D12`, or `Vulkan`.
 
 For Linux, `<XXX>` can be `OpenGL` (default) or `Vulkan`.
+
+Headless Ubuntu Vulkan runs require the Mesa software ICD:
+
+```bash
+sudo apt-get install -y libvulkan-dev mesa-vulkan-drivers xvfb xauth
+export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -maxdepth 1 \
+    -name 'lvp_icd*.json' -print -quit)"
+test -n "$VK_ICD_FILENAMES"
+```
+
+The full Vulkan visual-validation suite is not currently supported; CI runs only
+its maintained smoke subset. See [#1878](https://github.com/BabylonJS/BabylonNative/issues/1878).
 
 For Android, the switch to Vulkan instead of OpenGL (default) is done with Gradle by adding a command line parameter:
 ```
