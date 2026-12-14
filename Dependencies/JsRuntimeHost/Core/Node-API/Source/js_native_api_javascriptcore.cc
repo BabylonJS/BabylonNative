@@ -274,12 +274,21 @@ namespace {
 
     template<typename T>
     static T* Query(napi_env env, JSObjectRef obj, JSValueRef* exception) {
-      const auto hasSentinel{JSObjectHasPropertyForKey(env->context, obj, T::GetKey(env), exception)};
-      if (*exception || !hasSentinel) {
+      JSObjectRef global{JSContextGetGlobalObject(env->context)};
+      JSValueRef args[]{obj, T::GetKey(env)};
+      JSValueRef descriptorValue{JSObjectCallAsFunction(
+        env->context, env->own_property_descriptor_function, global, 2, args, exception)};
+      if (*exception || JSValueIsUndefined(env->context, descriptorValue)) {
         return nullptr;
       }
 
-      JSValueRef sentinelValue{JSObjectGetPropertyForKey(env->context, obj, T::GetKey(env), exception)};
+      JSObjectRef descriptor{JSValueToObject(env->context, descriptorValue, exception)};
+      if (*exception) {
+        return nullptr;
+      }
+
+      JSValueRef sentinelValue{JSObjectGetProperty(
+        env->context, descriptor, JSString("value"), exception)};
       if (*exception) {
         return nullptr;
       }
@@ -862,6 +871,27 @@ void napi_env__::init_to_number_function() {
   JSValueProtect(context, to_number_function);
 }
 
+void napi_env__::init_own_property_descriptor_function() {
+  JSValueRef exception{};
+  JSObjectRef global{JSContextGetGlobalObject(context)};
+  JSValueRef objectConstructor{JSObjectGetProperty(context, global, JSString("Object"), &exception)};
+  if (exception != nullptr || !JSValueIsObject(context, objectConstructor)) {
+    throw std::runtime_error{"Failed to resolve Object constructor"};
+  }
+  JSValueRef function{JSObjectGetProperty(
+    context, JSValueToObject(context, objectConstructor, nullptr),
+    JSString("getOwnPropertyDescriptor"), &exception)};
+  if (exception != nullptr || !JSValueIsObject(context, function)) {
+    throw std::runtime_error{"Failed to resolve Object.getOwnPropertyDescriptor"};
+  }
+  own_property_descriptor_function = JSValueToObject(context, function, nullptr);
+  if (!JSObjectIsFunction(context, own_property_descriptor_function)) {
+    own_property_descriptor_function = nullptr;
+    throw std::runtime_error{"Object.getOwnPropertyDescriptor is not callable"};
+  }
+  JSValueProtect(context, own_property_descriptor_function);
+}
+
 // Warning: Keep in-sync with napi_status enum
 static const char* error_messages[] = {
   nullptr,
@@ -1008,6 +1038,48 @@ napi_status napi_get_property_names(napi_env env,
   return napi_clear_last_error(env);
 }
 
+// napi_call_function routes through the main context's Function.prototype.call,
+// which script may have replaced before attach; the type-tag map must never be
+// passed to it. The receiver here is always the captured WeakMap, so a direct
+// call needs no receiver coercion handling.
+napi_status napi_env__::call_intrinsic(napi_env env, napi_value recv, napi_value func,
+                                       size_t argc, const napi_value* argv, napi_value* result) {
+  JSValueRef exception{};
+  JSValueRef return_value{JSObjectCallAsFunction(
+    env->context,
+    ToJSObject(env, func),
+    ToJSObject(env, recv),
+    argc,
+    reinterpret_cast<const JSValueRef*>(argv),
+    &exception)};
+  CHECK_JSC(env, exception);
+  *result = ToNapi(return_value);
+  return napi_ok;
+}
+
+napi_status napi_type_tag_object(napi_env env, napi_value object, const napi_type_tag* type_tag) {
+  CHECK_ENV(env);
+  CHECK_ARG(env, object);
+  const napi_status status{
+      napi_shared::TypeTagObject(env, object, type_tag, env->type_tag_intrinsics)};
+  if (status != napi_ok) {
+    return napi_set_last_error(env, status);
+  }
+  return napi_clear_last_error(env);
+}
+
+napi_status napi_check_object_type_tag(napi_env env, napi_value object,
+                                       const napi_type_tag* type_tag, bool* result) {
+  CHECK_ENV(env);
+  CHECK_ARG(env, object);
+  CHECK_ARG(env, result);
+  const napi_status status{napi_shared::CheckObjectTypeTag(
+      env, object, type_tag, result, env->type_tag_intrinsics)};
+  if (status != napi_ok) {
+    return napi_set_last_error(env, status);
+  }
+  return napi_clear_last_error(env);
+}
 napi_status napi_set_property(napi_env env,
                               napi_value object,
                               napi_value key,

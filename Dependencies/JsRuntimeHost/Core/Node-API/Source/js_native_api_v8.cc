@@ -357,10 +357,11 @@ inline napi_status Unwrap(napi_env env,
   v8::Local<v8::Value> value = v8impl::V8LocalValueFromJsValue(js_object);
   RETURN_STATUS_IF_FALSE(env, value->IsObject(), napi_invalid_arg);
   v8::Local<v8::Object> obj = value.As<v8::Object>();
-  
-  // [BABYLON-NATIVE-ADDITION]: Increase perf by using internal field instead of private property
+
+  RETURN_STATUS_IF_FALSE(env, obj->InternalFieldCount() >= 1, napi_invalid_arg);
   Reference* reference =
       static_cast<v8impl::Reference*>(obj->GetAlignedPointerFromInternalField(0));
+  RETURN_STATUS_IF_FALSE(env, reference != nullptr, napi_invalid_arg);
 
   if (result) {
     *result = reference->Data();
@@ -2550,9 +2551,7 @@ napi_status NAPI_CDECL napi_create_external(napi_env env,
   return napi_clear_last_error(env);
 }
 
-// [BABYLON-NATIVE-ADDITION]
-// added preprocessor for NAPI_VERSION check. napi_type_tag only defined for NAPI_VERSION >= 8
-#if NAPI_VERSION >= 8
+// [BABYLON-NATIVE-ADDITION]: Type tags are available independently of NAPI_VERSION.
 napi_status NAPI_CDECL napi_type_tag_object(napi_env env,
                                             napi_value object,
                                             const napi_type_tag* type_tag) {
@@ -2620,8 +2619,6 @@ napi_status NAPI_CDECL napi_check_object_type_tag(napi_env env,
 
   return GET_RETURN_STATUS(env);
 }
-#endif
-
 napi_status NAPI_CDECL napi_get_value_external(napi_env env,
                                                napi_value value,
                                                void** result) {
@@ -3502,7 +3499,6 @@ napi_status NAPI_CDECL napi_is_detached_arraybuffer(napi_env env,
   CHECK_ARG(env, result);
 
   v8::Local<v8::Value> value = v8impl::V8LocalValueFromJsValue(arraybuffer);
-
   //*result =
   //    value->IsArrayBuffer() && value.As<v8::ArrayBuffer>()->WasDetached();
   *result = true;

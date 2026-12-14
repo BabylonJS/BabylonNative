@@ -75,8 +75,10 @@ public:
 #define CHECK_LE(a, b) CHECK((a) <= (b))
 #endif
 
-// [BABYLON-NATIVE-ADDITION]: Increase perf by using internal field instead of private property
-//#define NAPI_PRIVATE_KEY(context)                                      \
-//  (v8::Private::New(context->GetIsolate()))
+#define NAPI_PRIVATE_KEY(context)                                             \
+  (v8::Private::ForApi(                                                       \
+      (context)->GetIsolate(),                                                \
+      NAPI_FIXED_ONE_BYTE_STRING((context)->GetIsolate(),                     \
+                                 "BabylonNativeNodeApiTypeTag")))
 
 #endif  // SRC_JS_NATIVE_API_V8_INTERNALS_H_

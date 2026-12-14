@@ -7,6 +7,109 @@
 #include <string>
 #include <string_view>
 
+TEST(NodeApi, TypeTags)
+{
+    Babylon::AppRuntime runtime{};
+    std::promise<std::array<bool, 9>> result;
+    runtime.Dispatch([&result](Napi::Env env) {
+        const napi_type_tag tag{0x123456789abcdef0ULL, 0xfedcba9876543210ULL};
+        const napi_type_tag other{0x123456789abcdef0ULL, 0xfedcba9876543211ULL};
+        auto object{Napi::Object::New(env)};
+        object.TypeTag(&tag);
+        env.Global().Set("tagged", object);
+        auto inherited{Napi::Eval(env, "Object.create(tagged)", "").As<Napi::Object>()};
+        auto copy{Napi::Eval(env, "Object.defineProperties({}, Object.getOwnPropertyDescriptors(tagged))", "").As<Napi::Object>()};
+        int data{42};
+        auto external{Napi::External<int>::New(env, &data)};
+        external.TypeTag(&other);
+        bool duplicateRejected{};
+        try
+        {
+            object.TypeTag(&other);
+        }
+        catch (const Napi::Error&)
+        {
+            duplicateRejected = true;
+        }
+        auto restore{Napi::Eval(env, R"(
+            (() => {
+                const {has, get, set} = WeakMap.prototype;
+                WeakMap.prototype.has = WeakMap.prototype.get = WeakMap.prototype.set = () => { throw new Error("replaced"); };
+                return () => Object.assign(WeakMap.prototype, {has, get, set});
+            })()
+        )", "").As<Napi::Function>()};
+        auto another{Napi::Object::New(env)};
+        another.TypeTag(&tag);
+        const bool capturedMethods{another.CheckTypeTag(&tag)};
+        restore.Call({});
+        result.set_value({object.CheckTypeTag(&tag),
+                          !object.CheckTypeTag(&other),
+                          !inherited.CheckTypeTag(&tag),
+                          !copy.CheckTypeTag(&tag),
+                          Napi::Eval(env, "Reflect.ownKeys(tagged).length === 0", "").As<Napi::Boolean>().Value(),
+                          external.CheckTypeTag(&other),
+                          !external.CheckTypeTag(&tag),
+                          duplicateRejected,
+                          capturedMethods});
+    });
+    const auto passed{result.get_future().get()};
+    for (bool check : passed)
+    {
+        EXPECT_TRUE(check);
+    }
+}
+
+#if !defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+// V8 applies ToObject to the target, so null and undefined throw a TypeError
+// while any other primitive is tagged through an unreachable wrapper and never matches.
+TEST(NodeApi, TypeTagsTreatPrimitivesLikeV8)
+{
+    const std::string_view engine{NAPI_JAVASCRIPT_ENGINE};
+    if (engine == "Hermes")
+    {
+        GTEST_SKIP() << "Hermes's own napi_type_tag_object rejects primitives with napi_object_expected.";
+    }
+
+    Babylon::AppRuntime runtime{};
+    std::promise<std::array<bool, 8>> result;
+    runtime.Dispatch([&result](Napi::Env env) {
+        napi_env nenv{env};
+        const napi_type_tag tag{1, 2};
+        const auto tagStatus = [&](napi_value value) { return napi_type_tag_object(nenv, value, &tag); };
+        const auto checks = [&](napi_value value) {
+            bool matched{true};
+            return napi_check_object_type_tag(nenv, value, &tag, &matched) == napi_ok && !matched;
+        };
+        const auto throwsTypeError = [&](napi_status status) {
+            napi_value exception{};
+            napi_value typeError{};
+            bool isTypeError{};
+            return status == napi_pending_exception &&
+                   napi_get_and_clear_last_exception(nenv, &exception) == napi_ok &&
+                   napi_get_named_property(nenv, napi_value{env.Global()}, "TypeError", &typeError) == napi_ok &&
+                   napi_instanceof(nenv, exception, typeError, &isTypeError) == napi_ok && isTypeError;
+        };
+        const auto rejects = [&](napi_value value) {
+            bool matched{};
+            const bool tagRejected{throwsTypeError(tagStatus(value))};
+            return tagRejected && throwsTypeError(napi_check_object_type_tag(nenv, value, &tag, &matched));
+        };
+        napi_value number{Napi::Number::New(env, 1)};
+        napi_value string{Napi::String::New(env, "s")};
+        napi_value boolean{Napi::Boolean::New(env, true)};
+        result.set_value({tagStatus(number) == napi_ok, checks(number),
+                          tagStatus(string) == napi_ok, checks(string),
+                          tagStatus(boolean) == napi_ok, checks(boolean),
+                          rejects(env.Null()), rejects(env.Undefined())});
+    });
+    const auto passed{result.get_future().get()};
+    for (bool check : passed)
+    {
+        EXPECT_TRUE(check);
+    }
+}
+#endif
+
 #if defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
 TEST(NodeApi, ThrownHostErrorClearsPendingException)
 {

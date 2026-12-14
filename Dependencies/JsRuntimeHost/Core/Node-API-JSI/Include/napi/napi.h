@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include <optional>
+#include <cstdint>
 
 // Copied from js_native_api_types.h (https://git.io/J8aI5)
 typedef enum {
@@ -44,6 +45,16 @@ typedef enum {
   // napi_biguint64_array,
 } napi_typedarray_type;
 
+typedef struct {
+  uint64_t lower;
+  uint64_t upper;
+} napi_type_tag;
+
+struct napi_type_tag_entry {
+  facebook::jsi::WeakObject object;
+  napi_type_tag tag;
+};
+
 struct napi_env__ {
   napi_env__(facebook::jsi::Runtime& rt)
     : rt{rt}
@@ -80,6 +91,8 @@ struct napi_env__ {
   facebook::jsi::Function typed_array_ctor[9];
   facebook::jsi::Function boolean_func;
   facebook::jsi::Function to_number_func;
+  // JSI exposes weak references but no private object properties.
+  std::vector<napi_type_tag_entry> type_tags;
 
   facebook::jsi::Value last_exception;
 };
@@ -262,6 +275,15 @@ namespace Napi {
     /// !endcond
   };
 
+  class TypeTaggable : public Value {
+  public:
+    void TypeTag(const napi_type_tag* type_tag) const;
+    bool CheckTypeTag(const napi_type_tag* type_tag) const;
+  protected:
+    TypeTaggable();
+    TypeTaggable(napi_env env, jsi::Value value);
+  };
+
   /// A JavaScript boolean value.
   class Boolean : public Value {
   public:
@@ -404,7 +426,7 @@ namespace Napi {
   };
 
   /// A JavaScript object value.
-  class Object : public Value {
+  class Object : public TypeTaggable {
   public:
     /// Enables property and element assignments using indexing syntax.
     ///
@@ -617,7 +639,7 @@ namespace Napi {
   };
 
   template <typename T>
-  class External : public Value {
+  class External : public TypeTaggable {
   public:
     static External New(napi_env env, T* data);
 

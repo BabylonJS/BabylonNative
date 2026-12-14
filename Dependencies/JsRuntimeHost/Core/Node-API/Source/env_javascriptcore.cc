@@ -4,6 +4,26 @@
 #include <memory>
 #include <stdexcept>
 
+namespace
+{
+    struct ContextScope
+    {
+        napi_env env;
+        JSGlobalContextRef previous;
+
+        ContextScope(napi_env env, JSGlobalContextRef context)
+            : env{env}, previous{env->context}
+        {
+            env->context = context;
+        }
+
+        ~ContextScope()
+        {
+            env->context = previous;
+        }
+    };
+}
+
 namespace Napi
 {
     Napi::Env Attach(JSGlobalContextRef context)
@@ -13,15 +33,35 @@ namespace Napi
         {
             throw std::runtime_error{"Napi::Attach: failed to capture property-name intrinsics"};
         }
+        env_ptr->intrinsic_context = JSGlobalContextCreateInGroup(JSContextGetGroup(context), nullptr);
+        if (!env_ptr->intrinsic_context)
+        {
+            napi_shared::ReleasePropertyNameIntrinsics(env_ptr.get(), env_ptr->property_name_intrinsics);
+            throw std::runtime_error{"Napi::Attach: failed to create type-tag context"};
+        }
+        napi_status typeTagStatus{};
+        {
+            ContextScope scope{env_ptr.get(), env_ptr->intrinsic_context};
+            typeTagStatus = napi_shared::CaptureWeakMapIntrinsics(env_ptr.get(), env_ptr->type_tag_intrinsics);
+        }
+        if (typeTagStatus != napi_ok)
+        {
+            napi_shared::ReleasePropertyNameIntrinsics(env_ptr.get(), env_ptr->property_name_intrinsics);
+            throw std::runtime_error{"Napi::Attach: failed to capture type-tag intrinsics"};
+        }
         return {env_ptr.release()};
     }
 
     void Detach(Napi::Env env)
     {
         napi_env env_ptr{env};
-        if (napi_shared::ReleasePropertyNameIntrinsics(env_ptr, env_ptr->property_name_intrinsics) != napi_ok)
+        napi_status typeTagStatus{napi_ok};
+        typeTagStatus = napi_shared::ReleaseWeakMapIntrinsics(env_ptr, env_ptr->type_tag_intrinsics);
+        const napi_status propertyNameStatus{
+            napi_shared::ReleasePropertyNameIntrinsics(env_ptr, env_ptr->property_name_intrinsics)};
+        if (typeTagStatus != napi_ok || propertyNameStatus != napi_ok)
         {
-            throw std::runtime_error{"Napi::Detach: failed to release property-name intrinsics"};
+            throw std::runtime_error{"Napi::Detach: failed to release Node-API intrinsics"};
         }
         delete env_ptr;
     }

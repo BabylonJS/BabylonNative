@@ -163,11 +163,10 @@ typedef enum {
 } napi_key_conversion;
 #endif // NAPI_VERSION >= 6
 
-#if NAPI_VERSION >= 8
+// [BABYLON-NATIVE-ADDITION] Type tags are available independently of NAPI_VERSION.
 typedef struct {
   uint64_t lower;
   uint64_t upper;
 } napi_type_tag;
-#endif // NAPI_VERSION >= 8
 
 #endif  // SRC_JS_NATIVE_API_TYPES_H_

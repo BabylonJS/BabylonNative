@@ -16,8 +16,25 @@ namespace napi_shared {
     napi_ref prototype{};
   };
 
+  using IntrinsicCall = napi_status (*)(napi_env env, napi_value recv, napi_value func,
+                                        size_t argc, const napi_value* argv, napi_value* result);
+
+  struct WeakMapIntrinsics {
+    // Calls the captured methods on the captured map. Null means
+    // napi_call_function; an engine whose napi_call_function consults
+    // script-replaceable state must supply a direct call instead.
+    IntrinsicCall call{};
+    napi_ref weak_map{};
+    napi_ref weak_map_has{};
+    napi_ref weak_map_set{};
+    napi_ref weak_map_get{};
+    napi_ref weak_map_delete{};
+  };
+
   napi_status CapturePropertyNameIntrinsics(napi_env env, PropertyNameIntrinsics& intrinsics);
   napi_status ReleasePropertyNameIntrinsics(napi_env env, PropertyNameIntrinsics& intrinsics);
+  napi_status CaptureWeakMapIntrinsics(napi_env env, WeakMapIntrinsics& intrinsics);
+  napi_status ReleaseWeakMapIntrinsics(napi_env env, WeakMapIntrinsics& intrinsics);
 
   // Implements `napi_get_property_names` semantics: the names of all
   // enumerable string-keyed properties of `object` and of its prototype chain,
@@ -32,4 +49,9 @@ namespace napi_shared {
   // V8's `CHECK_TO_OBJECT`. Callers validate `env` and `result`.
   napi_status GetEnumerablePropertyNames(napi_env env, napi_value object, napi_value* result,
                                          const PropertyNameIntrinsics& intrinsics);
+
+  napi_status TypeTagObject(napi_env env, napi_value object, const napi_type_tag* type_tag,
+                            const WeakMapIntrinsics& intrinsics);
+  napi_status CheckObjectTypeTag(napi_env env, napi_value object, const napi_type_tag* type_tag,
+                                 bool* result, const WeakMapIntrinsics& intrinsics);
 }

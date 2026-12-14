@@ -69,8 +69,12 @@ elseif(NAPI_JAVASCRIPT_ENGINE STREQUAL "Hermes")
     set(SOURCES ${SOURCES} "Source/Tests.NodeApi.Hermes.cpp")
 elseif(NAPI_JAVASCRIPT_ENGINE STREQUAL "JavaScriptCore")
     set(SOURCES ${SOURCES} "Source/Tests.NodeApi.JavaScriptCore.cpp")
+elseif(NAPI_JAVASCRIPT_ENGINE STREQUAL "QuickJS")
+    set(SOURCES ${SOURCES} "Source/Tests.NodeApi.QuickJS.cpp")
 elseif(NAPI_JAVASCRIPT_ENGINE STREQUAL "V8")
     set(SOURCES ${SOURCES} "Source/Tests.NodeApi.V8.cpp")
+elseif(NAPI_JAVASCRIPT_ENGINE STREQUAL "JSI" AND WIN32 AND PROJECT_IS_TOP_LEVEL)
+    set(SOURCES ${SOURCES} "Source/Tests.NodeApi.JSI.cpp")
 endif()
 
 # BabylonNative also defines UnitTests; standalone builds retain the original name.
