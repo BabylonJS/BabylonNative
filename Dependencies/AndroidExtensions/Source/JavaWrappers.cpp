@@ -512,6 +512,12 @@ namespace java::net
         ThrowIfFaulted(m_env);
     }
 
+    void HttpURLConnection::Disconnect()
+    {
+        m_env->CallVoidMethod(JObject(), m_env->GetMethodID(m_class, "disconnect", "()V"));
+        ThrowIfFaulted(m_env);
+    }
+
     URL::URL(lang::String url)
         : Object{"java/net/URL"}
     {

@@ -4,6 +4,9 @@
 #include <android/asset_manager.h>
 #include <AndroidExtensions/Globals.h>
 #include <AndroidExtensions/JavaWrappers.h>
+#include <mutex>
+#include <optional>
+#include <system_error>
 
 using namespace android::global;
 using namespace android::net;
@@ -27,6 +30,124 @@ namespace UrlLib
             AAsset_read(asset, data.data(), data.size());
             AAsset_close(asset);
         }
+
+        class PendingConnection
+        {
+        public:
+            ~PendingConnection()
+            {
+                Release();
+            }
+
+            void Set(const HttpURLConnection& connection)
+            {
+                JNIEnv* env{GetEnvForCurrentThread()};
+                jobject connectionRef{env->NewGlobalRef(static_cast<jobject>(connection))};
+                bool disconnect{};
+                {
+                    std::lock_guard<std::mutex> lock{m_mutex};
+                    disconnect = m_disconnected;
+                    if (!disconnect)
+                    {
+                        m_connection = connectionRef;
+                        connectionRef = nullptr;
+                    }
+                }
+
+                if (connectionRef != nullptr)
+                {
+                    DisconnectReference(connectionRef);
+                    env->DeleteGlobalRef(connectionRef);
+                }
+            }
+
+            void Disconnect() noexcept
+            {
+                JNIEnv* env{};
+                jobject connectionRef{};
+                try
+                {
+                    env = GetEnvForCurrentThread();
+                    {
+                        std::lock_guard<std::mutex> lock{m_mutex};
+                        m_disconnected = true;
+                        if (m_connection != nullptr)
+                        {
+                            connectionRef = env->NewGlobalRef(m_connection);
+                        }
+                    }
+
+                    if (connectionRef != nullptr)
+                    {
+                        DisconnectReference(connectionRef);
+                    }
+                }
+                catch (...)
+                {
+                }
+
+                if (env != nullptr && connectionRef != nullptr)
+                {
+                    env->DeleteGlobalRef(connectionRef);
+                }
+            }
+
+            void Release() noexcept
+            {
+                JNIEnv* env{};
+                jobject connectionRef{};
+                try
+                {
+                    env = GetEnvForCurrentThread();
+                    {
+                        std::lock_guard<std::mutex> lock{m_mutex};
+                        connectionRef = m_connection;
+                        m_connection = nullptr;
+                    }
+                }
+                catch (...)
+                {
+                }
+
+                if (env != nullptr && connectionRef != nullptr)
+                {
+                    env->DeleteGlobalRef(connectionRef);
+                }
+            }
+
+        private:
+            static void DisconnectReference(jobject connectionRef) noexcept
+            {
+                try
+                {
+                    HttpURLConnection{connectionRef}.Disconnect();
+                }
+                catch (...)
+                {
+                }
+            }
+
+            std::mutex m_mutex{};
+            jobject m_connection{};
+            bool m_disconnected{};
+        };
+
+        class ConnectionScope
+        {
+        public:
+            explicit ConnectionScope(std::shared_ptr<PendingConnection> connection)
+                : m_connection{std::move(connection)}
+            {
+            }
+
+            ~ConnectionScope()
+            {
+                m_connection->Release();
+            }
+
+        private:
+            std::shared_ptr<PendingConnection> m_connection;
+        };
     }
 
     class UrlRequest::Impl : public ImplBase
@@ -60,8 +181,14 @@ namespace UrlLib
 
         arcana::task<void, std::exception_ptr> SendAsync()
         {
-            return arcana::make_task(arcana::threadpool_scheduler, m_cancellationSource, [this]()
+            auto pendingConnection = std::make_shared<PendingConnection>();
+            m_connectionCancellationTicket.emplace(m_cancellationSource.add_listener([pendingConnection]() {
+                pendingConnection->Disconnect();
+            }));
+
+            return arcana::make_task(arcana::threadpool_scheduler, m_cancellationSource, [this, pendingConnection]()
             {
+                const ConnectionScope connectionScope{pendingConnection};
                 try
                 {
                     if (m_schemeIsApp)
@@ -94,6 +221,16 @@ namespace UrlLib
                         URL url{m_appPathOrUrl.data()};
 
                         URLConnection connection{url.OpenConnection()};
+                        const bool isHttpConnection = connection.GetClass().IsAssignableFrom(HttpURLConnection::Class());
+                        if (isHttpConnection)
+                        {
+                            pendingConnection->Set(static_cast<HttpURLConnection>(connection));
+                        }
+
+                        if (m_cancellationSource.cancelled())
+                        {
+                            throw std::system_error{std::make_error_code(std::errc::operation_canceled)};
+                        }
 
                         // set request headers
                         for (auto request : m_requestHeaders)
@@ -121,7 +258,7 @@ namespace UrlLib
                         }
 
                         connection.Connect();
-                        if (connection.GetClass().IsAssignableFrom(HttpURLConnection::Class()))
+                        if (isHttpConnection)
                         {
                             m_statusCode = static_cast<UrlStatusCode>(((HttpURLConnection)connection).GetResponseCode());
                         }
@@ -191,6 +328,13 @@ namespace UrlLib
                 {
                     // Catch Java exceptions, but retain the default status code of 0 to indicate a client side error.
                 }
+
+                if (m_cancellationSource.cancelled())
+                {
+                    ResetForOpen();
+                    m_responseBuffer.clear();
+                    throw std::system_error{std::make_error_code(std::errc::operation_canceled)};
+                }
             });
         }
 
@@ -203,6 +347,7 @@ namespace UrlLib
         bool m_schemeIsApp{};
         std::string m_appPathOrUrl{};
         std::vector<std::byte> m_responseBuffer{};
+        std::optional<arcana::cancellation::ticket> m_connectionCancellationTicket{};
     };
 }
 
