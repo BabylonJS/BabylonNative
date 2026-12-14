@@ -478,7 +478,8 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
     Babylon::AppRuntime::Options options{};
 
     options.UnhandledExceptionHandler = [](const Napi::Error& error) {
-        std::cerr << "[Uncaught Error] " << Napi::GetErrorString(error) << std::endl;
+        std::cerr << "[Uncaught Error] " << error.Message() << std::endl
+                  << Napi::GetErrorString(error) << std::endl;
         std::quick_exit(1);
     };
 
@@ -498,6 +499,10 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
         env.Global().Set("setSceneDisposer",
             Napi::Function::New(
                 env, [](const Napi::CallbackInfo& info) {
+                    if (info.Length() != 1 || !info[0].IsFunction())
+                    {
+                        throw Napi::TypeError::New(info.Env(), "setSceneDisposer expects exactly one function.");
+                    }
                     info.Env().Global().Set("disposeComprehensiveGLSL", info[0]);
                 },
                 "setSceneDisposer"));
@@ -544,10 +549,12 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
             {
                 auto global = env.Global();
                 auto disposer = global.Get("disposeComprehensiveGLSL");
-                if (disposer.IsFunction())
+                if (!disposer.IsFunction())
                 {
-                    disposer.As<Napi::Function>().Call(global, {});
+                    disposal->Finished.set_value("disposeComprehensiveGLSL was not set to a function");
+                    return;
                 }
+                disposer.As<Napi::Function>().Call(global, {});
                 disposal->Finished.set_value({});
             }
             catch (const Napi::Error& error)

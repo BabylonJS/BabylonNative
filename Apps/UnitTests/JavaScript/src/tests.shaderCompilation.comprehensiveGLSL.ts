@@ -991,6 +991,8 @@ void main() {
 // Keep the remaining sampler declarations in a separate effect. bgfx's Vulkan
 // backend has 16 texture stages shared by both shader stages, while the
 // comprehensive shader also needs seven vertex-stage Gaussian splatting textures.
+// As above, these sources intentionally omit #version: every Native shader
+// compiler parses versionless input as ESSL 3.10.
 const samplerTypesVertexSource = `
 precision highp float;
 in vec3 position;
