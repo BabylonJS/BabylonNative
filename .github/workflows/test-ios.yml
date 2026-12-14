@@ -55,14 +55,16 @@ jobs:
             echo "::error::Failed to locate the iOS test app data container (exit status: $container_status)"
             exit 1
           fi
-          result_file="$data_container/Library/Caches/test-result.txt"
+          # Must match ResultFileName and NSCachesDirectory in the iOS test app.
+          result_relative_path=Library/Caches/test-result.txt
+          result_file="$data_container/$result_relative_path"
           if [[ ! -f "$result_file" ]]; then
             echo "::error::The iOS test app exited without writing its result"
             exit 1
           fi
           cp "$result_file" "test-results/$name.result.txt"
           result="$(tr -d '\r\n ' < "$result_file")"
-          if [[ ! "$result" =~ ^[0-9]+$ ]]; then
+          if [[ ! "$result" =~ ^-?[0-9]+$ ]]; then
             echo "::error::The iOS test app exited before finishing (result: $result)"
             exit 1
           fi
