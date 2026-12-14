@@ -462,10 +462,6 @@ TEST(ShaderCompilation, UniformsAsLoopAndSwitchChildrenCompile)
 
 TEST(ShaderCompilation, CompileComprehensiveGLSL)
 {
-#if defined(BABYLON_NATIVE_GRAPHICS_API_VULKAN)
-    GTEST_SKIP() << "The shader declares 22 samplers across both stages, but bgfx's Vulkan backend shares 16 texture stages between them: "
-                    "https://github.com/BabylonJS/BabylonNative/issues/1877";
-#else
     Babylon::Graphics::Device device{g_deviceConfig};
 
     device.StartRenderingCurrentFrame();
@@ -512,10 +508,17 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
         scriptIsDone.set_value();
     });
 
-    scriptIsDone.get_future().get();
+    auto scriptIsDoneFuture = scriptIsDone.get_future();
+    if (scriptIsDoneFuture.wait_for(30s) != std::future_status::ready)
+    {
+        device.FinishRenderingCurrentFrame();
+        FAIL() << "Timed out while loading the comprehensive GLSL test";
+    }
+    scriptIsDoneFuture.get();
 
     auto sceneIsReadyFuture = sceneIsReady.get_future();
-    while (sceneIsReadyFuture.wait_for(16ms) != std::future_status::ready)
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
+    while (sceneIsReadyFuture.wait_for(16ms) != std::future_status::ready && std::chrono::steady_clock::now() < deadline)
     {
         device.FinishRenderingCurrentFrame();
         device.StartRenderingCurrentFrame();
@@ -523,9 +526,9 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
 
     device.FinishRenderingCurrentFrame();
 
+    ASSERT_EQ(sceneIsReadyFuture.wait_for(0s), std::future_status::ready) << "Timed out while compiling the comprehensive GLSL shaders";
     const std::string compilationError = sceneIsReadyFuture.get();
     EXPECT_TRUE(compilationError.empty()) << compilationError;
-#endif
 }
 
 TEST(ShaderCompilation, ExistingVec4UniformArrayIsNotReshaped)
