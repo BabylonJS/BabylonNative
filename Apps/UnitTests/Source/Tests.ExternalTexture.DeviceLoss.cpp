@@ -256,6 +256,7 @@ TEST(ExternalTexture, RestoreAfterDeviceLoss)
     EXPECT_EQ(stats2.pureRed, 0u) << "After restore: red should be gone (color switched to blue).";
     EXPECT_GT(stats2.pureBlue, 100u) << "After restore: expected blue plane pixels.";
 
+    externalTexture.reset();
 #if !defined(BABYLON_NATIVE_GRAPHICS_API_OPENGL)
     Helpers::DestroyTexture(nativeTexture1);
 #endif
