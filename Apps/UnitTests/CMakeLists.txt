@@ -42,13 +42,15 @@ else()
     endif()
     find_program(BABYLON_NATIVE_TESTS_NPM_EXECUTABLE NAMES npm REQUIRED)
     if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND (DEFINED ENV{WSL_DISTRO_NAME} OR DEFINED ENV{WSL_INTEROP}))
-        get_filename_component(BABYLON_NATIVE_TESTS_NPM_DIRECTORY "${BABYLON_NATIVE_TESTS_NPM_EXECUTABLE}" DIRECTORY)
-        if(EXISTS "${BABYLON_NATIVE_TESTS_NPM_DIRECTORY}/npm.cmd" OR EXISTS "${BABYLON_NATIVE_TESTS_NPM_DIRECTORY}/node.exe")
+        file(STRINGS "${BABYLON_NATIVE_TESTS_NPM_EXECUTABLE}" BABYLON_NATIVE_TESTS_NPM_WINDOWS_NODE_REFERENCE
+            REGEX "node\\.exe" LIMIT_COUNT 1)
+        if(BABYLON_NATIVE_TESTS_NPM_WINDOWS_NODE_REFERENCE)
             unset(BABYLON_NATIVE_TESTS_NPM_EXECUTABLE CACHE)
             message(FATAL_ERROR
-                "npm resolves to a Windows installation under WSL. "
+                "npm invokes Windows node.exe under WSL. "
                 "Install Linux Node.js/npm and ensure it precedes Windows paths on PATH.")
         endif()
+        unset(BABYLON_NATIVE_TESTS_NPM_WINDOWS_NODE_REFERENCE)
     endif()
 endif()
 add_custom_command(

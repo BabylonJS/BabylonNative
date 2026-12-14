@@ -422,7 +422,7 @@ Install the build and headless-test dependencies:
 sudo apt-get update
 sudo apt-get install -y \
     libjavascriptcoregtk-4.1-dev libgl1-mesa-dev libcurl4-openssl-dev \
-    libwayland-dev clang cmake ninja-build xvfb xauth
+    libwayland-dev clang g++ cmake ninja-build xvfb xauth
 ```
 
 ### JavaScriptCore

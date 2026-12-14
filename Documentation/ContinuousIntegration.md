@@ -142,8 +142,8 @@ When completed, the executable returns a value (0 for success, any other value f
 
 The Playground's validation mode:
 - creates a window
-- initialize engine and JS standard components
-- initialize validation JS components
+- initializes the engine and JS standard components
+- initializes validation JS components
 - loads `validation_native.js`
 - returns a value depending on success
 
