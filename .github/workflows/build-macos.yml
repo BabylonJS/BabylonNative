@@ -130,14 +130,15 @@ jobs:
       - name: Rebuild ExternalTexture tests for real Metal
         if: inputs.real-metal-external-texture-tests && !inputs.nativewebgpu
         run: |
-          cmake -B build/macOS -D BABYLON_NATIVE_TESTS_USE_NOOP_METAL_DEVICE=OFF
+          cmake -S . -B build/macOS -D BABYLON_NATIVE_TESTS_USE_NOOP_METAL_DEVICE=OFF
           cmake --build build/macOS --target UnitTests --config RelWithDebInfo
 
       - name: Run ExternalTexture array tests on real Metal
         if: inputs.real-metal-external-texture-tests && !inputs.nativewebgpu
-        working-directory: build/macOS/Apps/UnitTests/RelWithDebInfo
         run: |
-          ./UnitTests \
+          unit_tests="$(find build/macOS/Apps/UnitTests -type f -name UnitTests -perm -111 -print -quit)"
+          test -n "$unit_tests"
+          "$unit_tests" \
             --gtest_filter='ExternalTexture.AddToContextAsyncWithLayerIndex:ExternalTexture.RenderTextureArray:ExternalTexture.RenderTextureArrayLayerIndex'
 
       - name: Upload UnitTests Core Dumps
