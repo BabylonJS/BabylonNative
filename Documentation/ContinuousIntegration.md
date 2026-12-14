@@ -31,7 +31,9 @@ merge base and then its head. The Win32 build is configured like `Win32_x64_D3D1
 plus `/MAP`; the Android build uses the same arguments as `Android_Ubuntu_V8` and
 measures the stripped library from the release APK. Both jobs restore their matching
 CI ccache, and Android also restores the shared Gradle dependency cache, so keep their
-build settings and cache keys in sync with the regular CI jobs.
+build settings and cache keys in sync with the regular CI jobs. The Android job clears
+the native CMake state before each side so cached option values from the base cannot
+affect the head; compiler outputs still reuse ccache.
 
 `.github/scripts/binary-size.ps1` compares PE or ELF file and section sizes. Win32
 linker maps attribute changes to static libraries and symbols; Android keeps an

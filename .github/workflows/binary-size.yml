@@ -234,6 +234,9 @@ jobs:
             if [[ "$side" == head ]]; then sha="$HEAD_SHA"; fi
             echo "::group::Build $side ($sha)"
             git checkout --quiet --detach "$sha"
+            # Drop CMake's cached option values so each side is configured from its own sources.
+            # ccache remains shared, while Gradle's non-native outputs can stay incremental.
+            rm -rf Build/Android Apps/Playground/Android/BabylonNative/build
             pushd Apps/Playground/Android
             ccache --zero-stats
             chmod +x gradlew

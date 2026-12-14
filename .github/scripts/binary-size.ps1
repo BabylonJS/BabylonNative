@@ -259,7 +259,7 @@ if ($elfNames.Count) {
         $elfDisplay = @{}
         for ($i = 0; $i -lt $elfNames.Count; $i++) { $elfDisplay[$elfNames[$i]] = $demangled[$i] }
         foreach ($row in $binaries | Where-Object { $_.name.EndsWith('.so') } | ForEach-Object { $_.breakdown.symbols } | Where-Object { $_ }) {
-            $row.display = $elfDisplay[$row.name]
+            $row | Add-Member -NotePropertyName display -NotePropertyValue $elfDisplay[$row.name]
         }
     }
 }
