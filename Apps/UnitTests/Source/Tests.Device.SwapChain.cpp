@@ -199,6 +199,25 @@ TEST(Device, SwapChainResizeAndMsaaPreserveCapture)
     }
 }
 
+#if defined(__linux__) && defined(BABYLON_NATIVE_GRAPHICS_API_VULKAN)
+TEST(Device, HardwareScalingIgnoresX11SurfaceResizeEcho)
+{
+    auto config = g_deviceConfig;
+    config.Width = 600;
+    config.Height = 400;
+    TestDevice device{config};
+    Babylon::AppRuntime runtime{};
+    auto& context = GetContext(device, runtime);
+
+    context.SetHardwareScalingLevel(0.9f);
+    device.UpdateSize(666, 444);
+
+    EXPECT_EQ(context.GetWidth(), 600);
+    EXPECT_EQ(context.GetHeight(), 400);
+    ExpectSolidColor(ClearAndCapture(device, context, 0x4080c0ff), 666, 444, 0x4080c0ff);
+}
+#endif
+
 TEST(Device, SwapChainIsRecreatedAfterRenderingIsReenabled)
 {
     auto config = g_deviceConfig;

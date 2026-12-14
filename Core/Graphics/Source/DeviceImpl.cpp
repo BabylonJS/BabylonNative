@@ -251,6 +251,18 @@ namespace Babylon::Graphics
     void DeviceImpl::UpdateSize(size_t width, size_t height)
     {
         std::scoped_lock lock{m_state.Mutex};
+#if defined(__linux__) && defined(VULKAN)
+        const auto& swapChain = m_state.Bgfx.InitState.swapChain;
+        if (!FuzzyEqual(m_state.Resolution.HardwareScalingLevel, 1.0f) &&
+            width == swapChain.width && height == swapChain.height &&
+            (width != m_state.Resolution.Width || height != m_state.Resolution.Height))
+        {
+            // ResizeRenderSurface changes the X11 window to the scaled Vulkan swap-chain size.
+            // Ignore the resulting ConfigureNotify echo or it becomes a new logical size and
+            // repeatedly grows or shrinks the window by the hardware scaling factor.
+            return;
+        }
+#endif
         m_state.Resolution.Width = width;
         m_state.Resolution.Height = height;
         UpdateBgfxResolution();
