@@ -129,7 +129,7 @@ Pop-Location
 Enable the optional Dawn backend to run Babylon.js WebGPUEngine on Windows:
 
 ```powershell
-cmake -B build\win32_dawn -A x64 `
+cmake -S . -B build\win32_dawn -G "Visual Studio 17 2022" -A x64 `
     -DBABYLON_NATIVE_PLUGIN_NATIVEWEBGPU=ON -DNAPI_JAVASCRIPT_ENGINE=V8 `
     -DBABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON `
     -DBABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON
@@ -214,7 +214,7 @@ specify a couple CMake variables. From the root of the repository on the command
 run the following command:
 
 ```
-cmake -B build/uwp -D CMAKE_SYSTEM_NAME=WindowsStore -D CMAKE_SYSTEM_VERSION=10.0
+cmake -B build/uwp -DCMAKE_SYSTEM_NAME=WindowsStore -DCMAKE_SYSTEM_VERSION=10.0
 ```
 
 Note that, by default, this will target the same processor architecture that is being
@@ -226,7 +226,7 @@ processors, `x64` for 64-bit processors, `arm` for ARM processors, and `arm64` f
 ARM64 processors.
 
 ```
-cmake -B build/uwp_arm64 -D CMAKE_SYSTEM_NAME=WindowsStore -D CMAKE_SYSTEM_VERSION=10.0 -A arm64
+cmake -B build/uwp_arm64 -DCMAKE_SYSTEM_NAME=WindowsStore -DCMAKE_SYSTEM_VERSION=10.0 -A arm64
 ```
 
 CMake will generate a new `BabylonNative.sln` file in the specified build folder.
@@ -252,7 +252,7 @@ HoloLens 2 supports `arm64` UWP applications. To create a HoloLens 2 Visual Stud
 solution for a physical device, run the following command from the repository root:
 
 ```
-cmake -B build/uwp_arm64 -D CMAKE_SYSTEM_NAME=WindowsStore -D CMAKE_SYSTEM_VERSION=10.0 -A arm64
+cmake -B build/uwp_arm64 -DCMAKE_SYSTEM_NAME=WindowsStore -DCMAKE_SYSTEM_VERSION=10.0 -A arm64
 ```
 
 **Additional notes for HoloLens 2 development**:
@@ -305,13 +305,13 @@ what toolchain to use, which provides additional information about how to genera
 iOS Xcode project correctly. Run the following command from the repository root:
 
 ```
-cmake -B build/iOS -G Xcode -D IOS=ON
+cmake -B build/iOS -G Xcode -DIOS=ON
 ```
 
 To enable bitcode support, add this option to the cmake command line parameters:
 
 ```
--D ENABLE_BITCODE=ON
+-DENABLE_BITCODE=ON
 ```
 
 CMake will generate a new `BabylonNative.xcodeproj` file in the specified build folder.
@@ -350,13 +350,13 @@ what toolchain to use, which provides additional information about how to genera
 visionOS Xcode project correctly. Run the following command from the repository root:
 
 ```
-cmake -B build/visionOS -G Xcode -D VISIONOS=ON
+cmake -B build/visionOS -G Xcode -DVISIONOS=ON
 ```
 
 To enable bitcode support, add this option to the cmake command line parameters:
 
 ```
--D ENABLE_BITCODE=ON
+-DENABLE_BITCODE=ON
 ```
 
 CMake will generate a new `BabylonNative.xcodeproj` file in the specified build folder.
@@ -431,16 +431,16 @@ Configure and build the applications:
 
 ```bash
 cmake -S . -B build/Linux -G Ninja \
-    -D JAVASCRIPTCORE_LIBRARY=/usr/lib/x86_64-linux-gnu/libjavascriptcoregtk-4.1.so \
-    -D NAPI_JAVASCRIPT_ENGINE=JavaScriptCore \
-    -D CMAKE_BUILD_TYPE=RelWithDebInfo \
-    -D BX_CONFIG_DEBUG=ON \
-    -D BABYLON_NATIVE_BGFX_TRACE=OFF \
-    -D GRAPHICS_API=OpenGL \
-    -D OpenGL_GL_PREFERENCE=GLVND \
-    -D BABYLON_DEBUG_TRACE=ON \
-    -D BABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON \
-    -D BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON
+    -DJAVASCRIPTCORE_LIBRARY=/usr/lib/x86_64-linux-gnu/libjavascriptcoregtk-4.1.so \
+    -DNAPI_JAVASCRIPT_ENGINE=JavaScriptCore \
+    -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+    -DBX_CONFIG_DEBUG=ON \
+    -DBABYLON_NATIVE_BGFX_TRACE=OFF \
+    -DGRAPHICS_API=OpenGL \
+    -DOpenGL_GL_PREFERENCE=GLVND \
+    -DBABYLON_DEBUG_TRACE=ON \
+    -DBABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON \
+    -DBABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON
 cmake --build build/Linux --target UnitTests Playground -j 6
 (
     cd build/Linux/Apps/UnitTests
@@ -464,7 +464,7 @@ sudo apt-get install libv8-dev
 Then, configure a Ninja build:
 
 ```
-cmake -B build/LinuxV8 -G Ninja -D NAPI_JAVASCRIPT_ENGINE=V8
+cmake -B build/LinuxV8 -G Ninja -DNAPI_JAVASCRIPT_ENGINE=V8
 ```
 
 For other configurations, run a build after configuring:
@@ -502,15 +502,15 @@ On Linux:
 ```bash
 sudo apt-get install -y libgles-dev
 cmake -S . -B build/InstallLinux -G Ninja \
-    -D CMAKE_BUILD_TYPE=RelWithDebInfo \
-    -D BABYLON_NATIVE_BUILD_APPS=OFF \
-    -D BABYLON_DEBUG_TRACE=ON
+    -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+    -DBABYLON_NATIVE_BUILD_APPS=OFF \
+    -DBABYLON_DEBUG_TRACE=ON
 cmake --build build/InstallLinux -j 6
 cmake --install build/InstallLinux \
     --prefix "$PWD/build/InstallLinux/Install"
 cmake -S Install/Test -B build/TestInstallLinux -G Ninja \
-    -D CMAKE_BUILD_TYPE=RelWithDebInfo \
-    -D INSTALL_DIR="$PWD/build/InstallLinux/Install"
+    -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+    -DINSTALL_DIR="$PWD/build/InstallLinux/Install"
 cmake --build build/TestInstallLinux -j 6
 (
     cd build/TestInstallLinux
@@ -551,7 +551,7 @@ On Windows, Windows Imaging Component (WIC) decoding defaults to ON for enabled 
 For Win32, UWP, Android, and Linux, it's possible to build for different graphics API.
 With CMake, add this parameter to the command line:
 ```
--D GRAPHICS_API=<XXX>
+-DGRAPHICS_API=<XXX>
 ```
 
 For Win32 and UWP, `<XXX>` can be `D3D11` (default), `D3D12`, or `Vulkan`.
