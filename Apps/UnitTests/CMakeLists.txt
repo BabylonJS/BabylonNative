@@ -42,6 +42,7 @@ else()
     endif()
     find_program(BABYLON_NATIVE_TESTS_NPM_EXECUTABLE NAMES npm REQUIRED)
     if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND BABYLON_NATIVE_TESTS_NPM_EXECUTABLE MATCHES "^/mnt/[A-Za-z]/")
+        unset(BABYLON_NATIVE_TESTS_NPM_EXECUTABLE CACHE)
         message(FATAL_ERROR
             "npm resolves to a Windows path under WSL. "
             "Install Linux Node.js/npm and ensure it precedes Windows paths on PATH.")
