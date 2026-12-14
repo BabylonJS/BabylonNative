@@ -347,9 +347,9 @@ namespace Babylon::Polyfills::Internal
             })
             // If the environment shuts down first, this object is destroyed while the request is in flight.
             // arcana keeps a reference to the scheduler passed to then(), so dispatch through a copy of
-            // m_runtimeScheduler, and keep the shared request state alive until the request settles.
+            // m_runtimeScheduler, and keep the shared request state alive until the continuation runs or is dropped.
             .then(arcana::inline_scheduler, arcana::cancellation::none(), [runtimeScheduler{m_runtimeScheduler}, request{m_request}, this, anchor{std::move(anchor)}](const arcana::expected<void, std::exception_ptr>& result) mutable {
-                runtimeScheduler([this, anchor{std::move(anchor)}, result]() {
+                runtimeScheduler([request{std::move(request)}, this, anchor{std::move(anchor)}, result]() {
                     const Napi::ObjectReference self{std::move(*anchor)};
                     // Run on every outcome -- transport exception OR underlying request succeeded but ended in a non-2xx
                     // status (e.g. a missing local file on UWP, where UrlLib silently retains status 0). The previous

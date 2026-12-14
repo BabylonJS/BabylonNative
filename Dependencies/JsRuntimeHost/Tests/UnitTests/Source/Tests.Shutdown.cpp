@@ -14,16 +14,34 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <condition_variable>
+#include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <future>
+#include <iostream>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <stdexcept>
 #include <string>
 #include <thread>
 
+#ifndef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
+#error "Tests.Shutdown.cpp requires JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS"
+#endif
+
+namespace Babylon::Internal
+{
+    // Test-only hook defined in JsRuntime.cpp. It runs on the dropping thread after work
+    // dispatched to a shut down runtime has been destroyed.
+    void SetDroppedDispatchTestHook(std::function<void()> hook);
+}
+
 namespace
 {
+    using namespace std::chrono_literals;
+
 #if defined(_WIN32)
     using NativeSocket = SOCKET;
     using SocketLength = int;
@@ -112,6 +130,15 @@ namespace
 
         ~HeldResponseServer()
         {
+            {
+                // Wake a recv() or send() on the accepted connection; closing the listener doesn't.
+                std::scoped_lock lock{m_clientMutex};
+                m_stopping = true;
+                if (m_client != InvalidSocket)
+                {
+                    ShutdownSocket(m_client);
+                }
+            }
             Respond({});
             // shutdown() wakes accept() on POSIX; closing the socket wakes it on Windows.
             ShutdownSocket(m_listener);
@@ -129,7 +156,7 @@ namespace
 
         bool WaitForRequest()
         {
-            return m_requestReceived.wait_for(std::chrono::seconds{10}) == std::future_status::ready;
+            return m_requestReceived.wait_for(10s) == std::future_status::ready;
         }
 
         void Respond(std::string body)
@@ -139,7 +166,7 @@ namespace
 
         bool WaitForResponseSent()
         {
-            return m_responseSent.wait_for(std::chrono::seconds{10}) == std::future_status::ready;
+            return m_responseSent.wait_for(10s) == std::future_status::ready;
         }
 
     private:
@@ -149,6 +176,15 @@ namespace
             if (client == InvalidSocket)
             {
                 return;
+            }
+            {
+                std::scoped_lock lock{m_clientMutex};
+                if (m_stopping)
+                {
+                    CloseSocket(client);
+                    return;
+                }
+                m_client = client;
             }
 #if defined(SO_NOSIGPIPE)
             const int noSigPipe = 1;
@@ -186,12 +222,19 @@ namespace
                 }
                 offset += static_cast<size_t>(sent);
             }
+            {
+                std::scoped_lock lock{m_clientMutex};
+                m_client = InvalidSocket;
+            }
             ShutdownSocket(client);
             CloseSocket(client);
             m_responseSentPromise.set_value();
         }
 
         NativeSocket m_listener{InvalidSocket};
+        std::mutex m_clientMutex{};
+        NativeSocket m_client{InvalidSocket};
+        bool m_stopping{};
         std::string m_url{};
         std::promise<void> m_requestReceivedPromise{};
         std::future<void> m_requestReceived{m_requestReceivedPromise.get_future()};
@@ -203,16 +246,94 @@ namespace
         std::thread m_thread{};
     };
 
-    // The completion is delivered on a transport thread shortly after the response is sent and has
-    // no observable effect once the runtime is gone, so give it time to run before the test ends.
-    void WaitForTransportCompletion()
+    // Counts work dropped because its runtime was shut down. The count is updated after the
+    // dropped work, including the request it holds, has been destroyed.
+    class DroppedDispatchObserver final
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds{500});
-    }
+    public:
+        DroppedDispatchObserver()
+        {
+            Babylon::Internal::SetDroppedDispatchTestHook([state = m_state] {
+                {
+                    std::scoped_lock lock{state->Mutex};
+                    ++state->Count;
+                }
+                state->Changed.notify_all();
+            });
+        }
+
+        ~DroppedDispatchObserver()
+        {
+            Babylon::Internal::SetDroppedDispatchTestHook({});
+        }
+
+        DroppedDispatchObserver(const DroppedDispatchObserver&) = delete;
+        DroppedDispatchObserver& operator=(const DroppedDispatchObserver&) = delete;
+
+        size_t Count() const
+        {
+            std::scoped_lock lock{m_state->Mutex};
+            return m_state->Count;
+        }
+
+        bool WaitForCountAbove(size_t count) const
+        {
+            std::unique_lock lock{m_state->Mutex};
+            return m_state->Changed.wait_for(lock, 10s, [this, count] { return m_state->Count > count; });
+        }
+
+    private:
+        struct State
+        {
+            std::mutex Mutex{};
+            std::condition_variable Changed{};
+            size_t Count{};
+        };
+        std::shared_ptr<State> m_state{std::make_shared<State>()};
+    };
+
+    // Exits the process if a test doesn't finish in time, so a hang in runtime or server teardown
+    // fails the run instead of stalling the job. Declare it first so it covers every destructor.
+    class Watchdog final
+    {
+    public:
+        Watchdog()
+            : m_thread{[this] {
+                std::unique_lock lock{m_mutex};
+                if (!m_done.wait_for(lock, 60s, [this] { return m_finished; }))
+                {
+                    std::cerr << "Shutdown test did not finish within 60s; exiting instead of hanging." << std::endl;
+                    std::quick_exit(EXIT_FAILURE);
+                }
+            }}
+        {
+        }
+
+        ~Watchdog()
+        {
+            {
+                std::scoped_lock lock{m_mutex};
+                m_finished = true;
+            }
+            m_done.notify_all();
+            m_thread.join();
+        }
+
+        Watchdog(const Watchdog&) = delete;
+        Watchdog& operator=(const Watchdog&) = delete;
+
+    private:
+        std::mutex m_mutex{};
+        std::condition_variable m_done{};
+        bool m_finished{};
+        std::thread m_thread;
+    };
 }
 
 TEST(Shutdown, ScriptLoaderCompletionAfterRuntimeDestroyedIsDropped)
 {
+    Watchdog watchdog{};
+    DroppedDispatchObserver dropped{};
     HeldResponseServer server{};
 
     // Construct the runtime in local storage and clear it after destruction, so a completion that
@@ -229,13 +350,16 @@ TEST(Shutdown, ScriptLoaderCompletionAfterRuntimeDestroyedIsDropped)
     std::memset(runtimeStorage, 0, sizeof(runtimeStorage));
     ASSERT_TRUE(requestReceived);
 
+    const size_t droppedBeforeResponse = dropped.Count();
     server.Respond("var loaded = true;");
     ASSERT_TRUE(server.WaitForResponseSent());
-    WaitForTransportCompletion();
+    EXPECT_TRUE(dropped.WaitForCountAbove(droppedBeforeResponse)) << "the script load completion was not dropped";
 }
 
 TEST(Shutdown, XMLHttpRequestCompletionAfterRuntimeDestroyedIsDropped)
 {
+    Watchdog watchdog{};
+    DroppedDispatchObserver dropped{};
     HeldResponseServer server{};
     {
         Babylon::AppRuntime runtime{};
@@ -247,7 +371,8 @@ TEST(Shutdown, XMLHttpRequestCompletionAfterRuntimeDestroyedIsDropped)
         ASSERT_TRUE(server.WaitForRequest());
     }
 
+    const size_t droppedBeforeResponse = dropped.Count();
     server.Respond("data");
     ASSERT_TRUE(server.WaitForResponseSent());
-    WaitForTransportCompletion();
+    EXPECT_TRUE(dropped.WaitForCountAbove(droppedBeforeResponse)) << "the XMLHttpRequest completion was not dropped";
 }

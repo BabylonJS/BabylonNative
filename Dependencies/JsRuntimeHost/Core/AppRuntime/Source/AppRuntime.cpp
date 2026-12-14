@@ -13,6 +13,14 @@
 
 namespace Babylon
 {
+#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
+    namespace Internal
+    {
+        // Test-only hook defined in JsRuntime.cpp.
+        void InvokeDroppedDispatchTestHook();
+    }
+#endif
+
     class AppRuntime::Impl
     {
     public:
@@ -246,13 +254,21 @@ namespace Babylon
     JsRuntime::DispatchFunctionT AppRuntime::CreateSafeDispatchFunction() const
     {
         return [state = m_impl->m_safeDispatchState](std::function<void BABYLON_API(Napi::Env)> func) {
-            // Held across Dispatch so ~AppRuntime, which clears Runtime under this mutex, can't
-            // destroy the runtime mid-call. Dispatch only queues the work and doesn't block.
-            std::scoped_lock lock{state->Mutex};
-            if (state->Runtime != nullptr)
             {
-                state->Runtime->Dispatch(std::move(func));
+                // Held across Dispatch so ~AppRuntime, which clears Runtime under this mutex, can't
+                // destroy the runtime mid-call. Dispatch only queues the work and doesn't block.
+                std::scoped_lock lock{state->Mutex};
+                if (state->Runtime != nullptr)
+                {
+                    state->Runtime->Dispatch(std::move(func));
+                    return;
+                }
             }
+
+#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
+            func = nullptr;
+            Internal::InvokeDroppedDispatchTestHook();
+#endif
         };
     }
 }

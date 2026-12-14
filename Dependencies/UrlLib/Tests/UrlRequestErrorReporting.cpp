@@ -503,6 +503,39 @@ TEST(UrlRequestErrorReporting, AbortInterruptsInFlightRequest)
 #endif
 }
 
+TEST(UrlRequestLifetime, LastReferenceReleasedOnCompletionThread)
+{
+    // A completion handler can end up holding the last reference to a request, for example when
+    // a runtime drops the continuation that would have handled the response at shutdown. Releasing
+    // it there destroys the request on the backend's completion thread, which must not abort.
+    TempFile file{"last_reference", "contents"};
+
+    auto request = std::make_unique<UrlLib::UrlRequest>();
+    request->Open(UrlLib::UrlMethod::Get, file.Url());
+
+    const auto testThread = std::this_thread::get_id();
+    auto released = std::make_shared<std::promise<void>>();
+    auto done = std::make_shared<std::promise<void>>();
+    auto future = done->get_future();
+    request->SendAsync().then(arcana::inline_scheduler, arcana::cancellation::none(),
+        [owner = std::make_shared<UrlLib::UrlRequest>(*request), releasedFuture = released->get_future(), testThread, done](const arcana::expected<void, std::exception_ptr>&) mutable {
+            // Wait until the test has dropped its own reference so this one is the last. A backend
+            // that completes inline on the test thread can't be waited on here.
+            if (std::this_thread::get_id() != testThread)
+            {
+                releasedFuture.wait();
+            }
+            owner.reset();
+            done->set_value();
+        });
+
+    request.reset();
+    released->set_value();
+
+    ASSERT_EQ(future.wait_for(std::chrono::seconds{15}), std::future_status::ready)
+        << "the request did not complete";
+}
+
 #if defined(__APPLE__)
 TEST(UrlRequestErrorReporting, MissingAppResourceReportsError)
 {
