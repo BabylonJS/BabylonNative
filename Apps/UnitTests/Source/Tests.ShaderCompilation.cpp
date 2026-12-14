@@ -564,12 +564,20 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
             }
         });
 
-        while (finishedFuture.wait_for(16ms) != std::future_status::ready)
+        const auto cleanupDeadline = std::chrono::steady_clock::now() + 30s;
+        while (finishedFuture.wait_for(0s) != std::future_status::ready)
         {
+            if (std::chrono::steady_clock::now() >= cleanupDeadline)
+            {
+                std::cerr << "Timed out while disposing the comprehensive GLSL test" << std::endl;
+                std::quick_exit(EXIT_FAILURE);
+            }
+
             // Scene rendering has stopped; pump host frames immediately so earlier runtime work
             // and synchronous engine disposal can both drain before the callback completes.
             device.StartRenderingCurrentFrame();
             device.FinishRenderingCurrentFrame();
+            finishedFuture.wait_for(1ms);
         }
         return finishedFuture.get();
     };
