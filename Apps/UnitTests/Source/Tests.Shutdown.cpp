@@ -9,8 +9,13 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <functional>
 #include <future>
+#include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -18,9 +23,22 @@ extern Babylon::Graphics::Configuration g_deviceConfig;
 
 namespace Babylon::Plugins
 {
-    bool NativeEngineDisposeDrainTestTaskStarted();
-    bool NativeEngineDisposeDrainTestTaskFinished();
+    // Test-only hooks defined in NativeEngine.cpp (BABYLON_NATIVE_NATIVEENGINE_TEST_HOOKS).
+    bool NativeEngineDisposeDrainTestWaitForTaskStarted(uint32_t timeoutMilliseconds);
+    bool NativeEngineDisposeDrainTestWaitForDisposeStarted(uint32_t timeoutMilliseconds);
+    bool NativeEngineDisposeDrainTestWaitForDisposeReturned(uint32_t timeoutMilliseconds);
+    void NativeEngineDisposeDrainTestReleaseTask();
+    bool NativeEngineDisposeDrainTestTaskFinishedBeforeDisposeReturned();
 }
+
+#ifdef JSRUNTIMEHOST_APPRUNTIME_TEST_HOOKS
+namespace Babylon::Internal
+{
+    // Test-only hook defined in AppRuntime.cpp. It runs inside ~AppRuntime after the dispatch loop
+    // is cancelled and before the JavaScript thread is joined.
+    void SetAppRuntimeTeardownTestHook(std::function<void()> hook);
+}
+#endif
 
 namespace
 {
@@ -34,12 +52,53 @@ namespace
         };
         return options;
     }
+
+    // Destroys the runtime on a worker thread so a teardown deadlock can't hang the test binary:
+    // Join exits the process if teardown doesn't finish in time instead of blocking forever.
+    class TeardownThread
+    {
+    public:
+        explicit TeardownThread(std::unique_ptr<Babylon::AppRuntime>& runtime)
+            : m_finished{m_promise.get_future()}
+            , m_thread{[this, &runtime] {
+                runtime.reset();
+                m_promise.set_value();
+            }}
+        {
+        }
+
+        ~TeardownThread()
+        {
+            Join();
+        }
+
+        void Join()
+        {
+            if (!m_thread.joinable())
+            {
+                return;
+            }
+
+            if (m_finished.wait_for(30s) != std::future_status::ready)
+            {
+                std::cerr << "AppRuntime teardown did not finish within 30s; exiting instead of hanging." << std::endl;
+                std::quick_exit(1);
+            }
+
+            m_thread.join();
+        }
+
+    private:
+        std::promise<void> m_promise{};
+        std::future<void> m_finished;
+        std::thread m_thread;
+    };
 }
 
 TEST(Shutdown, PendingTimers)
 {
     auto initialized = std::make_shared<std::promise<void>>();
-    auto callbackCount = std::make_shared<std::atomic_size_t>();
+    auto callbackCount = std::make_shared<std::atomic_size_t>(0u);
 
     {
         Babylon::AppRuntime runtime{FailOnUnhandledException()};
@@ -60,11 +119,15 @@ TEST(Shutdown, PendingTimers)
 
 TEST(Shutdown, PendingPromiseAndMicrotask)
 {
+#ifndef JSRUNTIMEHOST_APPRUNTIME_TEST_HOOKS
+    GTEST_SKIP() << "Requires the AppRuntime teardown test hook (JSRUNTIMEHOST_TESTS).";
+#else
     struct State
     {
         std::promise<void> microtaskStarted;
         std::promise<void> releaseMicrotask;
         std::promise<void> initialized;
+        std::atomic<bool> microtaskReturned{false};
     };
 
     auto state = std::make_shared<State>();
@@ -74,6 +137,7 @@ TEST(Shutdown, PendingPromiseAndMicrotask)
         env.Global().Set("blockMicrotask", Napi::Function::New(env, [state, release](const Napi::CallbackInfo&) {
             state->microtaskStarted.set_value();
             release.wait();
+            state->microtaskReturned = true;
         }));
         // Some engines drain microtasks before Eval returns, so signal first.
         state->initialized.set_value();
@@ -84,26 +148,42 @@ TEST(Shutdown, PendingPromiseAndMicrotask)
             "shutdown-microtask.js");
     });
 
+    // The cleanup is declared last so it runs first on every exit path: it releases the microtask
+    // before anything joins the JavaScript thread.
     bool microtaskReleased{};
-    const auto releaseMicrotask = gsl::finally([&] {
+    const auto releaseMicrotask = [&] {
         if (!microtaskReleased)
         {
+            microtaskReleased = true;
             state->releaseMicrotask.set_value();
         }
+    };
+    std::optional<TeardownThread> teardown{};
+    const auto cleanup = gsl::finally([&] {
+        releaseMicrotask();
+        teardown.reset();
+        Babylon::Internal::SetAppRuntimeTeardownTestHook(nullptr);
     });
+
     ASSERT_EQ(state->initialized.get_future().wait_for(10s), std::future_status::ready);
     ASSERT_EQ(state->microtaskStarted.get_future().wait_for(10s), std::future_status::ready);
 
-    std::promise<void> shutdownStarted;
-    auto shutdown = std::async(std::launch::async, [&] {
-        shutdownStarted.set_value();
-        runtime.reset();
+    // Signalled from inside ~AppRuntime, after it cancels the dispatch loop and before it joins the
+    // JavaScript thread. The value records whether the microtask was still blocked at that point.
+    auto teardownEntered = std::make_shared<std::promise<bool>>();
+    auto teardownEnteredFuture = teardownEntered->get_future();
+    Babylon::Internal::SetAppRuntimeTeardownTestHook([teardownEntered, state] {
+        teardownEntered->set_value(!state->microtaskReturned.load());
     });
-    ASSERT_EQ(shutdownStarted.get_future().wait_for(10s), std::future_status::ready);
-    state->releaseMicrotask.set_value();
-    microtaskReleased = true;
-    ASSERT_EQ(shutdown.wait_for(10s), std::future_status::ready);
-    EXPECT_NO_THROW(shutdown.get());
+
+    teardown.emplace(runtime);
+    ASSERT_EQ(teardownEnteredFuture.wait_for(10s), std::future_status::ready) << "~AppRuntime never reached its join";
+    EXPECT_TRUE(teardownEnteredFuture.get()) << "the microtask returned before teardown started";
+
+    releaseMicrotask();
+    teardown->Join();
+    EXPECT_TRUE(state->microtaskReturned.load());
+#endif
 }
 
 TEST(Shutdown, UnhandledException)
@@ -131,31 +211,37 @@ TEST(Shutdown, RuntimeDrainsNativeEngineAsyncWorkDuringOpenFrame)
     device.StartRenderingCurrentFrame();
     const auto finishFrame = gsl::finally([&] { device.FinishRenderingCurrentFrame(); });
 
+    // The test task stays in flight until it is released, so the engine's dispose during runtime
+    // teardown can only return before the release if it skips the drain.
+    auto runtime = std::make_unique<Babylon::AppRuntime>(FailOnUnhandledException());
+    std::optional<TeardownThread> teardown{};
+    const auto cleanup = gsl::finally([&] {
+        Babylon::Plugins::NativeEngineDisposeDrainTestReleaseTask();
+        teardown.reset();
+    });
+
     auto initialized = std::make_shared<std::promise<void>>();
-    {
-        Babylon::AppRuntime runtime{FailOnUnhandledException()};
-        runtime.Dispatch([initialized, &device](Napi::Env env) {
-            device.AddToJavaScript(env);
-            Babylon::Plugins::NativeEngine::Initialize(env);
-            const auto engine =
-                env.Global().Get("_native").As<Napi::Object>().Get("Engine").As<Napi::Function>().New({});
-            env.Global().Set("shutdownEngine", engine);
-            engine.Get("_disposeDrainTestSchedule").As<Napi::Function>().Call(engine, {});
-            initialized->set_value();
-        });
-        ASSERT_EQ(initialized->get_future().wait_for(10s), std::future_status::ready);
+    runtime->Dispatch([initialized, &device](Napi::Env env) {
+        device.AddToJavaScript(env);
+        Babylon::Plugins::NativeEngine::Initialize(env);
+        const auto engine =
+            env.Global().Get("_native").As<Napi::Object>().Get("Engine").As<Napi::Function>().New({});
+        env.Global().Set("shutdownEngine", engine);
+        engine.Get("_disposeDrainTestSchedule").As<Napi::Function>().Call(engine, {});
+        initialized->set_value();
+    });
+    ASSERT_EQ(initialized->get_future().wait_for(10s), std::future_status::ready);
+    ASSERT_TRUE(Babylon::Plugins::NativeEngineDisposeDrainTestWaitForTaskStarted(10000));
 
-        const auto deadline = std::chrono::steady_clock::now() + 10s;
-        while (!Babylon::Plugins::NativeEngineDisposeDrainTestTaskStarted() &&
-               std::chrono::steady_clock::now() < deadline)
-        {
-            std::this_thread::sleep_for(1ms);
-        }
-        ASSERT_TRUE(Babylon::Plugins::NativeEngineDisposeDrainTestTaskStarted());
-        ASSERT_FALSE(Babylon::Plugins::NativeEngineDisposeDrainTestTaskFinished());
-    }
+    teardown.emplace(runtime);
+    ASSERT_TRUE(Babylon::Plugins::NativeEngineDisposeDrainTestWaitForDisposeStarted(10000))
+        << "runtime teardown never disposed the native engine";
+    EXPECT_FALSE(Babylon::Plugins::NativeEngineDisposeDrainTestWaitForDisposeReturned(250))
+        << "NativeEngine::Dispose returned while an async task was still in flight (drain missing)";
 
-    EXPECT_TRUE(Babylon::Plugins::NativeEngineDisposeDrainTestTaskFinished());
+    Babylon::Plugins::NativeEngineDisposeDrainTestReleaseTask();
+    teardown->Join();
+    EXPECT_TRUE(Babylon::Plugins::NativeEngineDisposeDrainTestTaskFinishedBeforeDisposeReturned());
 }
 
 TEST(Shutdown, RepeatedRuntimeAndDeviceCycles)
@@ -168,7 +254,7 @@ TEST(Shutdown, RepeatedRuntimeAndDeviceCycles)
         const auto finishFrame = gsl::finally([&] { device.FinishRenderingCurrentFrame(); });
 
         auto initialized = std::make_shared<std::promise<void>>();
-        auto callbackCount = std::make_shared<std::atomic_size_t>();
+        auto callbackCount = std::make_shared<std::atomic_size_t>(0u);
         {
             Babylon::AppRuntime runtime{FailOnUnhandledException()};
             runtime.Dispatch([initialized, callbackCount, &device](Napi::Env env) {
