@@ -147,11 +147,13 @@ jobs:
       - name: Validation Tests
         if: ${{ !inputs.nativewebgpu && inputs.js-engine == 'JavaScriptCore' && inputs.cc == 'clang' }}
         timeout-minutes: 60
+        env:
+          GRAPHICS_API: ${{ inputs.graphics-api }}
         run: |
           cd build/Linux/Apps/Playground
           ulimit -c unlimited
           validation_options=()
-          if [ "${{ inputs.graphics-api }}" = "Vulkan" ]; then
+          if [ "$GRAPHICS_API" = "Vulkan" ]; then
             printf '%s\n' \
               'globalThis._playgroundOptions = { validationProfile: "linux-vulkan-lavapipe" };' \
               > Scripts/vulkan_ci_options.js
