@@ -47,7 +47,8 @@ TEST(NativeEngineTeardown, DisposeDrainsInFlightAsyncTask)
     Babylon::AppRuntime runtime{options};
 
     // Create a native engine and schedule the in-flight tracked task.
-    runtime.Dispatch([&device](Napi::Env env) {
+    std::promise<void> scheduled;
+    runtime.Dispatch([&device, &scheduled](Napi::Env env) {
         device.AddToJavaScript(env);
         Babylon::Plugins::NativeEngine::Initialize(env);
 
@@ -55,7 +56,11 @@ TEST(NativeEngineTeardown, DisposeDrainsInFlightAsyncTask)
         auto engine = nativeObject.Get("Engine").As<Napi::Function>().New({});
         env.Global().Set("_testEngine", engine);
         engine.Get("_disposeDrainTestSchedule").As<Napi::Function>().Call(engine, {});
+        scheduled.set_value();
     });
+
+    // The task flags are process-wide; read them only after this test's schedule reset them.
+    scheduled.get_future().wait();
 
     // Wait until the task is actually in flight (running on the threadpool).
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
