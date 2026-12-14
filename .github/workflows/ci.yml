@@ -20,6 +20,7 @@ jobs:
     with:
       xcode-version: "26.4"
       runs-on: macos-26
+      real-metal-external-texture-tests: true
 
   MacOS_Ninja:
     uses: ./.github/workflows/build-macos.yml

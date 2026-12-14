@@ -27,6 +27,10 @@ on:
         required: false
         type: boolean
         default: false
+      real-metal-external-texture-tests:
+        required: false
+        type: boolean
+        default: false
 
 env:
   UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1:symbolize=1
@@ -122,6 +126,19 @@ jobs:
         if: ${{ !inputs.nativewebgpu }}
         working-directory: build/macOS/Dependencies/JsRuntimeHost/Tests/NodeApi/RelWithDebInfo
         run: ./NodeApiTests
+
+      - name: Rebuild ExternalTexture tests for real Metal
+        if: inputs.real-metal-external-texture-tests && !inputs.nativewebgpu
+        run: |
+          cmake -B build/macOS -D BABYLON_NATIVE_TESTS_USE_NOOP_METAL_DEVICE=OFF
+          cmake --build build/macOS --target UnitTests --config RelWithDebInfo
+
+      - name: Run ExternalTexture array tests on real Metal
+        if: inputs.real-metal-external-texture-tests && !inputs.nativewebgpu
+        working-directory: build/macOS/Apps/UnitTests/RelWithDebInfo
+        run: |
+          ./UnitTests \
+            --gtest_filter='ExternalTexture.AddToContextAsyncWithLayerIndex:ExternalTexture.RenderTextureArray:ExternalTexture.RenderTextureArrayLayerIndex'
 
       - name: Upload UnitTests Core Dumps
         if: failure()
