@@ -80,6 +80,14 @@ it can't be combined with `ENABLE_SANITIZERS`. The TSan job uses QuickJS because
 JavaScriptCore is not instrumented, and its signal-based thread suspension during
 garbage collection deadlocks intermittently under TSan.
 
+`JavaScript.RepeatedSceneLoadUnloadReleasesGraphicsResources` complements the exit-time
+LeakSanitizer check by creating, rendering and disposing the same representative scene
+repeatedly in one process on a shared engine. After warm-up, every cycle must return bgfx's
+live buffer, framebuffer, program, shader, texture, uniform and vertex-layout counts, plus
+bgfx's texture and render-target memory estimates, to the same baseline. These counters cover
+resources tracked by bgfx; they do not measure the JavaScript heap, general native heap
+allocations or allocations retained internally by a graphics driver.
+
 CI validation is composed of 3 main parts:
 - The test datas
 - The ValidationTests script
