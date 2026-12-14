@@ -569,7 +569,9 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
         {
             if (std::chrono::steady_clock::now() >= cleanupDeadline)
             {
-                std::cerr << "Timed out while disposing the comprehensive GLSL test" << std::endl;
+                ADD_FAILURE() << "Timed out while disposing the comprehensive GLSL test";
+                std::cout.flush();
+                std::cerr.flush();
                 std::quick_exit(EXIT_FAILURE);
             }
 
