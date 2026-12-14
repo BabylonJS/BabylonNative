@@ -1,9 +1,9 @@
 name: Binary Size
 
 # Builds Playground at the pull request's merge base and at its head, then reports how the size of
-# the Win32 executable and Android arm64 shared library changed. The report is advisory: it's in
-# each job summary, as annotations on the run, and in binary-size artifacts. It never fails the
-# build because of a size change.
+# the Win32 executable, Android arm64 shared library and Linux executable changed. The report is
+# advisory: it's in each job summary, as annotations on the run, and in binary-size artifacts. It
+# never fails the build because of a size change.
 on:
   pull_request:
     branches: [master]
@@ -284,5 +284,115 @@ jobs:
         with:
           name: binary-size-android-arm64
           path: ${{ runner.temp }}/binary-size-android/report
+          retention-days: 14
+          if-no-files-found: ignore
+
+  Linux_x64_Clang_JSC:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Select commits
+        id: commits
+        shell: pwsh
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $head = $env:PR_HEAD
+          $base = git merge-base $env:PR_BASE $head
+          if (-not $base -or $LASTEXITCODE -ne 0) { throw "Can't find the base commit." }
+          "Base $base, head $head"
+          "base=$base" >> $env:GITHUB_OUTPUT
+          "head=$head" >> $env:GITHUB_OUTPUT
+          # The base commit may not have the script.
+          Copy-Item .github/scripts/binary-size.ps1 $env:RUNNER_TEMP
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils libjavascriptcoregtk-4.1-dev libgl1-mesa-dev libcurl4-openssl-dev libwayland-dev clang ninja-build ccache
+
+      - name: Test ELF reporting
+        shell: pwsh
+        run: ./.github/scripts/test-binary-size-linux.ps1 -WorkDir "$env:RUNNER_TEMP/binary-size-linux-test"
+
+      # Reuses the compiler cache that master pushes save for Ubuntu_Clang_JSC; this workflow
+      # never saves a cache of its own. Keep the build arguments below in sync with build-linux.yml.
+      - name: Restore ccache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-clang-JavaScriptCore-OpenGL-false-${{ steps.commits.outputs.base }}
+          restore-keys: |
+            ccache-clang-JavaScriptCore-OpenGL-false-
+
+      # Measure a stripped copy as shipped, but retain the unstripped executable for symbol
+      # attribution. Both commits use one build tree so unchanged head objects remain incremental.
+      - name: Build base and head
+        shell: bash
+        env:
+          BASE_SHA: ${{ steps.commits.outputs.base }}
+          HEAD_SHA: ${{ steps.commits.outputs.head }}
+          CC: clang
+          CXX: clang++
+        run: |
+          set -euo pipefail
+          for side in base head; do
+            sha="$BASE_SHA"
+            if [[ "$side" == head ]]; then sha="$HEAD_SHA"; fi
+            echo "::group::Build $side ($sha)"
+            git checkout --quiet --detach "$sha"
+            ccache --zero-stats
+            cmake -G Ninja -B build/Linux --fresh \
+              -D CMAKE_C_COMPILER_LAUNCHER=ccache \
+              -D CMAKE_CXX_COMPILER_LAUNCHER=ccache \
+              -D JAVASCRIPTCORE_LIBRARY=/usr/lib/x86_64-linux-gnu/libjavascriptcoregtk-4.1.so \
+              -D NAPI_JAVASCRIPT_ENGINE=JavaScriptCore \
+              -D CMAKE_BUILD_TYPE=RelWithDebInfo \
+              -D BX_CONFIG_DEBUG=ON \
+              -D BABYLON_NATIVE_BGFX_TRACE=OFF \
+              -D GRAPHICS_API=OpenGL \
+              -D OpenGL_GL_PREFERENCE=GLVND \
+              -D BABYLON_DEBUG_TRACE=ON \
+              -D BABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON \
+              -D BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON \
+              -D JSRUNTIMEHOST_NODE_API_TESTS=ON \
+              -D ENABLE_SANITIZERS=OFF .
+            ninja -C build/Linux Playground
+            ccache --show-stats
+
+            out="$RUNNER_TEMP/binary-size-linux/$side"
+            mkdir -p "$out/unstripped"
+            cp build/Linux/Apps/Playground/Playground "$out/unstripped/Playground"
+            readelf --sections "$out/unstripped/Playground" | grep '\.symtab' >/dev/null
+            nm --defined-only "$out/unstripped/Playground" >/dev/null
+            cp "$out/unstripped/Playground" "$out/Playground"
+            strip --strip-all "$out/Playground"
+            echo "::endgroup::"
+          done
+
+      - name: Compare
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ steps.commits.outputs.base }}
+          HEAD_SHA: ${{ steps.commits.outputs.head }}
+        run: |
+          & "$env:RUNNER_TEMP/binary-size.ps1" -Base "$env:RUNNER_TEMP/binary-size-linux/base" -Head "$env:RUNNER_TEMP/binary-size-linux/head" `
+              -OutDir "$env:RUNNER_TEMP/binary-size-linux/report" -BaseSha $env:BASE_SHA -HeadSha $env:HEAD_SHA `
+              -Configuration 'Linux x64 Clang JavaScriptCore OpenGL RelWithDebInfo Playground, stripped as shipped'
+
+      - name: Upload report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: binary-size-linux-x64
+          path: ${{ runner.temp }}/binary-size-linux/report
           retention-days: 14
           if-no-files-found: ignore
