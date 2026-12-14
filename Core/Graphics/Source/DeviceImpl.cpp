@@ -259,7 +259,7 @@ namespace Babylon::Graphics
             m_state.PendingRenderSurfaceResizes.end(),
             [width, height, devicePixelRatio](const auto& size) {
                 return width == static_cast<size_t>(size.first / devicePixelRatio) &&
-                    height == static_cast<size_t>(size.second / devicePixelRatio);
+                       height == static_cast<size_t>(size.second / devicePixelRatio);
             });
         if (pending != m_state.PendingRenderSurfaceResizes.end())
         {
