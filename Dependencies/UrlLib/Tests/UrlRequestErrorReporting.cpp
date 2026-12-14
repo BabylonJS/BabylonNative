@@ -206,6 +206,95 @@ namespace
         uint16_t m_port;
     };
 
+    class RespondingServer
+    {
+    public:
+        explicit RespondingServer(std::string response)
+        {
+            if (!EnsureSocketsInitialized())
+            {
+                return;
+            }
+
+            NativeSocket listener = ::socket(AF_INET, SOCK_STREAM, 0);
+            if (listener == InvalidSocket)
+            {
+                return;
+            }
+
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            address.sin_port = 0;
+            SocketLength addressLength = static_cast<SocketLength>(sizeof(address));
+            if (::bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 ||
+                ::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &addressLength) != 0 ||
+                ::listen(listener, 1) != 0)
+            {
+                CloseSocket(listener);
+                return;
+            }
+
+            m_listener = listener;
+            m_port = ntohs(address.sin_port);
+            m_thread = std::thread{[this, response = std::move(response)]() {
+                NativeSocket connection = ::accept(m_listener, nullptr, nullptr);
+                if (connection == InvalidSocket)
+                {
+                    return;
+                }
+
+                std::size_t offset = 0;
+                while (offset < response.size())
+                {
+                    const auto sent = ::send(connection, response.data() + offset,
+                        static_cast<int>(response.size() - offset), 0);
+                    if (sent <= 0)
+                    {
+                        break;
+                    }
+                    offset += static_cast<std::size_t>(sent);
+                }
+
+                ShutdownSocket(connection);
+                CloseSocket(connection);
+            }};
+        }
+
+        RespondingServer(const RespondingServer&) = delete;
+        RespondingServer& operator=(const RespondingServer&) = delete;
+        RespondingServer(RespondingServer&&) = delete;
+        RespondingServer& operator=(RespondingServer&&) = delete;
+
+        ~RespondingServer()
+        {
+            if (m_listener != InvalidSocket)
+            {
+                ShutdownSocket(m_listener);
+                CloseSocket(m_listener);
+            }
+            if (m_thread.joinable())
+            {
+                m_thread.join();
+            }
+        }
+
+        bool Valid() const
+        {
+            return m_listener != InvalidSocket;
+        }
+
+        std::string Url() const
+        {
+            return "http://127.0.0.1:" + std::to_string(m_port) + "/";
+        }
+
+    private:
+        NativeSocket m_listener{InvalidSocket};
+        uint16_t m_port{0};
+        std::thread m_thread{};
+    };
+
     // A loopback TCP server that accepts connections but never responds, so an HTTP request to it
     // hangs until it is aborted. A background thread accept()s connections and holds them open
     // until teardown. Used to verify that UrlRequest::Abort() interrupts an in-flight request
@@ -485,6 +574,22 @@ TEST(UrlRequestErrorReporting, SuccessfulLocalFileReportsNoError)
     EXPECT_TRUE(request.ErrorString().empty()) << request.ErrorString();
     EXPECT_TRUE(request.ErrorSymbol().empty()) << request.ErrorSymbol();
     EXPECT_EQ(request.ErrorCode(), 0);
+}
+
+TEST(UrlRequestErrorReporting, SuccessfulResponseWithoutContentType)
+{
+    RespondingServer server{
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"};
+    ASSERT_TRUE(server.Valid());
+
+    UrlLib::UrlRequest request{};
+    request.Open(UrlLib::UrlMethod::Get, server.Url());
+    request.ResponseType(UrlLib::UrlResponseType::String);
+    ASSERT_TRUE(SendAndWait(request));
+
+    EXPECT_EQ(request.StatusCode(), UrlLib::UrlStatusCode::Ok);
+    EXPECT_EQ(request.ResponseString(), "ok");
+    EXPECT_FALSE(request.GetResponseHeader("content-type").has_value());
 }
 
 TEST(UrlRequestErrorReporting, MissingLocalFileReportsError)
