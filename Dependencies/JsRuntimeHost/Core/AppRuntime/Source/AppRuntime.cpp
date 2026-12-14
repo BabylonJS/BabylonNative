@@ -42,6 +42,13 @@ namespace Babylon
         std::mutex m_dispatchLoopWakerMutex{};
         std::function<void()> m_dispatchLoopWaker{};
 
+        struct SafeDispatchState
+        {
+            std::mutex Mutex{};
+            AppRuntime* Runtime{};
+        };
+        std::shared_ptr<SafeDispatchState> m_safeDispatchState{std::make_shared<SafeDispatchState>()};
+
         std::optional<Napi::Env> m_env{};
         std::optional<std::scoped_lock<std::mutex>> m_suspensionLock{};
         arcana::cancellation_source m_cancelSource{};
@@ -117,10 +124,11 @@ namespace Babylon
         : m_options{std::move(options)}
         , m_impl{std::make_unique<Impl>()}
     {
+        m_impl->m_safeDispatchState->Runtime = this;
         m_impl->m_thread = std::thread{[this] { RunPlatformTier(); }};
 
         Dispatch([this](Napi::Env env) {
-            JsRuntime::CreateForJavaScript(env, [this](auto func) { Dispatch(std::move(func)); });
+            JsRuntime::CreateForJavaScript(env, CreateSafeDispatchFunction());
             Internal::DelayedTaskScheduler::SetForJavaScript(env, GetDelayedTaskScheduler());
             m_impl->m_delayedTaskSchedulerRegistered = true;
         });
@@ -128,6 +136,13 @@ namespace Babylon
 
     AppRuntime::~AppRuntime()
     {
+        // Stop accepting work from dispatch functions that can outlive this object
+        // (JsRuntime, ScriptLoader, scheduled continuations) before it is destroyed.
+        {
+            std::scoped_lock lock{m_impl->m_safeDispatchState->Mutex};
+            m_impl->m_safeDispatchState->Runtime = nullptr;
+        }
+
         if (m_impl->m_suspensionLock.has_value())
         {
             m_impl->m_suspensionLock.reset();
@@ -226,5 +241,16 @@ namespace Babylon
                 DrainMicrotasks(env);
             });
         });
+    }
+
+    JsRuntime::DispatchFunctionT AppRuntime::CreateSafeDispatchFunction() const
+    {
+        return [state = m_impl->m_safeDispatchState](std::function<void BABYLON_API(Napi::Env)> func) {
+            std::scoped_lock lock{state->Mutex};
+            if (state->Runtime != nullptr)
+            {
+                state->Runtime->Dispatch(std::move(func));
+            }
+        };
     }
 }

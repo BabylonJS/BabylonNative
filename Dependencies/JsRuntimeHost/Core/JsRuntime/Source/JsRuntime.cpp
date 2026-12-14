@@ -3,6 +3,46 @@
 
 namespace Babylon
 {
+    struct JsRuntime::InternalState
+    {
+        explicit InternalState(DispatchFunctionT dispatchFunction)
+            : DispatchFunction{std::move(dispatchFunction)}
+        {
+        }
+
+        void Dispatch(std::function<void BABYLON_API(Napi::Env)> function)
+        {
+            std::scoped_lock lock{Mutex};
+            if (!DispatchFunction)
+            {
+                return;
+            }
+
+            DispatchFunction([function = std::move(function)](Napi::Env env) {
+                function(env);
+
+                // The environment will be in a pending exceptional state if
+                // Napi::Error::ThrowAsJavaScriptException is invoked within the
+                // previous function. Throw and clear the pending exception here to
+                // bubble up the exception to the the dispatcher.
+                if (env.IsExceptionPending())
+                {
+                    throw env.GetAndClearPendingException();
+                }
+            });
+        }
+
+        void Shutdown()
+        {
+            DispatchFunctionT dispatchFunction{};
+            std::scoped_lock lock{Mutex};
+            std::swap(dispatchFunction, DispatchFunction);
+        }
+
+        DispatchFunctionT DispatchFunction;
+        std::mutex Mutex;
+    };
+
     namespace
     {
         static constexpr auto JS_RUNTIME_NAME = "runtime";
@@ -10,7 +50,7 @@ namespace Babylon
     }
 
     JsRuntime::JsRuntime(Napi::Env env, DispatchFunctionT dispatchFunction)
-        : m_dispatchFunction{std::move(dispatchFunction)}
+        : m_state{std::make_shared<InternalState>(std::move(dispatchFunction))}
     {
         auto global = env.Global();
 
@@ -26,6 +66,11 @@ namespace Babylon
         jsNative.Set(JS_RUNTIME_NAME, jsRuntime);
 
         DEBUG_TRACE("JsRuntime created");
+    }
+
+    JsRuntime::~JsRuntime()
+    {
+        m_state->Shutdown();
     }
 
     JsRuntime& BABYLON_API JsRuntime::CreateForJavaScript(Napi::Env env, DispatchFunctionT dispatchFunction)
@@ -45,18 +90,16 @@ namespace Babylon
 
     void JsRuntime::Dispatch(std::function<void BABYLON_API (Napi::Env)> function)
     {
-        std::scoped_lock lock{m_mutex};
-        m_dispatchFunction([function = std::move(function)](Napi::Env env) {
-            function(env);
+        m_state->Dispatch(std::move(function));
+    }
 
-            // The environment will be in a pending exceptional state if
-            // Napi::Error::ThrowAsJavaScriptException is invoked within the
-            // previous function. Throw and clear the pending exception here to
-            // bubble up the exception to the the dispatcher.
-            if (env.IsExceptionPending())
+    JsRuntime::DispatchFunctionT JsRuntime::CreateSafeDispatchFunction() const
+    {
+        return [state = std::weak_ptr<InternalState>{m_state}](std::function<void BABYLON_API(Napi::Env)> function) {
+            if (const auto sharedState = state.lock())
             {
-                throw env.GetAndClearPendingException();
+                sharedState->Dispatch(std::move(function));
             }
-        });
+        };
     }
 }

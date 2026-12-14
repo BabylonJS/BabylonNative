@@ -324,32 +324,51 @@ namespace Babylon::Polyfills::Internal
         // (e.g. once the requesting script drops its reference) and the
         // continuation would then run on a freed `this`. The anchor lives in a
         // shared_ptr owned by the continuation lambda, so it is released
-        // automatically once the request settles and the lambda is destroyed --
-        // no member self-reference to clear. (Mirrors FileReader's anchor.)
-        auto anchor = std::make_shared<Napi::ObjectReference>(Napi::Persistent(info.This().As<Napi::Object>()));
+        // automatically once the request settles -- no member self-reference to
+        // clear. (Mirrors FileReader's anchor.)
+        //
+        // The continuation releases the reference on the JavaScript thread. If the
+        // runtime shuts down first, the continuation is dropped without running,
+        // possibly on another thread after the environment is gone, so the
+        // reference must not be deleted then.
+        std::shared_ptr<Napi::ObjectReference> anchor{
+            new Napi::ObjectReference{Napi::Persistent(info.This().As<Napi::Object>())},
+            [](Napi::ObjectReference* reference) {
+                if (!reference->IsEmpty())
+                {
+                    reference->SuppressDestruct();
+                }
+                delete reference;
+            }};
 
         m_request.SendAsync()
             .then(arcana::inline_scheduler, arcana::cancellation::none(), [sendRegion{std::move(sendRegion)}]() mutable {
                 sendRegion.reset();
             })
-            .then(m_runtimeScheduler, arcana::cancellation::none(), [this, anchor{std::move(anchor)}](const arcana::expected<void, std::exception_ptr>& result) {
-                // Run on every outcome -- transport exception OR underlying request succeeded but ended in a non-2xx
-                // status (e.g. a missing local file on UWP, where UrlLib silently retains status 0). The previous
-                // success-only continuation here skipped readyState=Done / loadend / error and let the JS observer
-                // hang.
-                const auto statusCode = arcana::underlying_cast(m_request.StatusCode());
-                const bool failed = result.has_error() || statusCode < 200 || statusCode >= 300;
+            // If the environment shuts down first, this object is destroyed while the request is in flight.
+            // arcana keeps a reference to the scheduler passed to then(), so dispatch through a copy of
+            // m_runtimeScheduler, and keep the shared request state alive until the request settles.
+            .then(arcana::inline_scheduler, arcana::cancellation::none(), [runtimeScheduler{m_runtimeScheduler}, request{m_request}, this, anchor{std::move(anchor)}](const arcana::expected<void, std::exception_ptr>& result) mutable {
+                runtimeScheduler([this, anchor{std::move(anchor)}, result]() {
+                    const Napi::ObjectReference self{std::move(*anchor)};
+                    // Run on every outcome -- transport exception OR underlying request succeeded but ended in a non-2xx
+                    // status (e.g. a missing local file on UWP, where UrlLib silently retains status 0). The previous
+                    // success-only continuation here skipped readyState=Done / loadend / error and let the JS observer
+                    // hang.
+                    const auto statusCode = arcana::underlying_cast(m_request.StatusCode());
+                    const bool failed = result.has_error() || statusCode < 200 || statusCode >= 300;
 
-                SetReadyState(ReadyState::Done);
-                if (failed)
-                {
-                    RaiseEvent(EventType::Error);
-                }
-                RaiseEvent(EventType::LoadEnd);
+                    SetReadyState(ReadyState::Done);
+                    if (failed)
+                    {
+                        RaiseEvent(EventType::Error);
+                    }
+                    RaiseEvent(EventType::LoadEnd);
 
-                // Assume the XMLHttpRequest will only be used for a single request and clear the event handlers.
-                // Single use seems to be the standard pattern, and we need to release our strong refs to event handlers.
-                m_eventHandlerRefs.clear();
+                    // Assume the XMLHttpRequest will only be used for a single request and clear the event handlers.
+                    // Single use seems to be the standard pattern, and we need to release our strong refs to event handlers.
+                    m_eventHandlerRefs.clear();
+                });
             });
     }
 

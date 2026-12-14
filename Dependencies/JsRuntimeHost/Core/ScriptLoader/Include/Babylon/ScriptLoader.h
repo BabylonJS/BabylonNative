@@ -6,6 +6,8 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <type_traits>
+#include <utility>
 
 namespace Babylon
 {
@@ -18,7 +20,7 @@ namespace Babylon
 
         template<typename T>
         ScriptLoader(T& dispatcher)
-            : ScriptLoader([&dispatcher](auto func) { dispatcher.Dispatch(std::move(func)); })
+            : ScriptLoader(CreateDispatchFunction(dispatcher))
         {
         }
 
@@ -34,6 +36,31 @@ namespace Babylon
         void Dispatch(std::function<void BABYLON_API (Napi::Env)> callback);
 
     private:
+        template<typename T, typename = void>
+        struct HasSafeDispatchFunction : std::false_type
+        {
+        };
+
+        template<typename T>
+        struct HasSafeDispatchFunction<T, std::void_t<decltype(std::declval<T&>().CreateSafeDispatchFunction())>> : std::true_type
+        {
+        };
+
+        // Prefers a dispatch function that can outlive the dispatcher, so loads that
+        // complete after the dispatcher is destroyed are dropped instead of calling into it.
+        template<typename T>
+        static DispatchFunctionT CreateDispatchFunction(T& dispatcher)
+        {
+            if constexpr (HasSafeDispatchFunction<T>::value)
+            {
+                return dispatcher.CreateSafeDispatchFunction();
+            }
+            else
+            {
+                return [&dispatcher](auto func) { dispatcher.Dispatch(std::move(func)); };
+            }
+        }
+
         class Impl;
         std::unique_ptr<Impl> m_impl{};
     };
