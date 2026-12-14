@@ -56,7 +56,8 @@ The reproducible desktop configurations below match CI: Win32 x64 with Visual St
 2022 and D3D11, and Ubuntu 24.04 x86_64 with JavaScriptCore 4.1 and OpenGL. WSL requires
 WSL2. WSL1, other Linux distributions, and 32-bit Linux are not tested. D3D12, Vulkan,
 and NativeWebGPU are not part of this baseline; see their sections below for current
-limitations.
+limitations. The baseline commands enable NativeDraco and NativeMeshopt so their
+decoder tests run locally as they do in CI.
 
 ## **Building on Windows 10, Targeting Windows Desktop (Win32)**
 
@@ -70,7 +71,10 @@ For Windows development, CMake will generate a Visual Studio solution. From the 
 of the repository on the command line, run the following command:
 
 ```powershell
-cmake -S . -B build\win32 -G "Visual Studio 17 2022" -A x64 -DGRAPHICS_API=D3D11
+cmake -S . -B build\win32 -G "Visual Studio 17 2022" -A x64 `
+    -DGRAPHICS_API=D3D11 `
+    -DBABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON `
+    -DBABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON
 ```
 
 Note that, by default, this will target the same processor architecture that is being
@@ -111,7 +115,9 @@ directory because JavaScript engines cannot share a CMake cache:
 
 ```powershell
 cmake -S . -B build\win32_v8 -G "Visual Studio 17 2022" -A x64 `
-    -DGRAPHICS_API=D3D11 -DNAPI_JAVASCRIPT_ENGINE=V8
+    -DGRAPHICS_API=D3D11 -DNAPI_JAVASCRIPT_ENGINE=V8 `
+    -DBABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON `
+    -DBABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON
 cmake --build build\win32_v8 --config RelWithDebInfo --target Playground -- /m:6
 Push-Location build\win32_v8\Apps\Playground\RelWithDebInfo
 .\Playground.exe --test-timeout=120 app:///Scripts/validation_native.js
@@ -123,7 +129,10 @@ Pop-Location
 Enable the optional Dawn backend to run Babylon.js WebGPUEngine on Windows:
 
 ```powershell
-cmake -B build\win32_dawn -A x64 -DBABYLON_NATIVE_PLUGIN_NATIVEWEBGPU=ON -DNAPI_JAVASCRIPT_ENGINE=V8
+cmake -B build\win32_dawn -A x64 `
+    -DBABYLON_NATIVE_PLUGIN_NATIVEWEBGPU=ON -DNAPI_JAVASCRIPT_ENGINE=V8 `
+    -DBABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON `
+    -DBABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON
 cmake --build build\win32_dawn --config RelWithDebInfo --target Playground UnitTests
 Set-Location build\win32_dawn\Apps\Playground\RelWithDebInfo
 .\Playground.exe --headless app:///Scripts/validation_native.js
@@ -174,7 +183,10 @@ hardware-generated references, so the CI smoke run uses reference-generation mod
 For Win32/x64/D3D11 with Windows Chakra (not ChakraCore), use:
 
 ```powershell
-cmake -S . -B build\win32 -G "Visual Studio 17 2022" -A x64 -DGRAPHICS_API=D3D11 -DNAPI_JAVASCRIPT_ENGINE=Chakra
+cmake -S . -B build\win32 -G "Visual Studio 17 2022" -A x64 `
+    -DGRAPHICS_API=D3D11 -DNAPI_JAVASCRIPT_ENGINE=Chakra `
+    -DBABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON `
+    -DBABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON
 cmake --build build\win32 --config RelWithDebInfo --target UnitTests Playground ModuleLoadTest
 Push-Location build\win32\Apps\UnitTests\RelWithDebInfo
 .\UnitTests.exe
@@ -426,7 +438,9 @@ cmake -S . -B build/Linux -G Ninja \
     -D BABYLON_NATIVE_BGFX_TRACE=OFF \
     -D GRAPHICS_API=OpenGL \
     -D OpenGL_GL_PREFERENCE=GLVND \
-    -D BABYLON_DEBUG_TRACE=ON
+    -D BABYLON_DEBUG_TRACE=ON \
+    -D BABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON \
+    -D BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON
 cmake --build build/Linux --target UnitTests Playground -j 6
 (
     cd build/Linux/Apps/UnitTests

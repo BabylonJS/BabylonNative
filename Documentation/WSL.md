@@ -23,7 +23,8 @@ command -v node
 command -v npm
 ```
 
-Neither path should end in `.exe` or `.cmd`, or start with `/mnt/`. A Windows
+Neither command should resolve to a Windows Node.js installation. A shell wrapper
+under `/mnt/` is valid when it invokes Linux `node` and `npm`, but Windows
 `npm.cmd` cannot build Linux test assets. Then follow
 [Building on Ubuntu, Targeting Linux](../BUILDING.md#building-on-ubuntu-targeting-linux)
 without changing its paths or commands.
