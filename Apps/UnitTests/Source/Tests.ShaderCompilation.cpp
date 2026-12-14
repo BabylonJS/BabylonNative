@@ -533,16 +533,13 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
     auto sceneIsReadyFuture = completion->SceneIsReady.get_future();
     struct DisposalState
     {
-        std::promise<void> Started;
         std::promise<std::string> Finished;
     };
 
     auto disposeScene = [&device, &runtime]() {
         auto disposal = std::make_shared<DisposalState>();
-        auto startedFuture = disposal->Started.get_future();
         auto finishedFuture = disposal->Finished.get_future();
         runtime.Dispatch([disposal](Napi::Env env) {
-            disposal->Started.set_value();
             try
             {
                 auto global = env.Global();
@@ -567,11 +564,10 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
             }
         });
 
-        startedFuture.get();
         while (finishedFuture.wait_for(16ms) != std::future_status::ready)
         {
-            // Scene rendering has stopped; these host frames only let synchronous engine disposal
-            // drain backend work while the runtime callback completes.
+            // Scene rendering has stopped; pump host frames immediately so earlier runtime work
+            // and synchronous engine disposal can both drain before the callback completes.
             device.StartRenderingCurrentFrame();
             device.FinishRenderingCurrentFrame();
         }
