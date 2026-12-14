@@ -9,6 +9,9 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v5
+      - name: Initialize build metrics
+        shell: pwsh
+        run: ./.github/scripts/build-metrics.ps1 Initialize -JobName Android-runtime-tests
       - uses: actions/download-artifact@v7
         with:
           pattern: UnitTests-Android-JsRuntimeHost-*
@@ -54,6 +57,10 @@ jobs:
             ~/.android/avd/babylon-native-tests.avd
             ~/.android/avd/babylon-native-tests.ini
           key: ${{ steps.avd-cache.outputs.cache-primary-key }}
+      - name: Start test metrics
+        id: test-metrics-start
+        shell: pwsh
+        run: ./.github/scripts/build-metrics.ps1 Start -Phase Test
       - name: Install and run all Android test artifacts sequentially
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -64,6 +71,22 @@ jobs:
           force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -no-boot-anim -no-audio -gpu swiftshader_indirect
           script: bash .github/scripts/run-android-runtime-tests.sh test-artifacts JavaScriptCore V8 QuickJS
+      - name: Stop test metrics
+        if: ${{ always() && steps.test-metrics-start.outcome == 'success' }}
+        shell: pwsh
+        run: ./.github/scripts/build-metrics.ps1 Stop -Phase Test
+      - name: Report build metrics
+        if: ${{ always() }}
+        shell: pwsh
+        run: ./.github/scripts/build-metrics.ps1 Finalize
+      - name: Upload build metrics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-metrics-Android-runtime-tests
+          path: build-metrics.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload test results
         if: ${{ !cancelled() && hashFiles('test-results/**') != '' }}
         uses: actions/upload-artifact@v6

@@ -27,6 +27,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Initialize build metrics
+        shell: pwsh
+        env:
+          METRICS_JOB_NAME: Android-${{ runner.os }}-${{ inputs.js-engine }}
+        run: ./.github/scripts/build-metrics.ps1 Initialize -JobName "$env:METRICS_JOB_NAME"
+
       - name: Free disk space
         if: inputs.js-engine == 'Hermes'
         shell: pwsh
@@ -81,6 +87,11 @@ jobs:
           restore-keys: |
             gradle-android-${{ runner.os }}-
 
+      - name: Start build metrics
+        id: build-metrics-start
+        shell: pwsh
+        run: ./.github/scripts/build-metrics.ps1 Start -Phase Build
+
       - name: Build Playground ${{ inputs.js-engine }}
         if: ${{ !inputs.nativewebgpu }}
         working-directory: Apps/Playground/Android
@@ -101,7 +112,6 @@ jobs:
             -PBABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON \
             -PBABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON \
             -PSANITIZERS=OFF
-          ccache --show-stats
 
       # NativeWebGPU (WebGPU/Dawn, Vulkan backend) build. The Android app native
       # lib has no Dawn code path, so build only the NativeWebGPU plugin target (via the -PNativeWebGPU
@@ -110,7 +120,10 @@ jobs:
       - name: Build NativeWebGPU ${{ inputs.js-engine }}
         if: ${{ inputs.nativewebgpu }}
         working-directory: Apps/Playground/Android
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
         run: |
+          ccache --zero-stats
           chmod +x gradlew
           ./gradlew :BabylonNative:externalNativeBuildRelease \
             -PJSEngine=${{ inputs.js-engine }} \
@@ -118,6 +131,28 @@ jobs:
             -PNDK_VERSION=${{ env.NDK_VERSION }} \
             -PSANITIZERS=OFF \
             -PNativeWebGPU=ON
+
+      - name: Stop build metrics
+        if: ${{ always() && steps.build-metrics-start.outcome == 'success' }}
+        shell: pwsh
+        run: ./.github/scripts/build-metrics.ps1 Stop -Phase Build
+
+      - name: Report build metrics
+        if: ${{ always() }}
+        shell: pwsh
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+        run: ./.github/scripts/build-metrics.ps1 Finalize -BuildDirectory Build/Android
+
+      - name: Upload build metrics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-metrics-Android-${{ runner.os }}-${{ inputs.js-engine }}-${{ inputs.nativewebgpu && 'NativeWebGPU' || 'NativeEngine' }}
+          path: build-metrics.json
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Build unit-test artifacts
         uses: ./.github/actions/build-mobile-tests
         with:

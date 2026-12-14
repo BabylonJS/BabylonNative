@@ -46,6 +46,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Initialize build metrics
+        shell: pwsh
+        env:
+          METRICS_JOB_NAME: ${{ inputs.cc }}-${{ inputs.js-engine }}-${{ inputs.graphics-api }}
+        run: ./.github/scripts/build-metrics.ps1 Initialize -JobName "$env:METRICS_JOB_NAME"
+
       - name: Free disk space
         if: inputs.js-engine == 'Hermes'
         shell: pwsh
@@ -77,14 +83,15 @@ jobs:
           restore-keys: |
             ccache-${{ inputs.cc }}-${{ inputs.js-engine }}-${{ inputs.graphics-api }}-${{ inputs.enable-sanitizers }}-
 
-      - name: Build X11
+      - name: Configure X11
         if: ${{ !inputs.nativewebgpu }}
         env:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
           CCACHE_BASEDIR: ${{ github.workspace }}
           CCACHE_MAXSIZE: 500M
         run: |
-          ccache --zero-stats
+          pwsh -NoProfile -File "$GITHUB_WORKSPACE/.github/scripts/build-metrics.ps1" Start -Phase Configure
+          set +e
           cmake -G Ninja -B build/Linux \
             -D CMAKE_C_COMPILER_LAUNCHER=ccache \
             -D CMAKE_CXX_COMPILER_LAUNCHER=ccache \
@@ -101,8 +108,26 @@ jobs:
             -D JSRUNTIMEHOST_NODE_API_TESTS=ON \
             ${{ inputs.js-engine == 'Hermes' && '-D HERMES_UNICODE_LITE=ON -D HERMES_ALLOW_BOOST_CONTEXT=0' || '' }} \
             -D ENABLE_SANITIZERS=${{ inputs.enable-sanitizers && 'ON' || 'OFF' }} .
+          build_exit_code=$?
+          set -e
+          pwsh -NoProfile -File "$GITHUB_WORKSPACE/.github/scripts/build-metrics.ps1" Stop -Phase Configure
+          exit "$build_exit_code"
+
+      - name: Build X11
+        if: ${{ !inputs.nativewebgpu }}
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_MAXSIZE: 500M
+        run: |
+          ccache --zero-stats
+          pwsh -NoProfile -File "$GITHUB_WORKSPACE/.github/scripts/build-metrics.ps1" Start -Phase Build
+          set +e
           ninja -C build/Linux
-          ccache --show-stats
+          build_exit_code=$?
+          set -e
+          pwsh -NoProfile -File "$GITHUB_WORKSPACE/.github/scripts/build-metrics.ps1" Stop -Phase Build
+          exit "$build_exit_code"
 
       - name: Save ccache
         if: ${{ github.event_name == 'push' && success() }}
@@ -113,9 +138,14 @@ jobs:
 
       # The Linux Playground host has no Dawn code path, so compile and link
       # the plugin target directly.
-      - name: Build NativeWebGPU
+      - name: Configure NativeWebGPU
         if: ${{ inputs.nativewebgpu }}
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
         run: |
+          ccache --zero-stats
+          pwsh -NoProfile -File "$GITHUB_WORKSPACE/.github/scripts/build-metrics.ps1" Start -Phase Configure
+          set +e
           cmake -G Ninja -B build/Linux \
             -D JAVASCRIPTCORE_LIBRARY=/usr/lib/x86_64-linux-gnu/libjavascriptcoregtk-4.1.so \
             -D NAPI_JAVASCRIPT_ENGINE=${{ inputs.js-engine }} \
@@ -124,7 +154,21 @@ jobs:
             -D OpenGL_GL_PREFERENCE=GLVND \
             -D BABYLON_DEBUG_TRACE=ON \
             -D BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU=ON .
+          build_exit_code=$?
+          set -e
+          pwsh -NoProfile -File "$GITHUB_WORKSPACE/.github/scripts/build-metrics.ps1" Stop -Phase Configure
+          exit "$build_exit_code"
+
+      - name: Build NativeWebGPU
+        if: ${{ inputs.nativewebgpu }}
+        run: |
+          pwsh -NoProfile -File "$GITHUB_WORKSPACE/.github/scripts/build-metrics.ps1" Start -Phase Build
+          set +e
           ninja -C build/Linux NativeWebGPU JsRuntimeHostUnitTests UrlLibTests
+          build_exit_code=$?
+          set -e
+          pwsh -NoProfile -File "$GITHUB_WORKSPACE/.github/scripts/build-metrics.ps1" Stop -Phase Build
+          exit "$build_exit_code"
 
       - name: Enable Core Dump
         if: ${{ !inputs.nativewebgpu }}
@@ -144,6 +188,11 @@ jobs:
       # --test-timeout fails a stuck test (or a native hang, via the watchdog) in
       # minutes instead of letting it run into the job timeout. Sanitizer builds
       # keep the default timeouts since instrumented decodes run much slower.
+      - name: Start test metrics
+        id: test-metrics-start
+        shell: pwsh
+        run: ./.github/scripts/build-metrics.ps1 Start -Phase Test
+
       - name: Validation Tests
         if: ${{ !inputs.nativewebgpu && inputs.js-engine == 'JavaScriptCore' && inputs.cc == 'clang' }}
         timeout-minutes: 60
@@ -220,6 +269,27 @@ jobs:
         if: ${{ !inputs.nativewebgpu }}
         working-directory: build/Linux/Dependencies/JsRuntimeHost/Tests/NodeApi
         run: ./NodeApiTests
+
+      - name: Stop test metrics
+        if: ${{ always() && steps.test-metrics-start.outcome == 'success' }}
+        shell: pwsh
+        run: ./.github/scripts/build-metrics.ps1 Stop -Phase Test
+
+      - name: Report build metrics
+        if: ${{ always() }}
+        shell: pwsh
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+        run: ./.github/scripts/build-metrics.ps1 Finalize -BuildDirectory build/Linux
+
+      - name: Upload build metrics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-metrics-${{ inputs.cc }}-${{ inputs.js-engine }}-${{ inputs.graphics-api }}-${{ inputs.nativewebgpu && 'NativeWebGPU' || 'NativeEngine' }}${{ inputs.enable-sanitizers && '-sanitizer' || '' }}
+          path: build-metrics.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload Vulkan Test Results
         if: ${{ always() && !inputs.nativewebgpu && inputs.graphics-api == 'Vulkan' }}
