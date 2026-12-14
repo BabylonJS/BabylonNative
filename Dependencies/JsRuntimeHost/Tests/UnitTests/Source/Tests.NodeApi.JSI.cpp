@@ -24,7 +24,8 @@ TEST(NodeApi, TypeTagCannotBeCopiedWhenWeakMapWasModifiedBeforeAttach)
         Napi::Eval(env,
             "if (globalThis.stolenMap) {"
             "  realSet.call(stolenMap, copy, WeakMap.prototype.get.call(stolenMap, original));"
-            "}", "");
+            "}",
+            "");
         EXPECT_FALSE(copy.CheckTypeTag(&tag));
     }
     Napi::Detach(env);

@@ -45,14 +45,16 @@ typedef enum {
   // napi_biguint64_array,
 } napi_typedarray_type;
 
-typedef struct {
-  uint64_t lower;
-  uint64_t upper;
+typedef struct
+{
+    uint64_t lower;
+    uint64_t upper;
 } napi_type_tag;
 
-struct napi_type_tag_entry {
-  facebook::jsi::WeakObject object;
-  napi_type_tag tag;
+struct napi_type_tag_entry
+{
+    facebook::jsi::WeakObject object;
+    napi_type_tag tag;
 };
 
 struct napi_env__ {
@@ -275,13 +277,15 @@ namespace Napi {
     /// !endcond
   };
 
-  class TypeTaggable : public Value {
+  class TypeTaggable : public Value
+  {
   public:
-    void TypeTag(const napi_type_tag* type_tag) const;
-    bool CheckTypeTag(const napi_type_tag* type_tag) const;
+      void TypeTag(const napi_type_tag* type_tag) const;
+      bool CheckTypeTag(const napi_type_tag* type_tag) const;
+
   protected:
-    TypeTaggable();
-    TypeTaggable(napi_env env, jsi::Value value);
+      TypeTaggable();
+      TypeTaggable(napi_env env, jsi::Value value);
   };
 
   /// A JavaScript boolean value.
@@ -426,7 +430,8 @@ namespace Napi {
   };
 
   /// A JavaScript object value.
-  class Object : public TypeTaggable {
+  class Object : public TypeTaggable
+  {
   public:
     /// Enables property and element assignments using indexing syntax.
     ///
@@ -638,8 +643,9 @@ namespace Napi {
     std::optional<jsi::Object> _object;
   };
 
-  template <typename T>
-  class External : public TypeTaggable {
+  template<typename T>
+  class External : public TypeTaggable
+  {
   public:
     static External New(napi_env env, T* data);
 

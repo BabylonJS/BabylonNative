@@ -37,20 +37,22 @@ TEST(NodeApi, TypeTags)
                 WeakMap.prototype.has = WeakMap.prototype.get = WeakMap.prototype.set = () => { throw new Error("replaced"); };
                 return () => Object.assign(WeakMap.prototype, {has, get, set});
             })()
-        )", "").As<Napi::Function>()};
+        )",
+            "")
+                .As<Napi::Function>()};
         auto another{Napi::Object::New(env)};
         another.TypeTag(&tag);
         const bool capturedMethods{another.CheckTypeTag(&tag)};
         restore.Call({});
         result.set_value({object.CheckTypeTag(&tag),
-                          !object.CheckTypeTag(&other),
-                          !inherited.CheckTypeTag(&tag),
-                          !copy.CheckTypeTag(&tag),
-                          Napi::Eval(env, "Reflect.ownKeys(tagged).length === 0", "").As<Napi::Boolean>().Value(),
-                          external.CheckTypeTag(&other),
-                          !external.CheckTypeTag(&tag),
-                          duplicateRejected,
-                          capturedMethods});
+            !object.CheckTypeTag(&other),
+            !inherited.CheckTypeTag(&tag),
+            !copy.CheckTypeTag(&tag),
+            Napi::Eval(env, "Reflect.ownKeys(tagged).length === 0", "").As<Napi::Boolean>().Value(),
+            external.CheckTypeTag(&other),
+            !external.CheckTypeTag(&tag),
+            duplicateRejected,
+            capturedMethods});
     });
     const auto passed{result.get_future().get()};
     for (bool check : passed)
@@ -98,9 +100,9 @@ TEST(NodeApi, TypeTagsTreatPrimitivesLikeV8)
         napi_value string{Napi::String::New(env, "s")};
         napi_value boolean{Napi::Boolean::New(env, true)};
         result.set_value({tagStatus(number) == napi_ok, checks(number),
-                          tagStatus(string) == napi_ok, checks(string),
-                          tagStatus(boolean) == napi_ok, checks(boolean),
-                          rejects(env.Null()), rejects(env.Undefined())});
+            tagStatus(string) == napi_ok, checks(string),
+            tagStatus(boolean) == napi_ok, checks(boolean),
+            rejects(env.Null()), rejects(env.Undefined())});
     });
     const auto passed{result.get_future().get()};
     for (bool check : passed)
