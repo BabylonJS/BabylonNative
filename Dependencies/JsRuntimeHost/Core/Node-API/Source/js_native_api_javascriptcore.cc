@@ -274,12 +274,21 @@ namespace {
 
     template<typename T>
     static T* Query(napi_env env, JSObjectRef obj, JSValueRef* exception) {
-      const auto hasSentinel{JSObjectHasPropertyForKey(env->context, obj, T::GetKey(env), exception)};
-      if (*exception || !hasSentinel) {
+      JSObjectRef global{JSContextGetGlobalObject(env->context)};
+      JSValueRef args[]{obj, T::GetKey(env)};
+      JSValueRef descriptorValue{JSObjectCallAsFunction(
+        env->context, env->own_property_descriptor_function, global, 2, args, exception)};
+      if (*exception || JSValueIsUndefined(env->context, descriptorValue)) {
         return nullptr;
       }
 
-      JSValueRef sentinelValue{JSObjectGetPropertyForKey(env->context, obj, T::GetKey(env), exception)};
+      JSObjectRef descriptor{JSValueToObject(env->context, descriptorValue, exception)};
+      if (*exception) {
+        return nullptr;
+      }
+
+      JSValueRef sentinelValue{JSObjectGetProperty(
+        env->context, descriptor, JSString("value"), exception)};
       if (*exception) {
         return nullptr;
       }
@@ -843,7 +852,9 @@ void napi_env__::init_symbol(JSValueRef &symbol, const char *description) {
 }
 
 void napi_env__::deinit_symbol(JSValueRef symbol) {
-  JSValueUnprotect(context, symbol);
+  if (symbol != nullptr) {
+    JSValueUnprotect(context, symbol);
+  }
 }
 
 void napi_env__::init_function_prototype_call() {
@@ -860,6 +871,27 @@ void napi_env__::init_to_number_function() {
   JSValueRef function = JSEvaluateScript(context, JSString("(function (value) { return +value; })"), nullptr, nullptr, 0, nullptr);
   to_number_function = JSValueToObject(context, function, nullptr);
   JSValueProtect(context, to_number_function);
+}
+
+void napi_env__::init_own_property_descriptor_function() {
+  JSValueRef exception{};
+  JSObjectRef global{JSContextGetGlobalObject(context)};
+  JSValueRef objectConstructor{JSObjectGetProperty(context, global, JSString("Object"), &exception)};
+  if (exception != nullptr || !JSValueIsObject(context, objectConstructor)) {
+    throw std::runtime_error{"Failed to resolve Object constructor"};
+  }
+  JSValueRef function{JSObjectGetProperty(
+    context, JSValueToObject(context, objectConstructor, nullptr),
+    JSString("getOwnPropertyDescriptor"), &exception)};
+  if (exception != nullptr || !JSValueIsObject(context, function)) {
+    throw std::runtime_error{"Failed to resolve Object.getOwnPropertyDescriptor"};
+  }
+  own_property_descriptor_function = JSValueToObject(context, function, nullptr);
+  if (!JSObjectIsFunction(context, own_property_descriptor_function)) {
+    own_property_descriptor_function = nullptr;
+    throw std::runtime_error{"Object.getOwnPropertyDescriptor is not callable"};
+  }
+  JSValueProtect(context, own_property_descriptor_function);
 }
 
 // Warning: Keep in-sync with napi_status enum

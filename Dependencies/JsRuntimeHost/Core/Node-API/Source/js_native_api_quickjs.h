@@ -26,9 +26,14 @@ struct RefInfo {
 struct napi_env__ {
   JSContext* context = nullptr;
   JSContext* current_context = nullptr;
+  // A fresh context in the same runtime that supplies the WeakMap intrinsics,
+  // because script may have replaced WeakMap.prototype in `context` before
+  // attach. Freed by Detach.
+  JSContext* intrinsic_context = nullptr;
   napi_extended_error_info last_error{ nullptr, nullptr, 0, napi_ok };
   JSValue has_own_property_function = JS_UNDEFINED;
   napi_shared::PropertyNameIntrinsics property_name_intrinsics{};
+  napi_shared::WeakMapIntrinsics wrapper_intrinsics{};
 
   const std::thread::id thread_id{std::this_thread::get_id()};
 

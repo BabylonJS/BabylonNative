@@ -17,6 +17,7 @@ struct napi_reference_tracking_state {
 
 struct napi_env__ {
   JSGlobalContextRef context{};
+  JSGlobalContextRef intrinsic_context{};
   JSValueRef last_exception{};
   napi_extended_error_info last_error{nullptr, nullptr, 0, napi_ok};
   napi_shared::PropertyNameIntrinsics property_name_intrinsics{};
@@ -29,6 +30,7 @@ struct napi_env__ {
   JSValueRef wrapper_info_symbol{};
   JSObjectRef function_prototype_call{};
   JSObjectRef to_number_function{};
+  JSObjectRef own_property_descriptor_function{};
 
   // Escapable scope bookkeeping: token -> whether that scope has escaped. Values
   // are rooted by the engine rather than by a scope here, so this exists only to
@@ -59,6 +61,10 @@ struct napi_env__ {
     deinit_symbol(reference_info_symbol);
     deinit_symbol(function_info_symbol);
     deinit_symbol(constructor_info_symbol);
+    deinit_symbol(own_property_descriptor_function);
+    if (intrinsic_context) {
+      JSGlobalContextRelease(intrinsic_context);
+    }
     JSGlobalContextRelease(context);
     napi_envs.erase(context);
   }
@@ -71,6 +77,10 @@ struct napi_env__ {
       return nullptr;
     }
   }
+
+  // Called by Napi::Attach with `context` switched to intrinsic_context, so
+  // reference lookups never pass an object to a function script can replace.
+  void init_own_property_descriptor_function();
 
  private:
   static inline std::unordered_map<JSGlobalContextRef, napi_env> napi_envs{};

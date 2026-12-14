@@ -638,6 +638,48 @@ TEST(NodeApi, GetPropertyNamesReportsLastErrorConsistently)
 }
 #endif
 
+#if !defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+// An object that was never wrapped must not unwrap, including one that only
+// inherits from a wrapped instance or from the class prototype.
+TEST(NodeApi, UnwrapRequiresOwnWrapper)
+{
+    Babylon::AppRuntime runtime{};
+    std::promise<std::array<bool, 5>> result;
+    runtime.Dispatch([&result](Napi::Env env) {
+        static int data{};
+        napi_env nenv{env};
+        const auto construct = [](napi_env callbackEnv, napi_callback_info info) -> napi_value {
+            napi_value self{};
+            napi_get_cb_info(callbackEnv, info, nullptr, nullptr, &self, nullptr);
+            napi_wrap(callbackEnv, self, &data, nullptr, nullptr, nullptr);
+            return self;
+        };
+        napi_value constructor{};
+        napi_value instance{};
+        napi_value global{};
+        const bool created{
+            napi_define_class(nenv, "Wrapped", NAPI_AUTO_LENGTH, construct, nullptr, 0, nullptr, &constructor) == napi_ok &&
+            napi_new_instance(nenv, constructor, 0, nullptr, &instance) == napi_ok &&
+            napi_get_global(nenv, &global) == napi_ok &&
+            napi_set_named_property(nenv, global, "Wrapped", constructor) == napi_ok &&
+            napi_set_named_property(nenv, global, "instance", instance) == napi_ok};
+        const auto unwraps = [nenv](napi_value value) {
+            void* unwrapped{};
+            return napi_unwrap(nenv, value, &unwrapped) == napi_ok && unwrapped == &data;
+        };
+        result.set_value({created,
+            unwraps(instance),
+            !unwraps(napi_value{Napi::Object::New(env)}),
+            !unwraps(napi_value{Napi::Eval(env, "Object.create(instance)", "")}),
+            !unwraps(napi_value{Napi::Eval(env, "Object.create(Wrapped.prototype)", "")})});
+    });
+    for (bool check : result.get_future().get())
+    {
+        EXPECT_TRUE(check);
+    }
+}
+#endif
+
 namespace
 {
     // Evaluates script with toNumber() bound to Napi::Value::ToNumber. The script returns the checks that failed.

@@ -359,8 +359,10 @@ inline napi_status Unwrap(napi_env env,
   v8::Local<v8::Object> obj = value.As<v8::Object>();
   
   // [BABYLON-NATIVE-ADDITION]: Increase perf by using internal field instead of private property
+  RETURN_STATUS_IF_FALSE(env, obj->InternalFieldCount() >= 1, napi_invalid_arg);
   Reference* reference =
       static_cast<v8impl::Reference*>(obj->GetAlignedPointerFromInternalField(0));
+  RETURN_STATUS_IF_FALSE(env, reference != nullptr, napi_invalid_arg);
 
   if (result) {
     *result = reference->Data();
