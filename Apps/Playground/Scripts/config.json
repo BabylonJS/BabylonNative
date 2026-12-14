@@ -2180,7 +2180,9 @@
             "title": "Prepass SSAO + shadow only",
             "playgroundId": "#1KF7V1#55",
             "renderCount": 10,
-            "referenceImage": "prepass-ssao-shadow-only.png"
+            "referenceImage": "prepass-ssao-shadow-only.png",
+            "excludedGraphicsApis": ["Vulkan"],
+            "reason": "Vulkan: Mesa 26.2.4 lavapipe renders black pixels and exceeds the threshold; passes on Mesa 25.2.8 lavapipe and NVIDIA Vulkan: https://github.com/BabylonJS/BabylonNative/issues/2213"
         },
         {
             "title": "Prepass SSAO + highlight layer",
