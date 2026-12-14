@@ -330,15 +330,22 @@ namespace Babylon::Polyfills::Internal
         // The continuation releases the reference on the JavaScript thread. If the
         // runtime shuts down first, the continuation is dropped without running,
         // possibly on another thread after the environment is gone, so the
-        // reference must not be deleted then.
+        // reference must not be released then. SuppressDestruct() is not enough:
+        // it is a no-op on JSI, where the destructor releases an engine handle.
+        // Free the storage without running the destructor instead. On Node-API
+        // engines the suppressed destructor would do nothing more; on JSI the
+        // engine handle is leaked rather than released into a destroyed runtime.
         std::shared_ptr<Napi::ObjectReference> anchor{
             new Napi::ObjectReference{Napi::Persistent(info.This().As<Napi::Object>())},
             [](Napi::ObjectReference* reference) {
-                if (!reference->IsEmpty())
+                if (reference->IsEmpty())
                 {
-                    reference->SuppressDestruct();
+                    delete reference;
+                    return;
                 }
-                delete reference;
+
+                reference->SuppressDestruct();
+                ::operator delete(reference);
             }};
 
         m_request.SendAsync()
