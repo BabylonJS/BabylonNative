@@ -44,7 +44,9 @@ of 1% or 64 KiB gets a notice; growth or shrinkage of 5% or 1 MiB gets a warning
 check is advisory and never fails because of a size change. The Win32 CI configuration
 turns on `BX_CONFIG_DEBUG` and `BABYLON_DEBUG_TRACE`, so read its deltas rather than
 its absolute sizes. Run the workflow manually (`workflow_dispatch`) to compare any
-two commits.
+two commits. `.github/scripts/test-binary-size-elf.ps1` builds a tiny changed-symbol
+fixture with the NDK compiler and verifies that case-distinct ELF symbol labels remain
+separate in the rendered report.
 
 Hermes jobs free disk space before building by removing unused hosted-runner
 toolchains through `.github/scripts/free-disk-space.ps1`. This applies to

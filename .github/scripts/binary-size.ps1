@@ -251,12 +251,17 @@ foreach ($row in $peSymbolRows) {
     $row | Add-Member -NotePropertyName display -NotePropertyValue "$(if ($display[$name]) { $display[$name] } else { $name })$suffix"
 }
 
-$elfNames = @($binaries | Where-Object { $_.name.EndsWith('.so') } | ForEach-Object { $_.breakdown.symbols } | Where-Object { $_ } | ForEach-Object { $_.name } | Sort-Object -Unique)
+$elfNameSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($row in $binaries | Where-Object { $_.name.EndsWith('.so') } | ForEach-Object { $_.breakdown.symbols } | Where-Object { $_ }) {
+    [void]$elfNameSet.Add($row.name)
+}
+$elfNames = [string[]]@($elfNameSet)
+[Array]::Sort($elfNames, [StringComparer]::Ordinal)
 if ($elfNames.Count) {
     $cxxfilt = Get-LlvmTool 'llvm-cxxfilt'
     $demangled = @($elfNames | & $cxxfilt)
     if ($LASTEXITCODE -eq 0 -and $demangled.Count -eq $elfNames.Count) {
-        $elfDisplay = @{}
+        $elfDisplay = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
         for ($i = 0; $i -lt $elfNames.Count; $i++) { $elfDisplay[$elfNames[$i]] = $demangled[$i] }
         foreach ($row in $binaries | Where-Object { $_.name.EndsWith('.so') } | ForEach-Object { $_.breakdown.symbols } | Where-Object { $_ }) {
             $row | Add-Member -NotePropertyName display -NotePropertyValue $elfDisplay[$row.name]
