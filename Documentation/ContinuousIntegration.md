@@ -16,6 +16,25 @@ with `UseMultiToolTask=true`. Debug info uses `/Z7` (embedded in each object fil
 and precompiled headers are disabled, because ccache can't cache `/Zi` or PCH compiles.
 The Hermes and Android jobs in `nightly.yml` also use ccache, kept with the Azure
 `Cache@2` task and restored from the job's previous run.
+The Android jobs in `ci.yml` also cache Gradle's downloaded dependencies
+(`~/.gradle/caches/modules-2`) with the same policy. The cache reduces how often the jobs
+download from Maven Central and hit its rate limit, but doesn't prevent it: the first run
+after the key changes, an evicted cache, or dependencies missing from a fallback cache still
+download from Maven. The JavaScript engines share one cache, keyed on the Playground and
+JsRuntimeHost test Gradle files and Gradle wrapper properties; the NativeWebGPU job only
+restores it.
+
+`.github/workflows/binary-size.yml` reports how a PR changes the size of the Win32
+x64 D3D11 (Chakra) `RelWithDebInfo` Playground. It builds the PR's merge base, then
+its head, in one build directory configured like the `Win32_x64_D3D11` CI job plus
+`/MAP`, with a fresh CMake cache for each. It restores that job's ccache, so keep the
+configure options of the two in sync. `.github/scripts/binary-size.ps1` compares the
+binaries by PE section, static library and symbol, and the report goes to the job
+summary and the `binary-size` artifact. A change of 1% or 64 KiB gets a notice; growth
+or shrinkage of 5% or 1 MiB gets a warning. The check is advisory and never fails. It
+measures the CI configuration, which turns on `BX_CONFIG_DEBUG` and
+`BABYLON_DEBUG_TRACE`, so read the deltas rather than the absolute sizes. Run it
+manually (`workflow_dispatch`) to compare any two commits.
 
 Hermes jobs free disk space before building by removing unused hosted-runner
 toolchains through `.github/scripts/free-disk-space.ps1`. This applies to
@@ -41,7 +60,7 @@ successful run's packages. The packaged nightly job uploads error pictures on
 failure; all Win32 jobs upload crash dumps and associated binaries on failure.
 Other configurations retain their pipeline logs without artifact uploads.
 
-Sanitizer builds (Win32 x64 V8 D3D11 and macOS) run only in the Azure Pipelines
+Sanitizer builds (Win32 x64 V8 D3D11, macOS and Linux) run only in the Azure Pipelines
 `nightly-extended.yml` pipeline, scheduled at 01:00 UTC Tuesday through Saturday
 (after `nightly.yml`), or when that pipeline is run manually. Nothing consumes its
 artifacts, so sanitizer failures don't block the Babylon.js nightly packages.
@@ -52,6 +71,14 @@ the visual validation tests then run in parallel jobs (4 by default, set by the
 rendered pictures on success or failure, and error pictures, crash dumps and
 associated binaries on failure, with the job number appended to the artifact name.
 The macOS sanitizer job retains its UnitTests core-dump upload on failure.
+On Linux, `Linux_UnitTests_Sanitizers` runs UnitTests under AddressSanitizer and
+UndefinedBehaviorSanitizer with JavaScriptCore, and `Linux_UnitTests_ThreadSanitizer`
+runs them under ThreadSanitizer with QuickJS, both with OpenGL on Mesa's software
+renderer. The `ENABLE_THREAD_SANITIZER` CMake option (default `OFF`, Clang and GCC
+only) builds Babylon Native and its JsRuntimeHost dependency with `-fsanitize=thread`;
+it can't be combined with `ENABLE_SANITIZERS`. The TSan job uses QuickJS because the system
+JavaScriptCore is not instrumented, and its signal-based thread suspension during
+garbage collection deadlocks intermittently under TSan.
 
 CI validation is composed of 3 main parts:
 - The test datas
@@ -105,7 +132,11 @@ These features are multiplatform and the code can be found here : `Apps\Validati
 
 ## The test script
 
-The native runner reuses its engine between scenes. Cleanup disables reverse depth
+The native runner reuses its engine between scenes, while the browser harness keeps one page
+and creates and disposes an engine for every test; page globals such as the Draco defaults
+persist in both. After every test, cleanup disposes every scene left on the engine,
+releases every texture still in the engine's texture cache (except the engine's own
+placeholder textures), and restores the Draco decoder and encoder defaults. It also disables reverse depth
 and explicitly restores the native `LEQUAL` depth comparison with
 `engine.setDepthFunctionToLessOrEqual()`, along with resetting stencil and scissor state.
 

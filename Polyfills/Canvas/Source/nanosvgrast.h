@@ -1405,8 +1405,10 @@ void nsvgRasterize(NSVGrasterizer* r,
 				e->y1 = (ty + e->y1) * NSVG__SUBSAMPLES;
 			}
 
-			// Rasterize edges
-			qsort(r->edges, r->nedges, sizeof(NSVGedge), nsvg__cmpEdge);
+			// Rasterize edges. r->edges is NULL until the first edge is added, and
+			// qsort's pointer must not be NULL even when the count is 0.
+			if (r->nedges > 0)
+				qsort(r->edges, r->nedges, sizeof(NSVGedge), nsvg__cmpEdge);
 
 			// now, traverse the scanlines and find the intersections on each scanline, use non-zero rule
 			nsvg__initPaint(&cache, &shape->fill, shape->opacity);
@@ -1431,8 +1433,10 @@ void nsvgRasterize(NSVGrasterizer* r,
 				e->y1 = (ty + e->y1) * NSVG__SUBSAMPLES;
 			}
 
-			// Rasterize edges
-			qsort(r->edges, r->nedges, sizeof(NSVGedge), nsvg__cmpEdge);
+			// Rasterize edges. r->edges is NULL until the first edge is added, and
+			// qsort's pointer must not be NULL even when the count is 0.
+			if (r->nedges > 0)
+				qsort(r->edges, r->nedges, sizeof(NSVGedge), nsvg__cmpEdge);
 
 			// now, traverse the scanlines and find the intersections on each scanline, use non-zero rule
 			nsvg__initPaint(&cache, &shape->stroke, shape->opacity);

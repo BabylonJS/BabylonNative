@@ -1,0 +1,150 @@
+name: Binary Size
+
+# Builds Playground at the pull request's merge base and at its head, then reports how the size of
+# the binary changed, by section, static library and symbol. The report is advisory: it's in the job
+# summary, as annotations on the run, and in the binary-size artifact. It never fails the build.
+on:
+  pull_request:
+    branches: [master]
+    paths-ignore:
+      - '**.md'
+      - 'Apps/Playground/ReferenceImages/**'
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Base commit, branch or ref (default the merge base of head and master)
+        required: false
+      head:
+        description: Head commit, branch or ref (default the selected branch)
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: binary-size-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  npm_config_fetch_retries: '5'
+  CCACHE_VERSION: '4.14.2'
+  CCACHE_SHA256: 6993ce645e53192cec592ee23186200b574ac4c59097ecde8d9cfd681b47ae84
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_MAXSIZE: 2G
+
+jobs:
+  Win32_x64_D3D11:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Select commits
+        id: commits
+        shell: pwsh
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          INPUT_BASE: ${{ inputs.base }}
+          INPUT_HEAD: ${{ inputs.head }}
+        run: |
+          function Resolve-Commit([string] $ref) {
+              if ($ref -notmatch '^\w[\w./^~-]*$') { throw "Invalid ref '$ref'." }
+              git rev-parse --verify --quiet "$ref^{commit}"
+              if ($LASTEXITCODE -ne 0) {
+                  git fetch --quiet --filter=blob:none origin $ref
+                  if ($LASTEXITCODE -ne 0) { throw "Can't fetch '$ref'." }
+                  git rev-parse --verify FETCH_HEAD^{commit}
+              }
+          }
+          $head = if ($env:PR_HEAD) { $env:PR_HEAD } elseif ($env:INPUT_HEAD) { Resolve-Commit $env:INPUT_HEAD } else { $env:GITHUB_SHA }
+          $base = if ($env:INPUT_BASE) { Resolve-Commit $env:INPUT_BASE } else { git merge-base $(if ($env:PR_BASE) { $env:PR_BASE } else { 'origin/master' }) $head }
+          if (-not $base -or $LASTEXITCODE -ne 0) { throw "Can't find the base commit." }
+          "Base $base, head $head"
+          "base=$base" >> $env:GITHUB_OUTPUT
+          "head=$head" >> $env:GITHUB_OUTPUT
+          # The base commit may not have the script.
+          Copy-Item .github/scripts/binary-size.ps1 $env:RUNNER_TEMP
+
+      - name: Install ccache
+        shell: pwsh
+        run: |
+          $version = $env:CCACHE_VERSION
+          $zip = "$env:RUNNER_TEMP\ccache.zip"
+          Invoke-WebRequest "https://github.com/ccache/ccache/releases/download/v$version/ccache-$version-windows-x86_64.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:CCACHE_SHA256) { throw 'ccache download has an unexpected hash.' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\ccache"
+          $dir = "$env:RUNNER_TEMP\ccache\ccache-$version-windows-x86_64"
+          New-Item -ItemType Directory "$env:RUNNER_TEMP\ccache-cl" | Out-Null
+          Copy-Item "$dir\ccache.exe" "$env:RUNNER_TEMP\ccache-cl\cl.exe"
+          $dir >> $env:GITHUB_PATH
+
+      # Reuses the compiler cache that master pushes save for the Win32_x64_D3D11 CI job; this
+      # workflow never saves a cache of its own.
+      - name: Restore ccache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-win32-Win32_x64-D3D11-${{ steps.commits.outputs.base }}
+          restore-keys: |
+            ccache-win32-Win32_x64-D3D11-
+
+      # Configure like the Win32_x64_D3D11 job in build-win32.yml, so the compiler cache hits; keep
+      # the two in sync. /MAP only changes the link. Both commits build in one directory, so paths
+      # match and the head build is incremental. --fresh drops the base's cached option values.
+      - name: Build base and head
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ steps.commits.outputs.base }}
+          HEAD_SHA: ${{ steps.commits.outputs.head }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          foreach ($side in 'base', 'head') {
+              $sha = if ($side -eq 'base') { $env:BASE_SHA } else { $env:HEAD_SHA }
+              Write-Host "::group::Build $side ($sha)"
+              git checkout --quiet --detach $sha
+              cmake -G "Visual Studio 17 2022" -B build/Win32_x64 -A x64 --fresh `
+                  -D "CMAKE_VS_GLOBALS=CLToolExe=cl.exe;CLToolPath=$env:RUNNER_TEMP\ccache-cl;UseMultiToolTask=true" `
+                  -D CMAKE_POLICY_DEFAULT_CMP0141=NEW `
+                  -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
+                  -D CMAKE_DISABLE_PRECOMPILE_HEADERS=ON `
+                  -D BX_CONFIG_DEBUG=ON `
+                  -D BABYLON_NATIVE_BGFX_TRACE=OFF `
+                  -D GRAPHICS_API=D3D11 `
+                  -D BABYLON_DEBUG_TRACE=ON `
+                  -D BABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON `
+                  -D BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON `
+                  -D JSRUNTIMEHOST_NODE_API_TESTS=ON `
+                  -D ENABLE_SANITIZERS=OFF `
+                  -D "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO=/debug /INCREMENTAL /MAP"
+              ccache --zero-stats
+              cmake --build build/Win32_x64 --config RelWithDebInfo --target Playground -- /m
+              ccache --show-stats
+              $out = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\binary-size\$side"
+              Copy-Item build/Win32_x64/Apps/Playground/RelWithDebInfo/Playground.exe, build/Win32_x64/Apps/Playground/RelWithDebInfo/Playground.map $out
+              Write-Host '::endgroup::'
+          }
+
+      - name: Compare
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ steps.commits.outputs.base }}
+          HEAD_SHA: ${{ steps.commits.outputs.head }}
+        run: |
+          & "$env:RUNNER_TEMP\binary-size.ps1" -Base "$env:RUNNER_TEMP\binary-size\base" -Head "$env:RUNNER_TEMP\binary-size\head" `
+              -OutDir "$env:RUNNER_TEMP\binary-size\report" -BaseSha $env:BASE_SHA -HeadSha $env:HEAD_SHA `
+              -Configuration 'Win32 x64 D3D11 Chakra RelWithDebInfo, as built by CI'
+
+      - name: Upload report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: binary-size
+          path: ${{ runner.temp }}/binary-size/report
+          retention-days: 14
+          if-no-files-found: ignore

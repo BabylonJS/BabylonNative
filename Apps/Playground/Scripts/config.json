@@ -1174,7 +1174,6 @@
         },
         {
             "title": "Node Geometry - Building generator",
-            "workarounds": ["leak-cleanup"],
             "playgroundId": "#7RWIUU#29",
             "referenceImage": "nodeGeometryBuildingGenerator.png"
         },
@@ -1500,19 +1499,16 @@
         },
         {
             "title": "Draco Mesh Compression (decodeMeshAsync, numWorkers = 1)",
-            "workarounds": ["leak-cleanup"],
             "playgroundId": "#22MFU2#77",
             "referenceImage": "draco.png"
         },
         {
             "title": "Draco Mesh Compression (decodeMeshToGeometryAsync, numWorkers = 0)",
-            "workarounds": ["leak-cleanup"],
             "playgroundId": "#22MFU2#78",
             "referenceImage": "draco.png"
         },
         {
             "title": "Draco Mesh Compression (decodeMeshToGeometryAsync, numWorkers = 1)",
-            "workarounds": ["leak-cleanup"],
             "playgroundId": "#22MFU2#78",
             "replace": "numWorkers = 0, numWorkers = 1",
             "referenceImage": "draco.png"
@@ -1521,12 +1517,10 @@
             "title": "Draco Mesh Compression (fallback)",
             "playgroundId": "#22MFU2#75",
             "replace": "numWorkers = 0, numWorkers = 1",
-            "referenceImage": "draco.png",
-            "workarounds": ["leak-cleanup"]
+            "referenceImage": "draco.png"
         },
         {
             "title": "Draco Decoder",
-            "workarounds": ["leak-cleanup"],
             "playgroundId": "#22MFU2#82",
             "referenceImage": "draco.png"
         },
@@ -1599,8 +1593,7 @@
         {
             "title": "GLTF Serializer KHR gpu instancing",
             "playgroundId": "#1Q2BWN#10",
-            "referenceImage": "glTFSerializerKhrGpuInstancing.png",
-            "workarounds": ["leak-cleanup"]
+            "referenceImage": "glTFSerializerKhrGpuInstancing.png"
         },
         {
             "title": "GLTF Serializer KHR punctual light, left-handed",

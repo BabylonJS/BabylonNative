@@ -10,6 +10,8 @@
 
 #include "Helpers.h"
 
+#include <gsl/util>
+
 #include <cstdlib>
 #include <future>
 #include <iostream>
@@ -77,6 +79,12 @@ TEST(ExternalTexture, RestoreAfterDeviceLoss)
     Babylon::Graphics::DeviceT deviceA = Helpers::CreateDevice();
     ASSERT_NE(deviceA, nullptr);
     Babylon::Graphics::DeviceT deviceB = nullptr;
+
+    // Declared before the Graphics::Device so the graphics devices outlive it, as Device.h requires.
+    const auto destroyDevices = gsl::finally([&] {
+        Helpers::DestroyDevice(deviceB);
+        Helpers::DestroyDevice(deviceA);
+    });
 
     Babylon::Graphics::Configuration config = g_deviceConfig;
     config.Device = deviceA;
@@ -233,9 +241,5 @@ TEST(ExternalTexture, RestoreAfterDeviceLoss)
 
     Helpers::DestroyTexture(nativeTexture1);
     Helpers::DestroyTexture(nativeTexture2);
-
-    // Graphics::Device destructs at scope exit; release the underlying graphics devices.
-    Helpers::DestroyDevice(deviceB);
-    Helpers::DestroyDevice(deviceA);
 #endif
 }

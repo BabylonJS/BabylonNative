@@ -14,7 +14,7 @@ jobs:
       - name: Install packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y libjavascriptcoregtk-4.1-dev libgl1-mesa-dev libgles-dev libcurl4-openssl-dev libwayland-dev ninja-build
+          sudo apt-get install -y libjavascriptcoregtk-4.1-dev libgl1-mesa-dev libgles-dev libcurl4-openssl-dev libwayland-dev ninja-build xvfb xauth
 
       - name: Configure
         run: |
@@ -35,3 +35,15 @@ jobs:
             -D CMAKE_BUILD_TYPE=RelWithDebInfo \
             -D INSTALL_DIR=$GITHUB_WORKSPACE/build/Linux/Install
           cmake --build build/TestInstall --config RelWithDebInfo
+
+      # Run the consumer binaries so a mismatch between the installed headers and
+      # libraries fails here, not only in a downstream app.
+      - name: Run Test Install
+        timeout-minutes: 5
+        working-directory: build/TestInstall
+        run: |
+          ./TestInstallEmbedding
+          # JavaScript.All and ShaderCache.SaveAndLoad load Babylon.js bundles and test scripts
+          # that the install doesn't ship. Remove the filter once this lane installs the npm
+          # packages and Install/Test stages those scripts: https://github.com/BabylonJS/BabylonNative/issues/2172
+          xvfb-run --auto-servernum ./TestInstall --gtest_filter='-JavaScript.All:ShaderCache.SaveAndLoad'
