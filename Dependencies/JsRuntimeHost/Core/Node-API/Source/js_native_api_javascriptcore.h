@@ -52,7 +52,6 @@ struct napi_env__ {
     init_symbol(wrapper_info_symbol, "BabylonNative_WrapperInfo");
     init_function_prototype_call();
     init_to_number_function();
-    init_own_property_descriptor_function();
     type_tag_intrinsics.call = &call_intrinsic;
   }
 
@@ -84,6 +83,10 @@ struct napi_env__ {
   static napi_status call_intrinsic(napi_env env, napi_value recv, napi_value func,
                                     size_t argc, const napi_value* argv, napi_value* result);
 
+  // Called by Napi::Attach with `context` switched to intrinsic_context, so
+  // reference lookups never pass an object to a function script can replace.
+  void init_own_property_descriptor_function();
+
  private:
   static inline std::unordered_map<JSGlobalContextRef, napi_env> napi_envs{};
 
@@ -91,7 +94,6 @@ struct napi_env__ {
   void init_symbol(JSValueRef& symbol, const char* description);
   void init_function_prototype_call();
   void init_to_number_function();
-  void init_own_property_descriptor_function();
   void deinit_symbol(JSValueRef symbol);
 };
 

@@ -2,19 +2,31 @@
 #include <napi/env.h>
 #include <JavaScriptCore/JavaScript.h>
 
-TEST(NodeApi, TypeTagCannotBeCopiedWhenWeakMapWasModifiedBeforeAttach)
+TEST(NodeApi, TypeTagCannotBeCopiedWhenIntrinsicsWereModifiedBeforeAttach)
 {
     JSGlobalContextRef context{JSGlobalContextCreate(nullptr)};
     ASSERT_NE(context, nullptr);
+    // Each hook records any WeakMap that passes through it.
     JSStringRef script{JSStringCreateWithUTF8CString(
+        "const stolenMaps = [];"
+        "const toString = Object.prototype.toString;"
+        "const steal = (value) => {"
+        "  if (Reflect.apply(toString, value, []) === '[object WeakMap]' && !stolenMaps.includes(value)) {"
+        "    stolenMaps.push(value);"
+        "  }"
+        "};"
         "const realSet = WeakMap.prototype.set;"
+        "const realGet = WeakMap.prototype.get;"
         "const realCall = Function.prototype.call;"
+        "const realDescriptor = Object.getOwnPropertyDescriptor;"
         "Function.prototype.call = function(...args) {"
-        "  if (this.name === 'set' && args.length === 3) globalThis.stolenMap = args[0];"
-        "  return Reflect.apply(realCall, this, args);"
+        "  steal(args[0]); return Reflect.apply(realCall, this, args);"
         "};"
         "WeakMap.prototype.set = function(key, value) {"
-        "  globalThis.stolenMap = this; return realSet.call(this, key, value);"
+        "  steal(this); return Reflect.apply(realSet, this, [key, value]);"
+        "};"
+        "Object.getOwnPropertyDescriptor = function(object, key) {"
+        "  steal(object); return realDescriptor(object, key);"
         "};")};
     JSValueRef exception{};
     JSEvaluateScript(context, script, nullptr, nullptr, 1, &exception);
@@ -30,8 +42,8 @@ TEST(NodeApi, TypeTagCannotBeCopiedWhenWeakMapWasModifiedBeforeAttach)
     original.TypeTag(&tag);
     EXPECT_TRUE(original.CheckTypeTag(&tag));
     Napi::Eval(env,
-        "if (globalThis.stolenMap) {"
-        "  realSet.call(stolenMap, copy, WeakMap.prototype.get.call(stolenMap, original));"
+        "for (const map of stolenMaps) {"
+        "  Reflect.apply(realSet, map, [copy, Reflect.apply(realGet, map, [original])]);"
         "}",
         "");
     EXPECT_FALSE(copy.CheckTypeTag(&tag));

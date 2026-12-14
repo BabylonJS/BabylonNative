@@ -11,6 +11,37 @@
 #pragma clang diagnostic pop
 #endif
 
+namespace
+{
+    // Frees the values Attach creates while capturing intrinsics, including on
+    // the paths that throw; captured intrinsics keep their own references.
+    struct AttachHandleScope
+    {
+        napi_env env;
+        napi_handle_scope scope{};
+
+        explicit AttachHandleScope(napi_env env)
+            : env{env}
+        {
+            napi_open_handle_scope(env, &scope);
+        }
+
+        ~AttachHandleScope()
+        {
+            Close();
+        }
+
+        void Close()
+        {
+            if (scope != nullptr)
+            {
+                napi_close_handle_scope(env, scope);
+                scope = nullptr;
+            }
+        }
+    };
+}
+
 namespace Napi
 {
     Env Attach(JSContext* context)
@@ -18,6 +49,7 @@ namespace Napi
         auto env_ptr{std::make_unique<napi_env__>()};
         env_ptr->context = context;
         env_ptr->current_context = env_ptr->context;
+        AttachHandleScope handleScope{env_ptr.get()};
 
         // Cache Object.prototype.hasOwnProperty for napi_has_own_property's
         // fast path. These lookups are fundamental to any valid context, so a
@@ -83,6 +115,7 @@ namespace Napi
         env_ptr->current_context = context;
         if (typeTagStatus != napi_ok || wrapperStatus != napi_ok)
         {
+            handleScope.Close();
             JS_FreeContext(env_ptr->intrinsic_context);
             napi_shared::ReleasePropertyNameIntrinsics(env_ptr.get(), env_ptr->property_name_intrinsics);
             JS_FreeValue(context, hasOwnProperty);

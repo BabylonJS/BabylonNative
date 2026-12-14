@@ -28,26 +28,27 @@ namespace Napi
 {
     Napi::Env Attach(JSGlobalContextRef context)
     {
+        // On any throw below, env_ptr's destructor releases what was acquired.
         auto env_ptr{std::make_unique<napi_env__>(context)};
-        if (napi_shared::CapturePropertyNameIntrinsics(env_ptr.get(), env_ptr->property_name_intrinsics) != napi_ok)
-        {
-            throw std::runtime_error{"Napi::Attach: failed to capture property-name intrinsics"};
-        }
         env_ptr->intrinsic_context = JSGlobalContextCreateInGroup(JSContextGetGroup(context), nullptr);
         if (!env_ptr->intrinsic_context)
         {
-            napi_shared::ReleasePropertyNameIntrinsics(env_ptr.get(), env_ptr->property_name_intrinsics);
-            throw std::runtime_error{"Napi::Attach: failed to create type-tag context"};
+            throw std::runtime_error{"Napi::Attach: failed to create the intrinsic context"};
         }
         napi_status typeTagStatus{};
         {
             ContextScope scope{env_ptr.get(), env_ptr->intrinsic_context};
+            env_ptr->init_own_property_descriptor_function();
             typeTagStatus = napi_shared::CaptureWeakMapIntrinsics(env_ptr.get(), env_ptr->type_tag_intrinsics);
         }
         if (typeTagStatus != napi_ok)
         {
-            napi_shared::ReleasePropertyNameIntrinsics(env_ptr.get(), env_ptr->property_name_intrinsics);
             throw std::runtime_error{"Napi::Attach: failed to capture type-tag intrinsics"};
+        }
+        if (napi_shared::CapturePropertyNameIntrinsics(env_ptr.get(), env_ptr->property_name_intrinsics) != napi_ok)
+        {
+            napi_shared::ReleaseWeakMapIntrinsics(env_ptr.get(), env_ptr->type_tag_intrinsics);
+            throw std::runtime_error{"Napi::Attach: failed to capture property-name intrinsics"};
         }
         return {env_ptr.release()};
     }
