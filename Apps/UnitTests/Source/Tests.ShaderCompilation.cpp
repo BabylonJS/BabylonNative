@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cstring>
 #include <cstdlib>
+#include <exception>
 #include <future>
 #include <iostream>
 #include <map>
@@ -466,6 +467,7 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
     struct CompletionState
     {
         std::promise<void> ScriptIsDone;
+        std::promise<void> LoaderIsDrained;
         std::promise<std::string> SceneIsReady;
         bool SceneReported{};
     };
@@ -494,6 +496,13 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
         Babylon::Polyfills::Window::Initialize(env);
         Babylon::Plugins::NativeEngine::Initialize(env);
 
+        env.Global().Set("setSceneDisposer",
+            Napi::Function::New(
+                env, [](const Napi::CallbackInfo& info) {
+                    info.Env().Global().Set("disposeComprehensiveGLSL", info[0]);
+                },
+                "setSceneDisposer"));
+
         // Called with no argument once the scene is ready, or with the errors if the shader fails to compile.
         env.Global().Set("setSceneReady",
             Napi::Function::New(
@@ -514,15 +523,32 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
         completion->ScriptIsDone.set_value();
     });
 
-    auto scriptIsDoneFuture = completion->ScriptIsDone.get_future();
-    if (scriptIsDoneFuture.wait_for(30s) != std::future_status::ready)
-    {
-        device.FinishRenderingCurrentFrame();
-        FAIL() << "Timed out while loading the comprehensive GLSL test";
-    }
-    scriptIsDoneFuture.get();
+    // This dispatch is ordered after both LoadScript calls. Follow it with a runtime turn so the
+    // ScriptLoader callback wrapper has completed its task before any bounded wait can return.
+    completion->ScriptIsDone.get_future().get();
+    runtime.Dispatch([completion](Napi::Env) {
+        completion->LoaderIsDrained.set_value();
+    });
+    completion->LoaderIsDrained.get_future().get();
 
     auto sceneIsReadyFuture = completion->SceneIsReady.get_future();
+    auto disposeScene = [&runtime]() {
+        auto disposed = std::make_shared<std::promise<void>>();
+        auto disposedFuture = disposed->get_future();
+        runtime.Dispatch([disposed](Napi::Env env) {
+            try
+            {
+                env.Global().Get("disposeComprehensiveGLSL").As<Napi::Function>().Call(env.Global(), {});
+                disposed->set_value();
+            }
+            catch (...)
+            {
+                disposed->set_exception(std::current_exception());
+            }
+        });
+        disposedFuture.get();
+    };
+
     const auto deadline = std::chrono::steady_clock::now() + 30s;
     while (sceneIsReadyFuture.wait_for(16ms) != std::future_status::ready && std::chrono::steady_clock::now() < deadline)
     {
@@ -530,9 +556,14 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
         device.StartRenderingCurrentFrame();
     }
 
+    const auto sceneIsReadyStatus = sceneIsReadyFuture.wait_for(0s);
+    if (sceneIsReadyStatus != std::future_status::ready)
+    {
+        disposeScene();
+    }
     device.FinishRenderingCurrentFrame();
 
-    ASSERT_EQ(sceneIsReadyFuture.wait_for(0s), std::future_status::ready) << "Timed out while compiling the comprehensive GLSL shaders";
+    ASSERT_EQ(sceneIsReadyStatus, std::future_status::ready) << "Timed out while compiling the comprehensive GLSL shaders";
     const std::string compilationError = sceneIsReadyFuture.get();
     EXPECT_TRUE(compilationError.empty()) << compilationError;
 }

@@ -2,6 +2,7 @@ import { NativeEngine, Scene, ShaderMaterial, MeshBuilder } from "@babylonjs/cor
 import type { Effect } from "@babylonjs/core";
 
 declare const setSceneReady: (compilationError?: string) => void;
+declare const setSceneDisposer: (dispose: () => void) => void;
 
 // ---------------------------------------------------------------------------
 // Comprehensive WebGL2 GLSL ES 3.00 vertex shader
@@ -1039,10 +1040,29 @@ console.log("=== Shader Cross-Compilation Test ===");
 const engine = new NativeEngine();
 const scene = new Scene(engine);
 
+let disposed = false;
+const dispose = () => {
+    if (!disposed) {
+        disposed = true;
+        scene.dispose();
+        engine.dispose();
+    }
+};
+setSceneDisposer(dispose);
+
+let completed = false;
+const complete = (compilationError?: string) => {
+    if (!completed) {
+        completed = true;
+        dispose();
+        setSceneReady(compilationError);
+    }
+};
+
 const reportCompilationError = (effect: Effect, errors: string) => {
     const pipelineContext = effect.getPipelineContext() as { compilationError?: Error } | null;
     const nativeMessage = pipelineContext?.compilationError?.message;
-    setSceneReady(typeof nativeMessage === "string" ? `${nativeMessage}\n${errors}` : errors);
+    complete(typeof nativeMessage === "string" ? `${nativeMessage}\n${errors}` : errors);
 };
 
 const sphere = MeshBuilder.CreateSphere("sphere", { segments: 8, diameter: 1 }, scene);
@@ -1094,4 +1114,4 @@ samplerTypesMaterial.onError = reportCompilationError;
 samplerTypesSphere.material = samplerTypesMaterial;
 
 scene.createDefaultCameraOrLight(true, true, true);
-scene.executeWhenReady(() => setSceneReady());
+scene.executeWhenReady(() => complete());
