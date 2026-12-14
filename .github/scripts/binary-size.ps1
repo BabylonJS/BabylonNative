@@ -51,8 +51,7 @@ function Get-ElfTool([string] $llvmName, [string] $gnuName) {
     throw "Neither $gnuName nor $llvmName is on PATH and -LlvmBin was not specified."
 }
 
-function Invoke-ElfTool([string] $llvmName, [string] $gnuName, [string[]] $arguments) {
-    $tool = Get-ElfTool $llvmName $gnuName
+function Invoke-ElfTool([string] $tool, [string[]] $arguments) {
     $output = @(& $tool @arguments 2>&1)
     if ($LASTEXITCODE -ne 0) { throw "$([IO.Path]::GetFileName($tool)) failed: $($output -join "`n")" }
     $output
@@ -89,12 +88,13 @@ function Get-PeSections([string] $path) {
 
 function Get-ElfSections([string] $path) {
     $sizes = New-SizeMap
-    foreach ($line in Invoke-ElfTool 'llvm-size' 'size' @('--format=sysv', '--radix=10', $path)) {
+    $tool = Get-ElfTool 'llvm-size' 'size'
+    foreach ($line in Invoke-ElfTool $tool @('--format=sysv', '--radix=10', $path)) {
         if ($line -match '^\s*(\S+)\s+(\d+)\s+\d+\s*$' -and $matches[1] -ne 'section') {
             $sizes[$matches[1]] += [long]$matches[2]
         }
     }
-    if ($sizes.Count -eq 0) { throw "llvm-size reported no sections for $path." }
+    if ($sizes.Count -eq 0) { throw "$([IO.Path]::GetFileName($tool)) reported no sections for $path." }
     $sizes
 }
 
@@ -166,13 +166,14 @@ function Read-Map([string] $path, [string] $owner) {
 
 function Read-ElfSymbols([string] $path) {
     $symbols = New-SizeMap
-    foreach ($line in Invoke-ElfTool 'llvm-nm' 'nm' @('--print-size', '--size-sort', '--format=posix', '--defined-only', $path)) {
+    $tool = Get-ElfTool 'llvm-nm' 'nm'
+    foreach ($line in Invoke-ElfTool $tool @('--print-size', '--size-sort', '--format=posix', '--defined-only', $path)) {
         if ($line -match '^(\S+)\s+\S\s+[0-9A-Fa-f]+\s+([0-9A-Fa-f]+)\s*$') {
             $size = [Convert]::ToInt64($matches[2], 16)
             if ($size -gt 0) { $symbols[$matches[1]] += $size }
         }
     }
-    if ($symbols.Count -eq 0) { throw "llvm-nm reported no sized symbols for $path." }
+    if ($symbols.Count -eq 0) { throw "$([IO.Path]::GetFileName($tool)) reported no sized symbols for $path." }
     $symbols
 }
 
