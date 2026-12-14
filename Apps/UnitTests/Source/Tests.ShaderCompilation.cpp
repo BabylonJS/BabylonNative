@@ -17,6 +17,7 @@
 #include <future>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -462,6 +463,13 @@ TEST(ShaderCompilation, UniformsAsLoopAndSwitchChildrenCompile)
 
 TEST(ShaderCompilation, CompileComprehensiveGLSL)
 {
+    struct CompletionState
+    {
+        std::promise<void> ScriptIsDone;
+        std::promise<std::string> SceneIsReady;
+        bool SceneReported{};
+    };
+
     Babylon::Graphics::Device device{g_deviceConfig};
 
     device.StartRenderingCurrentFrame();
@@ -475,11 +483,9 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
 
     Babylon::AppRuntime runtime{options};
 
-    std::promise<void> scriptIsDone{};
-    std::promise<std::string> sceneIsReady{};
-    bool sceneReported{false};
+    auto completion = std::make_shared<CompletionState>();
 
-    runtime.Dispatch([&device, &sceneIsReady, &sceneReported](Napi::Env env) {
+    runtime.Dispatch([&device, completion](Napi::Env env) {
         device.AddToJavaScript(env);
 
         Babylon::Polyfills::Console::Initialize(env, [](const char* message, auto) {
@@ -491,11 +497,11 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
         // Called with no argument once the scene is ready, or with the errors if the shader fails to compile.
         env.Global().Set("setSceneReady",
             Napi::Function::New(
-                env, [&sceneIsReady, &sceneReported](const Napi::CallbackInfo& info) {
-                    if (!std::exchange(sceneReported, true))
+                env, [completion](const Napi::CallbackInfo& info) {
+                    if (!std::exchange(completion->SceneReported, true))
                     {
                         const bool hasError = info.Length() > 0 && !info[0].IsUndefined() && !info[0].IsNull();
-                        sceneIsReady.set_value(hasError ? info[0].ToString().Utf8Value() : std::string{});
+                        completion->SceneIsReady.set_value(hasError ? info[0].ToString().Utf8Value() : std::string{});
                     }
                 },
                 "setSceneReady"));
@@ -504,11 +510,11 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
     Babylon::ScriptLoader loader{runtime};
     loader.LoadScript("app:///Assets/babylon.es5.js");
     loader.LoadScript("app:///Assets/tests.shaderCompilation.comprehensiveGLSL.js");
-    loader.Dispatch([&scriptIsDone](Napi::Env) {
-        scriptIsDone.set_value();
+    loader.Dispatch([completion](Napi::Env) {
+        completion->ScriptIsDone.set_value();
     });
 
-    auto scriptIsDoneFuture = scriptIsDone.get_future();
+    auto scriptIsDoneFuture = completion->ScriptIsDone.get_future();
     if (scriptIsDoneFuture.wait_for(30s) != std::future_status::ready)
     {
         device.FinishRenderingCurrentFrame();
@@ -516,7 +522,7 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
     }
     scriptIsDoneFuture.get();
 
-    auto sceneIsReadyFuture = sceneIsReady.get_future();
+    auto sceneIsReadyFuture = completion->SceneIsReady.get_future();
     const auto deadline = std::chrono::steady_clock::now() + 30s;
     while (sceneIsReadyFuture.wait_for(16ms) != std::future_status::ready && std::chrono::steady_clock::now() < deadline)
     {
