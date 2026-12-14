@@ -8,6 +8,7 @@
 #include <Babylon/ScriptLoader.h>
 
 #include <bgfx/bgfx.h>
+#include <gsl/util>
 
 #include <chrono>
 #include <cstddef>
@@ -120,6 +121,9 @@ TEST(JavaScript, RepeatedSceneLoadUnloadReleasesGraphicsResources)
     device.StartRenderingCurrentFrame();
     AdvanceFrames(device, RESOURCE_RETIREMENT_FRAMES);
     const auto initialStats = ReadResourceStats();
+    const auto finishCurrentFrame = gsl::finally([&device] {
+        device.FinishRenderingCurrentFrame();
+    });
 
     ResourceStats activeStats{};
 
@@ -226,6 +230,5 @@ TEST(JavaScript, RepeatedSceneLoadUnloadReleasesGraphicsResources)
         ExpectResourceStatsEqual(finalStats, initialStats);
     }
 
-    device.FinishRenderingCurrentFrame();
 #endif
 }
