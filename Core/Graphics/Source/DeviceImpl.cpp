@@ -208,6 +208,7 @@ namespace Babylon::Graphics
         const float devicePixelRatio = Babylon::Graphics::GetDevicePixelRatio(window);
         if (window != m_state.Window)
         {
+            m_state.PendingRenderSurfaceResizes.clear();
             if (m_state.Bgfx.Initialized)
             {
                 m_state.RetiredWindows.reserve(m_state.RetiredWindows.size() + 1);
@@ -251,15 +252,21 @@ namespace Babylon::Graphics
     void DeviceImpl::UpdateSize(size_t width, size_t height)
     {
         std::scoped_lock lock{m_state.Mutex};
-#if defined(__linux__) && defined(VULKAN)
-        const auto& swapChain = m_state.Bgfx.InitState.swapChain;
-        if (!FuzzyEqual(m_state.Resolution.HardwareScalingLevel, 1.0f) &&
-            width == swapChain.width && height == swapChain.height &&
-            (width != m_state.Resolution.Width || height != m_state.Resolution.Height))
+#if defined(__linux__) && !defined(__ANDROID__) && defined(VULKAN)
+        const float devicePixelRatio = m_state.Resolution.DevicePixelRatio;
+        const auto pending = std::find_if(
+            m_state.PendingRenderSurfaceResizes.begin(),
+            m_state.PendingRenderSurfaceResizes.end(),
+            [width, height, devicePixelRatio](const auto& size) {
+                return width == static_cast<size_t>(size.first / devicePixelRatio) &&
+                    height == static_cast<size_t>(size.second / devicePixelRatio);
+            });
+        if (pending != m_state.PendingRenderSurfaceResizes.end())
         {
             // ResizeRenderSurface changes the X11 window to the scaled Vulkan swap-chain size.
-            // Ignore the resulting ConfigureNotify echo or it becomes a new logical size and
-            // repeatedly grows or shrinks the window by the hardware scaling factor.
+            // Ignore its ConfigureNotify or it becomes a new logical size and repeatedly grows
+            // or shrinks the window by the hardware scaling factor.
+            m_state.PendingRenderSurfaceResizes.erase(pending);
             return;
         }
 #endif

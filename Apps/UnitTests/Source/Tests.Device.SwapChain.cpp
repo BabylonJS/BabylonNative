@@ -9,10 +9,12 @@
 
 #include <array>
 #include <atomic>
+#include <cstdlib>
 #include <functional>
 #include <future>
 #include <memory>
 #include <optional>
+#include <string>
 
 #ifdef _WIN32
 #include <Windows.h>
@@ -200,8 +202,22 @@ TEST(Device, SwapChainResizeAndMsaaPreserveCapture)
 }
 
 #if defined(__linux__) && defined(BABYLON_NATIVE_GRAPHICS_API_VULKAN)
-TEST(Device, HardwareScalingIgnoresX11SurfaceResizeEcho)
+TEST(Device, HardwareScalingIgnoresOnlyX11SurfaceResizeEcho)
 {
+    const char* previousScale = std::getenv("GDK_SCALE");
+    const std::optional<std::string> savedScale{previousScale ? std::optional<std::string>{previousScale} : std::nullopt};
+    setenv("GDK_SCALE", "1.5", 1);
+    auto restoreScale = gsl::finally([&savedScale] {
+        if (savedScale)
+        {
+            setenv("GDK_SCALE", savedScale->c_str(), 1);
+        }
+        else
+        {
+            unsetenv("GDK_SCALE");
+        }
+    });
+
     auto config = g_deviceConfig;
     config.Width = 600;
     config.Height = 400;
@@ -209,12 +225,23 @@ TEST(Device, HardwareScalingIgnoresX11SurfaceResizeEcho)
     Babylon::AppRuntime runtime{};
     auto& context = GetContext(device, runtime);
 
-    context.SetHardwareScalingLevel(0.9f);
-    device.UpdateSize(666, 444);
+    constexpr float HARDWARE_SCALING_LEVEL{0.9f};
+    context.SetHardwareScalingLevel(HARDWARE_SCALING_LEVEL);
+    const auto surfaceWidth = static_cast<size_t>(config.Width / HARDWARE_SCALING_LEVEL);
+    const auto surfaceHeight = static_cast<size_t>(config.Height / HARDWARE_SCALING_LEVEL);
+    const auto devicePixelRatio = device.GetDevicePixelRatio();
+    ASSERT_FLOAT_EQ(devicePixelRatio, 1.5f);
+    const auto resizeEchoWidth = static_cast<size_t>(surfaceWidth / devicePixelRatio);
+    const auto resizeEchoHeight = static_cast<size_t>(surfaceHeight / devicePixelRatio);
+    device.UpdateSize(resizeEchoWidth, resizeEchoHeight);
 
-    EXPECT_EQ(context.GetWidth(), 600);
-    EXPECT_EQ(context.GetHeight(), 400);
-    ExpectSolidColor(ClearAndCapture(device, context, 0x4080c0ff), 666, 444, 0x4080c0ff);
+    EXPECT_EQ(context.GetWidth(), config.Width);
+    EXPECT_EQ(context.GetHeight(), config.Height);
+
+    device.UpdateSize(resizeEchoWidth, resizeEchoHeight);
+
+    EXPECT_EQ(context.GetWidth(), resizeEchoWidth);
+    EXPECT_EQ(context.GetHeight(), resizeEchoHeight);
 }
 #endif
 

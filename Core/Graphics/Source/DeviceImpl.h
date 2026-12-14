@@ -325,6 +325,10 @@ namespace Babylon::Graphics
                 float HardwareScalingLevel{1.0f};
                 float DevicePixelRatio{1.0f};
             } Resolution{};
+
+            // Physical X11 sizes requested by ResizeRenderSurface whose ConfigureNotify has not
+            // yet been consumed.
+            std::vector<std::pair<uint32_t, uint32_t>> PendingRenderSurfaceResizes{};
         } m_state;
 
         BgfxCallback m_bgfxCallback;

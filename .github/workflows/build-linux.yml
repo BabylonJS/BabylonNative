@@ -150,7 +150,17 @@ jobs:
         run: |
           cd build/Linux/Apps/Playground
           ulimit -c unlimited
-          xvfb-run ./Playground ${{ !inputs.enable-sanitizers && '--test-timeout=120' || '' }} app:///Scripts/validation_native.js
+          validation_options=()
+          if [ "${{ inputs.graphics-api }}" = "Vulkan" ]; then
+            printf '%s\n' \
+              'globalThis._playgroundOptions = { validationProfile: "linux-vulkan-lavapipe" };' \
+              > Scripts/vulkan_ci_options.js
+            validation_options+=(app:///Scripts/vulkan_ci_options.js)
+          fi
+          xvfb-run --auto-servernum ./Playground \
+            ${{ !inputs.enable-sanitizers && '--test-timeout=120' || '' }} \
+            "${validation_options[@]}" \
+            app:///Scripts/validation_native.js
 
       - name: Unit Tests
         if: ${{ !inputs.nativewebgpu }}
