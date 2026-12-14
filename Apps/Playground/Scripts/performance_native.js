@@ -1,0 +1,426 @@
+(function () {
+    "use strict";
+
+    var options = (typeof _playgroundOptions === "object" && _playgroundOptions) ? _playgroundOptions : {};
+    var warmupFrames = options.performanceWarmupFrames || 0;
+    var measuredFrames = options.performanceMeasuredFrames || 60;
+    var repeatRuns = options.performanceRuns || 3;
+    var reportName = options.performanceReport || "Performance/runtime-performance.json";
+    var width = 600;
+    var height = 400;
+
+    function finiteNumber(value) {
+        return typeof value === "number" && isFinite(value);
+    }
+
+    function percentile(sorted, fraction) {
+        return sorted[Math.max(0, Math.ceil(sorted.length * fraction) - 1)];
+    }
+
+    function median(sorted) {
+        var middle = Math.floor(sorted.length / 2);
+        return sorted.length % 2
+            ? sorted[middle]
+            : (sorted[middle - 1] + sorted[middle]) / 2;
+    }
+
+    function summarize(values, runMedians) {
+        var filtered = values.filter(finiteNumber);
+        if (filtered.length === 0) {
+            return null;
+        }
+        var sorted = filtered.slice().sort(function (a, b) { return a - b; });
+        var sum = filtered.reduce(function (total, value) { return total + value; }, 0);
+        var mean = sum / filtered.length;
+        var variance = filtered.reduce(function (total, value) {
+            var delta = value - mean;
+            return total + delta * delta;
+        }, 0) / filtered.length;
+        var medians = (runMedians || []).filter(finiteNumber);
+        var runMean = medians.length
+            ? medians.reduce(function (total, value) { return total + value; }, 0) / medians.length
+            : 0;
+        var runVariance = medians.length
+            ? medians.reduce(function (total, value) {
+                var delta = value - runMean;
+                return total + delta * delta;
+            }, 0) / medians.length
+            : 0;
+        return {
+            sampleCount: filtered.length,
+            median: median(sorted),
+            p90: percentile(sorted, 0.9),
+            min: sorted[0],
+            max: sorted[sorted.length - 1],
+            mean: mean,
+            stddev: Math.sqrt(variance),
+            runToRunCvPercent: runMean === 0 ? null : Math.sqrt(runVariance) * 100 / Math.abs(runMean),
+            runMedians: medians
+        };
+    }
+
+    var metricNames = [
+        "cpuFrameMs",
+        "cpuSubmitMs",
+        "gpuFrameMs",
+        "drawCalls",
+        "computeCalls",
+        "waitRenderMs",
+        "waitSubmitMs",
+        "textureMemoryBytes",
+        "renderTargetMemoryBytes",
+        "transientVertexBytes",
+        "transientIndexBytes",
+        "gpuMemoryUsedBytes"
+    ];
+
+    function summarizeRun(samples) {
+        var metrics = {};
+        metricNames.forEach(function (name) {
+            metrics[name] = summarize(samples.map(function (sample) { return sample[name]; }), []);
+        });
+        return metrics;
+    }
+
+    function summarizeScene(runs) {
+        var metrics = {};
+        metricNames.forEach(function (name) {
+            var values = [];
+            var medians = [];
+            runs.forEach(function (run) {
+                run.samples.forEach(function (sample) {
+                    if (finiteNumber(sample[name])) {
+                        values.push(sample[name]);
+                    }
+                });
+                var runSummary = summarize(run.samples.map(function (sample) { return sample[name]; }), []);
+                if (runSummary) {
+                    medians.push(runSummary.median);
+                }
+            });
+            metrics[name] = summarize(values, medians);
+        });
+        return metrics;
+    }
+
+    function milliseconds(value) {
+        return finiteNumber(value) && value >= 0 ? value / 1000000 : null;
+    }
+
+    function nonNegative(value) {
+        return finiteNumber(value) && value >= 0 ? value : null;
+    }
+
+    function sampleFrameStats() {
+        var stats = TestUtils.getBgfxStats();
+        return {
+            cpuFrameMs: milliseconds(stats.cpuTimeFrameNs),
+            cpuSubmitMs: milliseconds(stats.cpuSubmitTimeNs),
+            gpuFrameMs: finiteNumber(stats.gpuTimeNs) && stats.gpuTimeNs > 0 ? stats.gpuTimeNs / 1000000 : null,
+            drawCalls: nonNegative(stats.numDraw),
+            computeCalls: nonNegative(stats.numCompute),
+            waitRenderMs: milliseconds(stats.waitRenderNs),
+            waitSubmitMs: milliseconds(stats.waitSubmitNs),
+            textureMemoryBytes: nonNegative(stats.textureMemoryUsed),
+            renderTargetMemoryBytes: nonNegative(stats.renderTargetMemoryUsed),
+            transientVertexBytes: nonNegative(stats.transientVertexBufferUsed),
+            transientIndexBytes: nonNegative(stats.transientIndexBufferUsed),
+            gpuMemoryUsedBytes: nonNegative(stats.gpuMemoryUsed)
+        };
+    }
+
+    function createCamera(scene, position) {
+        var camera = new BABYLON.FreeCamera("camera", position, scene);
+        camera.setTarget(BABYLON.Vector3.Zero());
+        camera.minZ = 0.1;
+        camera.maxZ = 500;
+        return camera;
+    }
+
+    function createPbrScene(engine) {
+        var scene = new BABYLON.Scene(engine);
+        createCamera(scene, new BABYLON.Vector3(0, 7, -18));
+        new BABYLON.HemisphericLight("fill", new BABYLON.Vector3(0, 1, 0), scene).intensity = 0.55;
+        var key = new BABYLON.PointLight("key", new BABYLON.Vector3(-6, 10, -8), scene);
+        key.intensity = 0.8;
+        var materials = [];
+        for (var materialIndex = 0; materialIndex < 7; ++materialIndex) {
+            var material = new BABYLON.PBRMaterial("pbr-" + materialIndex, scene);
+            material.metallic = materialIndex / 6;
+            material.roughness = 0.15 + materialIndex * 0.12;
+            material.albedoColor = new BABYLON.Color3(
+                0.25 + materialIndex * 0.08,
+                0.65 - materialIndex * 0.06,
+                0.35 + materialIndex * 0.04);
+            materials.push(material);
+        }
+        for (var row = 0; row < 7; ++row) {
+            for (var column = 0; column < 7; ++column) {
+                var sphere = BABYLON.MeshBuilder.CreateSphere(
+                    "pbr-sphere-" + row + "-" + column,
+                    { diameter: 1.4, segments: 24 },
+                    scene);
+                sphere.position.set((column - 3) * 1.8, (row - 3) * 1.7, 0);
+                sphere.material = materials[(row + column) % materials.length];
+            }
+        }
+        return scene;
+    }
+
+    function createManyDrawCallsScene(engine) {
+        var scene = new BABYLON.Scene(engine);
+        createCamera(scene, new BABYLON.Vector3(0, 14, -32));
+        new BABYLON.HemisphericLight("light", new BABYLON.Vector3(0.2, 1, -0.3), scene).intensity = 0.9;
+        var material = new BABYLON.StandardMaterial("draw-material", scene);
+        material.diffuseColor = new BABYLON.Color3(0.28, 0.55, 0.85);
+        for (var row = 0; row < 16; ++row) {
+            for (var column = 0; column < 20; ++column) {
+                var box = BABYLON.MeshBuilder.CreateBox(
+                    "draw-box-" + row + "-" + column,
+                    { size: 0.85 },
+                    scene);
+                box.position.set((column - 9.5) * 1.15, (row - 7.5) * 1.15, (row % 3) * 0.25);
+                box.rotation.y = (row + column) * 0.07;
+                box.material = material;
+            }
+        }
+        return scene;
+    }
+
+    function createShadowsPostProcessScene(engine) {
+        var scene = new BABYLON.Scene(engine);
+        var camera = createCamera(scene, new BABYLON.Vector3(0, 11, -24));
+        var light = new BABYLON.DirectionalLight("shadow-light", new BABYLON.Vector3(-0.4, -1, 0.35), scene);
+        light.position = new BABYLON.Vector3(12, 20, -12);
+        light.intensity = 1.1;
+        var shadow = new BABYLON.ShadowGenerator(1024, light);
+        shadow.useBlurExponentialShadowMap = true;
+        shadow.blurKernel = 16;
+        var material = new BABYLON.StandardMaterial("shadow-material", scene);
+        material.diffuseColor = new BABYLON.Color3(0.8, 0.35, 0.2);
+        for (var index = 0; index < 48; ++index) {
+            var mesh = index % 2 === 0
+                ? BABYLON.MeshBuilder.CreateSphere("shadow-sphere-" + index, { diameter: 1.1, segments: 16 }, scene)
+                : BABYLON.MeshBuilder.CreateBox("shadow-box-" + index, { size: 1.0 }, scene);
+            mesh.position.set((index % 12 - 5.5) * 1.45, 0.7 + Math.floor(index / 12) * 1.4, (index % 3) * 0.8);
+            mesh.material = material;
+            shadow.addShadowCaster(mesh);
+        }
+        var ground = BABYLON.MeshBuilder.CreateGround("ground", { width: 30, height: 22 }, scene);
+        ground.receiveShadows = true;
+        var groundMaterial = new BABYLON.StandardMaterial("ground-material", scene);
+        groundMaterial.diffuseColor = new BABYLON.Color3(0.45, 0.48, 0.52);
+        ground.material = groundMaterial;
+        new BABYLON.FxaaPostProcess("fxaa", 1.0, camera);
+        return scene;
+    }
+
+    function createParticlesScene(engine) {
+        var scene = new BABYLON.Scene(engine);
+        createCamera(scene, new BABYLON.Vector3(0, 4, -14));
+        new BABYLON.HemisphericLight("particle-light", new BABYLON.Vector3(0, 1, 0), scene);
+        var texture = new BABYLON.RawTexture(
+            new Uint8Array([255, 190, 64, 255]),
+            1,
+            1,
+            BABYLON.Engine.TEXTUREFORMAT_RGBA,
+            scene,
+            false,
+            false,
+            BABYLON.Texture.NEAREST_SAMPLINGMODE,
+            BABYLON.Engine.TEXTURETYPE_UNSIGNED_BYTE);
+        var particles = new BABYLON.ParticleSystem("particles", 5000, scene);
+        particles.particleTexture = texture;
+        particles.emitter = BABYLON.Vector3.Zero();
+        particles.minEmitBox = new BABYLON.Vector3(-1, -0.5, -1);
+        particles.maxEmitBox = new BABYLON.Vector3(1, 0.5, 1);
+        particles.color1 = new BABYLON.Color4(1, 0.65, 0.1, 1);
+        particles.color2 = new BABYLON.Color4(0.9, 0.15, 0.02, 1);
+        particles.colorDead = new BABYLON.Color4(0.1, 0.1, 0.1, 0);
+        particles.minSize = 0.08;
+        particles.maxSize = 0.35;
+        particles.minLifeTime = 0.5;
+        particles.maxLifeTime = 2.5;
+        particles.emitRate = 2200;
+        particles.blendMode = BABYLON.ParticleSystem.BLENDMODE_ADD;
+        particles.direction1 = new BABYLON.Vector3(-2, 5, -2);
+        particles.direction2 = new BABYLON.Vector3(2, 8, 2);
+        particles.gravity = new BABYLON.Vector3(0, -2.5, 0);
+        particles.start();
+        return scene;
+    }
+
+    var scenes = [
+        { name: "PBR material grid", category: "PBR materials", create: createPbrScene },
+        { name: "Many independent meshes", category: "many draw calls", create: createManyDrawCallsScene },
+        { name: "Shadow map and FXAA", category: "shadows and post-process", create: createShadowsPostProcessScene },
+        { name: "CPU particle system", category: "particles", create: createParticlesScene }
+    ];
+
+    function runOnce(engine, definition, runIndex) {
+        return new Promise(function (resolve, reject) {
+            var scene;
+            try {
+                scene = definition.create(engine);
+                scene.useConstantAnimationDeltaTime = true;
+            } catch (error) {
+                reject(error);
+                return;
+            }
+
+            scene.executeWhenReady(function () {
+                var frame = 0;
+                var samples = [];
+                engine.runRenderLoop(function () {
+                    try {
+                        scene.render();
+                        if (frame >= warmupFrames) {
+                            samples.push(sampleFrameStats());
+                        }
+                        frame++;
+                        if (samples.length >= measuredFrames) {
+                            engine.stopRenderLoop();
+                            setTimeout(function () {
+                                scene.dispose();
+                                resolve({
+                                    index: runIndex + 1,
+                                    metrics: summarizeRun(samples),
+                                    samples: samples
+                                });
+                            }, 0);
+                        }
+                    } catch (error) {
+                        engine.stopRenderLoop();
+                        scene.dispose();
+                        reject(error);
+                    }
+                });
+            });
+        });
+    }
+
+    function runScene(engine, definition) {
+        var runs = [];
+        var sequence = Promise.resolve();
+        for (var runIndex = 0; runIndex < repeatRuns; ++runIndex) {
+            (function (index) {
+                sequence = sequence.then(function () {
+                    console.log("Performance: " + definition.name + " run " + (index + 1) + "/" + repeatRuns);
+                    return runOnce(engine, definition, index).then(function (run) {
+                        runs.push(run);
+                    });
+                });
+            })(runIndex);
+        }
+        return sequence.then(function () {
+            return {
+                name: definition.name,
+                category: definition.category,
+                metrics: summarizeScene(runs),
+                runs: runs.map(function (run) {
+                    return { index: run.index, metrics: run.metrics };
+                })
+            };
+        });
+    }
+
+    function hexadecimal(value) {
+        var text = Number(value || 0).toString(16);
+        while (text.length < 4) {
+            text = "0" + text;
+        }
+        return "0x" + text;
+    }
+
+    function operatingSystem() {
+        var platform = TestUtils.getPlatformName();
+        return platform === "Unix" ? "Linux" : platform;
+    }
+
+    function resolveReportPath(path) {
+        if (/^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(path)) {
+            return path;
+        }
+        return TestUtils.getOutputDirectory() + "/" + path;
+    }
+
+    function formatMetric(metric) {
+        return metric ? metric.median.toFixed(3) + " (CV " +
+            (metric.runToRunCvPercent === null ? "n/a" : metric.runToRunCvPercent.toFixed(2) + "%") + ")" : "n/a";
+    }
+
+    try {
+        if (!TestUtils.getBgfxStats || !TestUtils.writeTextFile) {
+            throw new Error("Performance mode requires the bgfx TestUtils statistics API.");
+        }
+        var graphicsApi = TestUtils.getGraphicsApiName();
+        if (graphicsApi === "WebGPU") {
+            throw new Error("Performance mode requires a bgfx-backed graphics API.");
+        }
+        TestUtils.updateSize(width, height);
+        TestUtils.setMSAASamples(0);
+        var engine = new BABYLON.NativeEngine();
+        engine.disableOfflineSupport = true;
+        var initialStats = TestUtils.getBgfxStats();
+        var results = [];
+        var sequence = Promise.resolve();
+        scenes.forEach(function (definition) {
+            sequence = sequence.then(function () {
+                return runScene(engine, definition).then(function (result) {
+                    results.push(result);
+                });
+            });
+        });
+        sequence.then(function () {
+            var report = {
+                schemaVersion: 1,
+                generatedAtUtc: new Date().toISOString(),
+                revision: options.performanceRevision || "unknown",
+                environment: {
+                    os: operatingSystem(),
+                    graphicsApi: graphicsApi,
+                    jsEngine: TestUtils.getJavaScriptEngineName(),
+                    configuration: options.performanceConfiguration || "unknown",
+                    headless: true,
+                    width: width,
+                    height: height,
+                    adapter: initialStats.renderer + " vendor=" + hexadecimal(initialStats.vendorId) +
+                        " device=" + hexadecimal(initialStats.deviceId),
+                    renderer: initialStats.renderer,
+                    vendorId: initialStats.vendorId,
+                    deviceId: initialStats.deviceId,
+                    enumeratedGpus: initialStats.gpus,
+                    gpuMemoryMaxBytes: nonNegative(initialStats.gpuMemoryMax)
+                },
+                settings: {
+                    warmupFrames: warmupFrames,
+                    measuredFrames: measuredFrames,
+                    repeatRuns: repeatRuns,
+                    sceneSource: "fixed synthetic scenes with no network assets"
+                },
+                notes: [
+                    "Report-only: no performance threshold is evaluated.",
+                    "Hosted-runner software rasterizers and shared virtual machines are noisy; compare base and head on the same runner allocation."
+                ],
+                scenes: results
+            };
+            var reportPath = resolveReportPath(reportName);
+            TestUtils.writeTextFile(reportPath, JSON.stringify(report, null, 2) + "\n");
+            console.log("Performance report: " + reportPath);
+            results.forEach(function (scene) {
+                console.log("  " + scene.name + ": CPU " + formatMetric(scene.metrics.cpuFrameMs) +
+                    " ms, GPU " + formatMetric(scene.metrics.gpuFrameMs) +
+                    " ms, draws " + formatMetric(scene.metrics.drawCalls));
+            });
+            engine.dispose();
+            TestUtils.exit(0);
+        }).catch(function (error) {
+            console.error("Performance run failed: " + (error.stack || error));
+            engine.dispose();
+            TestUtils.exit(1);
+        });
+    } catch (error) {
+        console.error("Performance initialization failed: " + (error.stack || error));
+        TestUtils.exit(1);
+    }
+})();

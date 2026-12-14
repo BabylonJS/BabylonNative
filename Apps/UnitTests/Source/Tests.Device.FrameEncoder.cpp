@@ -110,6 +110,28 @@ TEST(Device, FrameBufferMultisamplingTracksItsOwnTarget)
         Babylon::Plugins::TestUtils::Initialize(env, g_deviceConfig.Window);
         const auto testUtils = env.Global().Get("TestUtils").As<Napi::Object>();
         const auto setSamples = testUtils.Get("setMSAASamples").As<Napi::Function>();
+        const auto getStats = testUtils.Get("getBgfxStats").As<Napi::Function>();
+        const auto stats = getStats.Call(testUtils, {}).As<Napi::Object>();
+        EXPECT_TRUE(stats.Get("cpuTimeFrame").IsNumber());
+        EXPECT_TRUE(stats.Get("cpuTimeFrameNs").IsNumber() || stats.Get("cpuTimeFrameNs").IsNull());
+        EXPECT_TRUE(stats.Get("gpuTimeNs").IsNumber() || stats.Get("gpuTimeNs").IsNull());
+        EXPECT_TRUE(stats.Get("numDraw").IsNumber());
+        EXPECT_TRUE(stats.Get("textureMemoryUsed").IsNumber());
+        EXPECT_TRUE(stats.Get("renderer").IsString());
+        EXPECT_TRUE(stats.Get("gpus").IsArray());
+        const auto writeTextFile = testUtils.Get("writeTextFile").As<Napi::Function>();
+        EXPECT_THROW(writeTextFile.Call(testUtils, {}), Napi::Error);
+        EXPECT_THROW(
+            writeTextFile.Call(testUtils, {Napi::Number::New(env, 1), Napi::String::New(env, "data")}),
+            Napi::Error);
+        EXPECT_THROW(
+            writeTextFile.Call(testUtils, {Napi::String::New(env, ""), Napi::String::New(env, "data")}),
+            Napi::Error);
+        EXPECT_THROW(
+            writeTextFile.Call(
+                testUtils,
+                {Napi::String::New(env, std::string{"invalid\0name", 12}), Napi::String::New(env, "data")}),
+            Napi::Error);
 #endif
         for (const uint8_t samples : {0, 1, 2, 4, 8, 16})
         {

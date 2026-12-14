@@ -57,6 +57,42 @@ so tests can switch codecs without inheriting an incompatible decoder.
 GUI image loading shares the initial scene-readiness deadline; it does not
 consume shader-convergence ticks or advance the comparison frame.
 
+### Runtime performance report
+
+`--perf` runs four fixed, asset-free scenes covering PBR materials, many draw calls,
+shadows/post-processing, and particles. It warms each scene, measures repeated runs,
+and writes `Performance/runtime-performance.json` beside the Playground output.
+The report is advisory: it records medians, p90, ranges, standard deviation, and
+run-to-run coefficient of variation, but evaluates no regression limit. The mode
+requires a bgfx-backed graphics API; NativeWebGPU reports an unsupported-mode error.
+
+Windows D3D11:
+
+```powershell
+$revision = git rev-parse HEAD
+build\win32\Apps\Playground\RelWithDebInfo\Playground.exe --perf `
+  --perf-revision=$revision --perf-configuration=RelWithDebInfo
+```
+
+Linux OpenGL (use `VK_ICD_FILENAMES` and a Vulkan build for lavapipe):
+
+```sh
+xvfb-run --auto-servernum build/Linux/Apps/Playground/Playground \
+  --perf --perf-revision="$(git rev-parse HEAD)" --perf-configuration=RelWithDebInfo
+```
+
+Override the defaults with `--perf-warmup=N`, `--perf-frames=N`,
+`--perf-runs=N`, or `--perf-report=PATH`. Convert one report to Markdown, or
+compare separately collected base and head reports:
+
+```sh
+node .github/scripts/performance-report.mjs head.json --base base.json
+```
+
+Hosted runners commonly use software rasterizers on shared VMs. Their absolute
+numbers are noisy; only paired base/head results collected on the same runner
+allocation should inform a regression decision.
+
 The Playground app also features a "hot reload" capability on certain
 platforms (Win32 and UWP, for now). The current implementation is that 
 pressing a button (`R` at present, likely to be remapped to `F5` in the 

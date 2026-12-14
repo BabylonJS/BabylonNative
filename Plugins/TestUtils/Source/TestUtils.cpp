@@ -14,6 +14,7 @@
 
 #include <functional>
 #include <gsl/span>
+#include <limits>
 #include <memory>
 #include <sstream>
 
@@ -22,6 +23,23 @@
 
 namespace Babylon::Plugins::Internal
 {
+    namespace
+    {
+        Napi::Value TicksToNanoseconds(Napi::Env env, int64_t ticks, int64_t frequency)
+        {
+            if (frequency <= 0 || ticks < 0)
+            {
+                return env.Null();
+            }
+            return Napi::Number::New(env, static_cast<double>(ticks) * 1000000000.0 / static_cast<double>(frequency));
+        }
+
+        void SetInt64(Napi::Object& object, const char* name, int64_t value)
+        {
+            object.Set(name, Napi::Number::New(object.Env(), static_cast<double>(value)));
+        }
+    }
+
     Napi::Value TestUtils::GetGraphicsApiName(const Napi::CallbackInfo& info)
     {
         return Napi::Value::From(info.Env(), STRINGIZE(GRAPHICS_API));
@@ -35,6 +53,97 @@ namespace Babylon::Plugins::Internal
     Napi::Value TestUtils::GetPlatformName(const Napi::CallbackInfo& info)
     {
         return Napi::Value::From(info.Env(), STRINGIZE(BABYLON_NATIVE_PLATFORM));
+    }
+
+    Napi::Value TestUtils::GetBgfxStats(const Napi::CallbackInfo& info)
+    {
+        const auto* stats = bgfx::getStats();
+        const auto* caps = bgfx::getCaps();
+        if (stats == nullptr || caps == nullptr)
+        {
+            throw Napi::Error::New(info.Env(), "bgfx statistics are unavailable before graphics initialization.");
+        }
+
+        auto result = Napi::Object::New(info.Env());
+        SetInt64(result, "cpuTimeFrame", stats->cpuTimeFrame);
+        SetInt64(result, "cpuTimeBegin", stats->cpuTimeBegin);
+        SetInt64(result, "cpuTimeEnd", stats->cpuTimeEnd);
+        SetInt64(result, "cpuTimerFreq", stats->cpuTimerFreq);
+        SetInt64(result, "gpuTimeBegin", stats->gpuTimeBegin);
+        SetInt64(result, "gpuTimeEnd", stats->gpuTimeEnd);
+        SetInt64(result, "gpuTimerFreq", stats->gpuTimerFreq);
+        SetInt64(result, "waitRender", stats->waitRender);
+        SetInt64(result, "waitSubmit", stats->waitSubmit);
+        result.Set("cpuTimeFrameNs", TicksToNanoseconds(info.Env(), stats->cpuTimeFrame, stats->cpuTimerFreq));
+        result.Set("cpuSubmitTimeNs", TicksToNanoseconds(info.Env(), stats->cpuTimeEnd - stats->cpuTimeBegin, stats->cpuTimerFreq));
+        result.Set("gpuTimeNs", TicksToNanoseconds(info.Env(), stats->gpuTimeEnd - stats->gpuTimeBegin, stats->gpuTimerFreq));
+        result.Set("waitRenderNs", TicksToNanoseconds(info.Env(), stats->waitRender, stats->cpuTimerFreq));
+        result.Set("waitSubmitNs", TicksToNanoseconds(info.Env(), stats->waitSubmit, stats->cpuTimerFreq));
+
+        result.Set("numDraw", Napi::Number::New(info.Env(), stats->numDraw));
+        result.Set("numCompute", Napi::Number::New(info.Env(), stats->numCompute));
+        result.Set("numBlit", Napi::Number::New(info.Env(), stats->numBlit));
+        result.Set("numDynamicIndexBuffers", Napi::Number::New(info.Env(), stats->numDynamicIndexBuffers));
+        result.Set("numDynamicVertexBuffers", Napi::Number::New(info.Env(), stats->numDynamicVertexBuffers));
+        result.Set("numIndexBuffers", Napi::Number::New(info.Env(), stats->numIndexBuffers));
+        result.Set("numVertexBuffers", Napi::Number::New(info.Env(), stats->numVertexBuffers));
+        result.Set("numTextures", Napi::Number::New(info.Env(), stats->numTextures));
+        SetInt64(result, "textureMemoryUsed", stats->textureMemoryUsed);
+        SetInt64(result, "renderTargetMemoryUsed", stats->rtMemoryUsed);
+        result.Set("transientVertexBufferUsed", Napi::Number::New(info.Env(), stats->transientVbUsed));
+        result.Set("transientIndexBufferUsed", Napi::Number::New(info.Env(), stats->transientIbUsed));
+        SetInt64(result, "gpuMemoryMax", stats->gpuMemoryMax);
+        SetInt64(result, "gpuMemoryUsed", stats->gpuMemoryUsed);
+        result.Set("width", Napi::Number::New(info.Env(), stats->width));
+        result.Set("height", Napi::Number::New(info.Env(), stats->height));
+
+        result.Set("renderer", Napi::String::New(info.Env(), bgfx::getRendererName(caps->rendererType)));
+        result.Set("vendorId", Napi::Number::New(info.Env(), caps->vendorId));
+        result.Set("deviceId", Napi::Number::New(info.Env(), caps->deviceId));
+        auto gpus = Napi::Array::New(info.Env(), caps->numGPUs);
+        for (uint32_t index = 0; index < caps->numGPUs; ++index)
+        {
+            auto gpu = Napi::Object::New(info.Env());
+            gpu.Set("vendorId", Napi::Number::New(info.Env(), caps->gpu[index].vendorId));
+            gpu.Set("deviceId", Napi::Number::New(info.Env(), caps->gpu[index].deviceId));
+            gpus[index] = gpu;
+        }
+        result.Set("gpus", gpus);
+        return result;
+    }
+
+    void TestUtils::WriteTextFile(const Napi::CallbackInfo& info)
+    {
+        if (info.Length() < 2 || !info[0].IsString() || !info[1].IsString())
+        {
+            throw Napi::TypeError::New(info.Env(), "writeTextFile requires filename and contents strings.");
+        }
+
+        const auto filename = info[0].As<Napi::String>().Utf8Value();
+        const auto contents = info[1].As<Napi::String>().Utf8Value();
+        if (filename.empty() || filename.find('\0') != std::string::npos)
+        {
+            throw Napi::RangeError::New(info.Env(), "writeTextFile requires a non-empty filename without NUL characters.");
+        }
+        if (contents.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+        {
+            throw Napi::RangeError::New(info.Env(), "writeTextFile contents exceed the supported size.");
+        }
+
+        bx::FilePath filepath(filename.c_str());
+        bx::makeAll(bx::FilePath(filepath.getPath()));
+        bx::FileWriter writer;
+        bx::Error error;
+        if (!writer.open(filepath, false, &error))
+        {
+            throw Napi::Error::New(info.Env(), "Unable to open text report for writing: " + filename);
+        }
+        bx::write(&writer, contents.data(), static_cast<int32_t>(contents.size()), &error);
+        writer.close();
+        if (!error.isOk())
+        {
+            throw Napi::Error::New(info.Env(), "Unable to write text report: " + filename);
+        }
     }
 
     void TestUtils::SetMSAASamples(const Napi::CallbackInfo& info)
