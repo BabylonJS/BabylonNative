@@ -53,6 +53,8 @@ namespace Babylon
         {
             if constexpr (HasSafeDispatchFunction<T>::value)
             {
+                static_assert(std::is_convertible_v<decltype(dispatcher.CreateSafeDispatchFunction()), DispatchFunctionT>,
+                    "CreateSafeDispatchFunction must return a callable convertible to ScriptLoader::DispatchFunctionT");
                 return dispatcher.CreateSafeDispatchFunction();
             }
             else
