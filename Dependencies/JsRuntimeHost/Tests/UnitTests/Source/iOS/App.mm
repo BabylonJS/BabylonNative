@@ -11,9 +11,9 @@ namespace
 
     bool WriteResult(NSString* result)
     {
-        NSURL* documentsDirectory = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory
-                                                                            inDomains:NSUserDomainMask] firstObject];
-        NSURL* resultURL = [documentsDirectory URLByAppendingPathComponent:ResultFileName];
+        NSURL* cachesDirectory = [[[NSFileManager defaultManager] URLsForDirectory:NSCachesDirectory
+                                                                         inDomains:NSUserDomainMask] firstObject];
+        NSURL* resultURL = [cachesDirectory URLByAppendingPathComponent:ResultFileName];
         NSError* error{};
         if (![result writeToURL:resultURL atomically:YES encoding:NSUTF8StringEncoding error:&error])
         {

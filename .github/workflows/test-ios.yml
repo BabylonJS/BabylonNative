@@ -48,8 +48,14 @@ jobs:
           echo "Simulator launch exit status: $status"
           cat "test-results/$name.stdout.log"
           cat "test-results/$name.stderr.log" >&2
-          data_container="$(gtimeout 120s xcrun simctl get_app_container "$SIMULATOR" "$application" data)"
-          result_file="$data_container/Documents/test-result.txt"
+          container_status=0
+          data_container="$(gtimeout 120s xcrun simctl get_app_container "$SIMULATOR" "$application" data)" \
+            || container_status=$?
+          if [[ "$container_status" -ne 0 ]]; then
+            echo "::error::Failed to locate the iOS test app data container (exit status: $container_status)"
+            exit 1
+          fi
+          result_file="$data_container/Library/Caches/test-result.txt"
           if [[ ! -f "$result_file" ]]; then
             echo "::error::The iOS test app exited without writing its result"
             exit 1
