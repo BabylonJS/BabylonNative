@@ -20,7 +20,6 @@ async function nextFrame(): Promise<void> {
 
 async function runRepeatedSceneLoadUnloadCycle(cycle: number): Promise<void> {
   const scene = new Scene(engine);
-  let texture: RawTexture | undefined;
 
   try {
     const camera = new FreeCamera(`camera-${cycle}`, new Vector3(0, 1, -6), scene);
@@ -37,7 +36,7 @@ async function runRepeatedSceneLoadUnloadCycle(cycle: number): Promise<void> {
       pixels[offset + 2] = cycle % 2 === 0 ? 64 : 192;
       pixels[offset + 3] = 255;
     }
-    texture = RawTexture.CreateRGBATexture(pixels, 64, 64, scene, false, false);
+    const texture = RawTexture.CreateRGBATexture(pixels, 64, 64, scene, false, false);
 
     const box = MeshBuilder.CreateBox(`box-${cycle}`, { size: 1.5 }, scene);
     const boxMaterial = new StandardMaterial(`box-material-${cycle}`, scene);
@@ -58,7 +57,6 @@ async function runRepeatedSceneLoadUnloadCycle(cycle: number): Promise<void> {
 
     captureActiveResourceStats();
   } finally {
-    texture?.dispose();
     scene.dispose();
   }
 }
