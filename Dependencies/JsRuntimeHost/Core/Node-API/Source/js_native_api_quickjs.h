@@ -34,7 +34,6 @@ struct napi_env__ {
   JSValue has_own_property_function = JS_UNDEFINED;
   napi_shared::PropertyNameIntrinsics property_name_intrinsics{};
   napi_shared::WeakMapIntrinsics type_tag_intrinsics{};
-  napi_shared::WeakMapIntrinsics wrapper_intrinsics{};
 
   const std::thread::id thread_id{std::this_thread::get_id()};
 

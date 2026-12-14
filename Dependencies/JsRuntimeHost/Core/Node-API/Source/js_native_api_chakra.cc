@@ -737,6 +737,7 @@ napi_status napi_check_object_type_tag(napi_env env, napi_value object,
     napi_clear_last_error(env);
     return napi_ok;
 }
+
 napi_status napi_set_property(napi_env env,
                               napi_value object,
                               napi_value key,

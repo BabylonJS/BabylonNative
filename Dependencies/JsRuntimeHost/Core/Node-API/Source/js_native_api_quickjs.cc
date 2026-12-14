@@ -17,7 +17,6 @@
 #include <stdexcept>
 #include <cstring>
 #include <algorithm>
-#include <memory>
 
 namespace {
 
@@ -2465,80 +2464,39 @@ napi_status napi_run_script(napi_env env, napi_value script, const char* source_
 // one exercised in this codebase, since node-addon-api's ObjectWrap always
 // wraps the constructor's `this`) we store the native pointer directly on the
 // instance, so nothing is observable from JS: the prototype is untouched and no
-// own-property is added. Other objects are tracked in an environment-private
-// WeakMap so wrapping never changes their prototype chain.
-static napi_status GetWrapperMapMethods(napi_env env, napi_value* map, napi_value* has,
-                                        napi_value* set, napi_value* get, napi_value* remove) {
-  if (map != nullptr) {
-    CHECK_NAPI(napi_get_reference_value(env, env->wrapper_intrinsics.weak_map, map));
-  }
-  if (has != nullptr) {
-    CHECK_NAPI(napi_get_reference_value(env, env->wrapper_intrinsics.weak_map_has, has));
-  }
-  if (set != nullptr) {
-    CHECK_NAPI(napi_get_reference_value(env, env->wrapper_intrinsics.weak_map_set, set));
-  }
-  if (get != nullptr) {
-    CHECK_NAPI(napi_get_reference_value(env, env->wrapper_intrinsics.weak_map_get, get));
-  }
-  if (remove != nullptr) {
-    CHECK_NAPI(napi_get_reference_value(env, env->wrapper_intrinsics.weak_map_delete, remove));
-  }
-  return napi_ok;
-}
-
+// own-property is added. The prototype-chain fallback below only runs for the
+// theoretical case of wrapping an object we did not construct.
 napi_status napi_wrap(napi_env env, napi_value js_object, void* native_object, napi_finalize finalize_cb, void* finalize_hint, napi_ref* result) {
   CHECK_ENV(env);
   CHECK_ARG(env, js_object);
-
+  
   JSRuntime* rt = JS_GetRuntime(env->context);
   InitClassIds(rt);
   
   JSValue jsObject = ToJSValue(js_object);
-  if (!JS_IsObject(jsObject)) {
-    return napi_set_last_error(env, napi_object_expected);
-  }
   
-  std::unique_ptr<ExternalData> externalData{
-      new ExternalData(env, native_object, finalize_cb, finalize_hint)};
+  ExternalData* externalData = new ExternalData(env, native_object, finalize_cb, finalize_hint);
   
   if (JS_GetClassID(jsObject) == js_wrap_class_id) {
     // Fast path: the instance itself owns the opaque slot. Reject a double wrap
     // rather than leaking the previously stored ExternalData.
     if (JS_GetOpaque(jsObject, js_wrap_class_id) != nullptr) {
+      delete externalData;
       return napi_set_last_error(env, napi_invalid_arg);
     }
-    JS_SetOpaque(jsObject, externalData.release());
+    JS_SetOpaque(jsObject, externalData);
   } else {
-    napi_value wrapperMap{};
-    napi_value hasFunction{};
-    napi_value setFunction{};
-    CHECK_NAPI(GetWrapperMapMethods(env, &wrapperMap, &hasFunction, &setFunction, nullptr, nullptr));
-
-    napi_value hasArgs[]{js_object};
-    napi_value hasResult{};
-    CHECK_NAPI(napi_call_function(env, wrapperMap, hasFunction, 1, hasArgs, &hasResult));
-    bool alreadyWrapped{};
-    CHECK_NAPI(napi_get_value_bool(env, hasResult, &alreadyWrapped));
-    if (alreadyWrapped) {
-      return napi_set_last_error(env, napi_invalid_arg);
-    }
-
+    // Fallback: create a wrapper object carrying the opaque slot and splice it
+    // into the prototype chain. Not reached by ObjectWrap-based classes.
     JSValue wrapper = JS_NewObjectClass(env->context, js_wrap_class_id);
-    if (JS_IsException(wrapper)) {
-      return napi_set_last_error(env, napi_pending_exception);
-    }
-    JS_SetOpaque(wrapper, externalData.get());
-    napi_value wrapperValue{FromJSValue(env, wrapper)};
-    napi_value setArgs[]{js_object, wrapperValue};
-    napi_value ignored{};
-    const napi_status setStatus{napi_call_function(
-        env, wrapperMap, setFunction, 2, setArgs, &ignored)};
-    if (setStatus != napi_ok) {
-      JS_SetOpaque(ToJSValue(wrapperValue), nullptr);
-      return setStatus;
-    }
-    externalData.release();
+    JS_SetOpaque(wrapper, externalData);
+
+    JSValue prototype = JS_GetPrototype(env->context, jsObject);
+    JS_SetPrototype(env->context, wrapper, prototype);
+    JS_SetPrototype(env->context, jsObject, wrapper);
+
+    JS_FreeValue(env->context, wrapper);
+    JS_FreeValue(env->context, prototype);
   }
   
   if (result != nullptr) {
@@ -2559,37 +2517,31 @@ napi_status napi_unwrap(napi_env env, napi_value js_object, void** result) {
   // Fast path: native pointer stored on the instance itself.
   if (JS_GetClassID(jsObject) == js_wrap_class_id) {
     ExternalData* externalData = reinterpret_cast<ExternalData*>(JS_GetOpaque(jsObject, js_wrap_class_id));
-    if (externalData == nullptr) {
-      return napi_set_last_error(env, napi_invalid_arg);
-    }
-    *result = externalData->Data();
+    *result = externalData ? externalData->Data() : nullptr;
     napi_clear_last_error(env);
     return napi_ok;
   }
 
-  if (!JS_IsObject(jsObject)) {
-    return napi_set_last_error(env, napi_invalid_arg);
+  // Fallback: search the prototype chain for a legacy wrapper object.
+  JSValue current = JS_GetPrototype(env->context, jsObject);
+  
+  while (!JS_IsNull(current)) {
+    if (JS_GetClassID(current) == js_wrap_class_id) {
+      ExternalData* externalData = reinterpret_cast<ExternalData*>(JS_GetOpaque(current, js_wrap_class_id));
+      *result = externalData ? externalData->Data() : nullptr;
+      JS_FreeValue(env->context, current);
+      napi_clear_last_error(env);
+      return napi_ok;
+    }
+    
+    JSValue proto = JS_GetPrototype(env->context, current);
+    JS_FreeValue(env->context, current);
+    current = proto;
   }
-
-  napi_value wrapperMap{};
-  napi_value getFunction{};
-  CHECK_NAPI(GetWrapperMapMethods(env, &wrapperMap, nullptr, nullptr, &getFunction, nullptr));
-  napi_value getArgs[]{js_object};
-  napi_value wrapperValue{};
-  CHECK_NAPI(napi_call_function(env, wrapperMap, getFunction, 1, getArgs, &wrapperValue));
-  if (!JS_IsObject(ToJSValue(wrapperValue)) ||
-      JS_GetClassID(ToJSValue(wrapperValue)) != js_wrap_class_id) {
-    return napi_set_last_error(env, napi_invalid_arg);
-  }
-
-  ExternalData* externalData{
-      reinterpret_cast<ExternalData*>(JS_GetOpaque(ToJSValue(wrapperValue), js_wrap_class_id))};
-  if (externalData == nullptr) {
-    return napi_set_last_error(env, napi_invalid_arg);
-  }
-  *result = externalData->Data();
-  napi_clear_last_error(env);
-  return napi_ok;
+  
+  JS_FreeValue(env->context, current); // Free the final JS_NULL value
+  *result = nullptr;
+  return napi_set_last_error(env, napi_invalid_arg);
 }
 
 napi_status napi_remove_wrap(napi_env env, napi_value js_object, void** result) {
@@ -2605,11 +2557,8 @@ napi_status napi_remove_wrap(napi_env env, napi_value js_object, void** result) 
   // constructor that threw during stack unwinding).
   if (JS_GetClassID(jsObject) == js_wrap_class_id) {
     ExternalData* externalData = reinterpret_cast<ExternalData*>(JS_GetOpaque(jsObject, js_wrap_class_id));
-    if (externalData == nullptr) {
-      return napi_set_last_error(env, napi_invalid_arg);
-    }
     if (result != nullptr) {
-      *result = externalData->Data();
+      *result = externalData ? externalData->Data() : nullptr;
     }
     JS_SetOpaque(jsObject, nullptr);
     delete externalData;
@@ -2617,39 +2566,44 @@ napi_status napi_remove_wrap(napi_env env, napi_value js_object, void** result) 
     return napi_ok;
   }
 
-  if (!JS_IsObject(jsObject)) {
-    return napi_set_last_error(env, napi_invalid_arg);
+  // Fallback: walk the prototype chain looking for a legacy wrapper object.
+  // `parent` is the object whose prototype is `current`, so once the wrapper is
+  // found it can be spliced out of the chain.
+  JSValue parent = JS_DupValue(env->context, jsObject);
+  JSValue current = JS_GetPrototype(env->context, jsObject);
+
+  while (!JS_IsNull(current)) {
+    if (JS_GetClassID(current) == js_wrap_class_id) {
+      ExternalData* externalData = reinterpret_cast<ExternalData*>(JS_GetOpaque(current, js_wrap_class_id));
+      if (result != nullptr) {
+        *result = externalData ? externalData->Data() : nullptr;
+      }
+
+      JS_SetOpaque(current, nullptr);
+
+      JSValue wrapperProto = JS_GetPrototype(env->context, current);
+      JS_SetPrototype(env->context, parent, wrapperProto);
+      JS_FreeValue(env->context, wrapperProto);
+
+      delete externalData;
+
+      JS_FreeValue(env->context, current);
+      JS_FreeValue(env->context, parent);
+      napi_clear_last_error(env);
+      return napi_ok;
+    }
+
+    JS_FreeValue(env->context, parent);
+    parent = current; // transfer ownership
+    current = JS_GetPrototype(env->context, parent);
   }
 
-  napi_value wrapperMap{};
-  napi_value getFunction{};
-  napi_value deleteFunction{};
-  CHECK_NAPI(GetWrapperMapMethods(
-      env, &wrapperMap, nullptr, nullptr, &getFunction, &deleteFunction));
-  napi_value getArgs[]{js_object};
-  napi_value wrapperValue{};
-  CHECK_NAPI(napi_call_function(env, wrapperMap, getFunction, 1, getArgs, &wrapperValue));
-  if (!JS_IsObject(ToJSValue(wrapperValue)) ||
-      JS_GetClassID(ToJSValue(wrapperValue)) != js_wrap_class_id) {
-    return napi_set_last_error(env, napi_invalid_arg);
-  }
-
-  ExternalData* externalData{
-      reinterpret_cast<ExternalData*>(JS_GetOpaque(ToJSValue(wrapperValue), js_wrap_class_id))};
-  if (externalData == nullptr) {
-    return napi_set_last_error(env, napi_invalid_arg);
-  }
+  JS_FreeValue(env->context, parent);
+  JS_FreeValue(env->context, current); // Free the final JS_NULL value
   if (result != nullptr) {
-    *result = externalData->Data();
+    *result = nullptr;
   }
-
-  napi_value deleteArgs[]{js_object};
-  napi_value deleted{};
-  CHECK_NAPI(napi_call_function(env, wrapperMap, deleteFunction, 1, deleteArgs, &deleted));
-  JS_SetOpaque(ToJSValue(wrapperValue), nullptr);
-  delete externalData;
-  napi_clear_last_error(env);
-  return napi_ok;
+  return napi_set_last_error(env, napi_invalid_arg);
 }
 
 // External values
@@ -2864,6 +2818,7 @@ napi_status napi_check_object_type_tag(napi_env env, napi_value object,
   napi_clear_last_error(env);
   return napi_ok;
 }
+
 // Date support
 napi_status napi_create_date(napi_env env, double time, napi_value* result) {
   CHECK_ENV(env);

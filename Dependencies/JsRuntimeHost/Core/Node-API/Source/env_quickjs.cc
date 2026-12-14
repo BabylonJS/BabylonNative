@@ -98,28 +98,19 @@ namespace Napi
             JS_FreeValue(context, hasOwnProperty);
             throw std::runtime_error{"Napi::Attach: failed to create the intrinsic context"};
         }
-        napi_status typeTagStatus{};
-        napi_status wrapperStatus{};
         env_ptr->context = env_ptr->intrinsic_context;
         env_ptr->current_context = env_ptr->intrinsic_context;
-        typeTagStatus = napi_shared::CaptureWeakMapIntrinsics(env_ptr.get(), env_ptr->type_tag_intrinsics);
-        if (typeTagStatus == napi_ok)
-        {
-            wrapperStatus = napi_shared::CaptureWeakMapIntrinsics(env_ptr.get(), env_ptr->wrapper_intrinsics);
-            if (wrapperStatus != napi_ok)
-            {
-                napi_shared::ReleaseWeakMapIntrinsics(env_ptr.get(), env_ptr->type_tag_intrinsics);
-            }
-        }
+        const napi_status typeTagStatus{
+            napi_shared::CaptureWeakMapIntrinsics(env_ptr.get(), env_ptr->type_tag_intrinsics)};
         env_ptr->context = context;
         env_ptr->current_context = context;
-        if (typeTagStatus != napi_ok || wrapperStatus != napi_ok)
+        if (typeTagStatus != napi_ok)
         {
             handleScope.Close();
             JS_FreeContext(env_ptr->intrinsic_context);
             napi_shared::ReleasePropertyNameIntrinsics(env_ptr.get(), env_ptr->property_name_intrinsics);
             JS_FreeValue(context, hasOwnProperty);
-            throw std::runtime_error{"Napi::Attach: failed to capture WeakMap intrinsics"};
+            throw std::runtime_error{"Napi::Attach: failed to capture type-tag intrinsics"};
         }
 
         return {env_ptr.release()};
@@ -130,13 +121,11 @@ namespace Napi
         napi_env env_ptr{env};
         if (env_ptr)
         {
-            napi_status typeTagStatus{napi_ok};
-            napi_status wrapperStatus{napi_ok};
-            typeTagStatus = napi_shared::ReleaseWeakMapIntrinsics(env_ptr, env_ptr->type_tag_intrinsics);
-            wrapperStatus = napi_shared::ReleaseWeakMapIntrinsics(env_ptr, env_ptr->wrapper_intrinsics);
+            const napi_status typeTagStatus{
+                napi_shared::ReleaseWeakMapIntrinsics(env_ptr, env_ptr->type_tag_intrinsics)};
             const napi_status propertyNameStatus{
                 napi_shared::ReleasePropertyNameIntrinsics(env_ptr, env_ptr->property_name_intrinsics)};
-            if (typeTagStatus != napi_ok || wrapperStatus != napi_ok || propertyNameStatus != napi_ok)
+            if (typeTagStatus != napi_ok || propertyNameStatus != napi_ok)
             {
                 throw std::runtime_error{"Napi::Detach: failed to release Node-API intrinsics"};
             }

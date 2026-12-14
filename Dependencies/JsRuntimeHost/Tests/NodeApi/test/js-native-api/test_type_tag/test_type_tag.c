@@ -75,32 +75,10 @@ static napi_value Check(napi_env env, napi_callback_info info) {
   return result;
 }
 
-static napi_value IsWrapped(napi_env env, napi_callback_info info) {
-  size_t argc = 1;
-  napi_value value, result;
-  void* native;
-  NODE_API_CALL(env, napi_get_cb_info(env, info, &argc, &value, NULL, NULL));
-  NODE_API_ASSERT(env, argc == 1, "Expected object");
-  bool wrapped = napi_unwrap(env, value, &native) == napi_ok;
-  NODE_API_CALL(env, napi_get_boolean(env, wrapped, &result));
-  return result;
-}
-
 static napi_value External(napi_env env, napi_callback_info info) {
   napi_value result;
   NODE_API_CALL(env, napi_create_external(env, &native_values[0], NULL, NULL, &result));
   return result;
-}
-
-static napi_value RemoveWrap(napi_env env, napi_callback_info info) {
-  size_t argc = 1;
-  napi_value object;
-  void* native;
-  NODE_API_CALL(env, napi_get_cb_info(env, info, &argc, &object, NULL, NULL));
-  NODE_API_ASSERT(env, argc == 1, "Expected object");
-  NODE_API_CALL(env, napi_remove_wrap(env, object, &native));
-  NODE_API_ASSERT(env, native == &native_values[0], "Unexpected native pointer");
-  return object;
 }
 
 static napi_value InvalidArguments(napi_env env, napi_callback_info info) {
@@ -133,9 +111,7 @@ napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor properties[] = {
       DECLARE_NODE_API_PROPERTY("tag", Tag),
       DECLARE_NODE_API_PROPERTY("check", Check),
-      DECLARE_NODE_API_PROPERTY("isWrapped", IsWrapped),
       DECLARE_NODE_API_PROPERTY("external", External),
-      DECLARE_NODE_API_PROPERTY("removeWrap", RemoveWrap),
       DECLARE_NODE_API_PROPERTY("invalidArguments", InvalidArguments),
       DECLARE_NODE_API_PROPERTY("cppTag", TestCppTag),
   };

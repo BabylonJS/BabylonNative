@@ -38,7 +38,6 @@ namespace Napi
         napi_status typeTagStatus{};
         {
             ContextScope scope{env_ptr.get(), env_ptr->intrinsic_context};
-            env_ptr->init_own_property_descriptor_function();
             typeTagStatus = napi_shared::CaptureWeakMapIntrinsics(env_ptr.get(), env_ptr->type_tag_intrinsics);
         }
         if (typeTagStatus != napi_ok)
@@ -56,8 +55,8 @@ namespace Napi
     void Detach(Napi::Env env)
     {
         napi_env env_ptr{env};
-        napi_status typeTagStatus{napi_ok};
-        typeTagStatus = napi_shared::ReleaseWeakMapIntrinsics(env_ptr, env_ptr->type_tag_intrinsics);
+        const napi_status typeTagStatus{
+            napi_shared::ReleaseWeakMapIntrinsics(env_ptr, env_ptr->type_tag_intrinsics)};
         const napi_status propertyNameStatus{
             napi_shared::ReleasePropertyNameIntrinsics(env_ptr, env_ptr->property_name_intrinsics)};
         if (typeTagStatus != napi_ok || propertyNameStatus != napi_ok)

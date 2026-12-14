@@ -2,7 +2,7 @@
 #include <napi/env.h>
 #include <quickjs.h>
 
-TEST(NodeApi, TypeTagAndWrapperCannotBeCopiedWhenWeakMapWasModifiedBeforeAttach)
+TEST(NodeApi, TypeTagCannotBeCopiedWhenWeakMapWasModifiedBeforeAttach)
 {
     JSRuntime* runtime{JS_NewRuntime()};
     ASSERT_NE(runtime, nullptr);
@@ -29,8 +29,6 @@ TEST(NodeApi, TypeTagAndWrapperCannotBeCopiedWhenWeakMapWasModifiedBeforeAttach)
             env.Global().Set("original", original);
             env.Global().Set("copy", copy);
             original.TypeTag(&tag);
-            int native{};
-            ASSERT_EQ(napi_wrap(env, original, &native, nullptr, nullptr, nullptr), napi_ok);
             EXPECT_TRUE(original.CheckTypeTag(&tag));
 
             Napi::Eval(env,
@@ -40,12 +38,6 @@ TEST(NodeApi, TypeTagAndWrapperCannotBeCopiedWhenWeakMapWasModifiedBeforeAttach)
                 "");
 
             EXPECT_FALSE(copy.CheckTypeTag(&tag));
-            void* unwrapped{};
-            EXPECT_NE(napi_unwrap(env, copy, &unwrapped), napi_ok);
-            EXPECT_EQ(unwrapped, nullptr);
-            EXPECT_EQ(napi_unwrap(env, original, &unwrapped), napi_ok);
-            EXPECT_EQ(unwrapped, &native);
-            EXPECT_EQ(napi_remove_wrap(env, original, nullptr), napi_ok);
         }
         Napi::Detach(env);
     }

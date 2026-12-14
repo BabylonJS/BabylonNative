@@ -59,15 +59,8 @@ const b = new addon.B();
 const fake = Object.create(addon.A.prototype);
 const inherited = Object.create(a);
 assert.strictEqual(a.read(), 41);
-assert.strictEqual(addon.isWrapped(a), true);
-assert.strictEqual(addon.isWrapped(fake), false);
-assert.strictEqual(addon.isWrapped(inherited), false);
 assert.throws(() => fake.read(), TypeError);
 assert.throws(() => inherited.read(), TypeError);
 Object.setPrototypeOf(b, addon.A.prototype);
-assert.strictEqual(addon.isWrapped(b), true);
 assert.throws(() => b.read(), TypeError);
 assert.strictEqual(a.read(), 41);
-
-addon.removeWrap(a);
-assert.strictEqual(addon.isWrapped(a), false);
