@@ -14,7 +14,6 @@
 #include <chrono>
 #include <cstring>
 #include <cstdlib>
-#include <exception>
 #include <future>
 #include <iostream>
 #include <map>
@@ -523,8 +522,8 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
         completion->ScriptIsDone.set_value();
     });
 
-    // This dispatch is ordered after both LoadScript calls. Follow it with a runtime turn so the
-    // ScriptLoader callback wrapper has completed its task before any bounded wait can return.
+    // ScriptLoader continuations borrow runtime, so do not time out this wait. The final dispatch
+    // is ordered after both loads; a following runtime turn ensures its callback wrapper completed.
     completion->ScriptIsDone.get_future().get();
     runtime.Dispatch([completion](Napi::Env) {
         completion->LoaderIsDrained.set_value();
@@ -532,21 +531,51 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
     completion->LoaderIsDrained.get_future().get();
 
     auto sceneIsReadyFuture = completion->SceneIsReady.get_future();
-    auto disposeScene = [&runtime]() {
-        auto disposed = std::make_shared<std::promise<void>>();
-        auto disposedFuture = disposed->get_future();
-        runtime.Dispatch([disposed](Napi::Env env) {
+    struct DisposalState
+    {
+        std::promise<void> Started;
+        std::promise<std::string> Finished;
+    };
+
+    auto disposeScene = [&device, &runtime]() {
+        auto disposal = std::make_shared<DisposalState>();
+        auto startedFuture = disposal->Started.get_future();
+        auto finishedFuture = disposal->Finished.get_future();
+        runtime.Dispatch([disposal](Napi::Env env) {
+            disposal->Started.set_value();
             try
             {
-                env.Global().Get("disposeComprehensiveGLSL").As<Napi::Function>().Call(env.Global(), {});
-                disposed->set_value();
+                auto global = env.Global();
+                auto disposer = global.Get("disposeComprehensiveGLSL");
+                if (disposer.IsFunction())
+                {
+                    disposer.As<Napi::Function>().Call(global, {});
+                }
+                disposal->Finished.set_value({});
+            }
+            catch (const Napi::Error& error)
+            {
+                disposal->Finished.set_value(Napi::GetErrorString(error));
+            }
+            catch (const std::exception& error)
+            {
+                disposal->Finished.set_value(error.what());
             }
             catch (...)
             {
-                disposed->set_exception(std::current_exception());
+                disposal->Finished.set_value("Unknown cleanup error");
             }
         });
-        disposedFuture.get();
+
+        startedFuture.get();
+        while (finishedFuture.wait_for(16ms) != std::future_status::ready)
+        {
+            // Scene rendering has stopped; these host frames only let synchronous engine disposal
+            // drain backend work while the runtime callback completes.
+            device.StartRenderingCurrentFrame();
+            device.FinishRenderingCurrentFrame();
+        }
+        return finishedFuture.get();
     };
 
     const auto deadline = std::chrono::steady_clock::now() + 30s;
@@ -556,14 +585,15 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
         device.StartRenderingCurrentFrame();
     }
 
-    const auto sceneIsReadyStatus = sceneIsReadyFuture.wait_for(0s);
-    if (sceneIsReadyStatus != std::future_status::ready)
-    {
-        disposeScene();
-    }
     device.FinishRenderingCurrentFrame();
 
-    ASSERT_EQ(sceneIsReadyStatus, std::future_status::ready) << "Timed out while compiling the comprehensive GLSL shaders";
+    const auto sceneIsReadyStatus = sceneIsReadyFuture.wait_for(0s);
+    const auto disposalError = disposeScene();
+
+    ASSERT_EQ(sceneIsReadyStatus, std::future_status::ready)
+        << "Timed out while compiling the comprehensive GLSL shaders"
+        << (disposalError.empty() ? "" : "\nCleanup error: " + disposalError);
+    EXPECT_TRUE(disposalError.empty()) << "Failed to dispose the comprehensive GLSL test: " << disposalError;
     const std::string compilationError = sceneIsReadyFuture.get();
     EXPECT_TRUE(compilationError.empty()) << compilationError;
 }

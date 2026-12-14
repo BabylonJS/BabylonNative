@@ -1054,7 +1054,6 @@ let completed = false;
 const complete = (compilationError?: string) => {
     if (!completed) {
         completed = true;
-        dispose();
         setSceneReady(compilationError);
     }
 };
