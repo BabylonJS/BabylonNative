@@ -130,7 +130,9 @@ jobs:
       - name: Rebuild ExternalTexture tests for real Metal
         if: inputs.real-metal-external-texture-tests && !inputs.nativewebgpu
         run: |
-          cmake -S . -B build/macOS -D BABYLON_NATIVE_TESTS_USE_NOOP_METAL_DEVICE=OFF
+          cmake -S . -B build/macOS \
+            -D BABYLON_NATIVE_TESTS_USE_NOOP_METAL_DEVICE=OFF \
+            -D BABYLON_NATIVE_TESTS_RUN_METAL_EXTERNAL_TEXTURE_ARRAYS=ON
           cmake --build build/macOS --target UnitTests --config RelWithDebInfo
 
       - name: Run ExternalTexture array tests on real Metal
