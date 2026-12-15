@@ -48,6 +48,10 @@ jobs:
           echo "Simulator launch exit status: $status"
           cat "test-results/$name.stdout.log"
           cat "test-results/$name.stderr.log" >&2
+          if [[ "$status" -ne 0 ]]; then
+            echo "::error::simctl launch failed (exit status: $status)"
+            exit 1
+          fi
           container_status=0
           data_container="$(gtimeout 120s xcrun simctl get_app_container "$SIMULATOR" "$application" data)" \
             || container_status=$?
@@ -69,7 +73,6 @@ jobs:
             exit 1
           fi
           echo "iOS test result: $result"
-          test "$status" -eq 0
           test "$result" -eq 0
       - name: Collect iOS failure diagnostics
         if: ${{ failure() && steps.simulator.outputs.udid != '' }}

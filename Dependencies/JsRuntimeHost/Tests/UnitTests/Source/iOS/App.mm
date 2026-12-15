@@ -13,11 +13,25 @@ namespace
     {
         NSURL* cachesDirectory = [[[NSFileManager defaultManager] URLsForDirectory:NSCachesDirectory
                                                                          inDomains:NSUserDomainMask] firstObject];
+        if (cachesDirectory == nil)
+        {
+            std::cerr << "Failed to locate the test result cache directory" << std::endl;
+            return false;
+        }
+
         NSURL* resultURL = [cachesDirectory URLByAppendingPathComponent:ResultFileName];
+        if (resultURL == nil)
+        {
+            std::cerr << "Failed to create the test result URL" << std::endl;
+            return false;
+        }
+
         NSError* error{};
         if (![result writeToURL:resultURL atomically:YES encoding:NSUTF8StringEncoding error:&error])
         {
-            std::cerr << "Failed to write test result: " << error.localizedDescription.UTF8String << std::endl;
+            const char* errorDescription = error == nil ? nullptr : error.localizedDescription.UTF8String;
+            std::cerr << "Failed to write test result: "
+                      << (errorDescription == nullptr ? "unknown error" : errorDescription) << std::endl;
             std::cerr.flush();
             return false;
         }
