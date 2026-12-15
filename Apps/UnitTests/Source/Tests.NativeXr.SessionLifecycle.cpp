@@ -9,6 +9,7 @@
 
 #include <XR.h>
 #include <arcana/threading/task.h>
+#include <napi/env.h>
 #include <napi/napi.h>
 
 #include "../../../Plugins/NativeXr/Source/Constants.h"
@@ -87,6 +88,13 @@ namespace Babylon::Plugins
             std::lock_guard<std::mutex> lock{impl.m_sessionStateChangedCallbackMutex};
             return impl.m_isSessionActive;
         }
+
+#ifdef BABYLON_NATIVE_NATIVEXR_TEST_HOOKS
+        static void SetAfterSessionStateSnapshotHook(NativeXr::Impl& impl, std::function<void()> hook)
+        {
+            impl.m_afterSessionStateSnapshotTestHook = std::move(hook);
+        }
+#endif
     };
 }
 
@@ -855,7 +863,7 @@ TEST(NativeXrSessionLifecycle, XrSessionEndDispatchesEndEventWhenTextureDestroyT
 
             // Minimal JS NativeXRFrame constructor expected by XRFrame::New during XRSession construction.
             auto nativeObj = Babylon::JsRuntime::NativeObject::GetFromJavaScript(env);
-            nativeObj.Set("NativeXRFrame", env.RunScript("(function(nativeImpl) { this._nativeImpl = nativeImpl; })"));
+            nativeObj.Set("NativeXRFrame", Napi::Eval(env, "(function(nativeImpl) { this._nativeImpl = nativeImpl; })", "NativeXRFrame.js"));
 
             nativeXr.emplace(Babylon::Plugins::NativeXr::Initialize(env));
 
@@ -1000,6 +1008,136 @@ TEST(NativeXrSessionLifecycle, XrSessionEndDispatchesEndEventWhenTextureDestroyT
     EXPECT_EQ(session2EndListenerCalls.load(), 1);
 }
 
+TEST(NativeXrSessionLifecycle, XrSessionEndResolvesAndReportsExceptionWhenEndListenerThrows)
+{
+    ScopedFakeXrReset fakeXrGuard{};
+    Babylon::Graphics::Device device{g_deviceConfig};
+    device.StartRenderingCurrentFrame();
+    device.FinishRenderingCurrentFrame();
+
+    std::atomic<int> secondEndListenerCalls{0};
+    std::mutex unhandledErrorsMutex{};
+    std::vector<std::string> unhandledErrors{};
+    auto endOutcome = std::make_shared<TaskOutcome>();
+    auto secondEndOutcome = std::make_shared<TaskOutcome>();
+    std::optional<Babylon::Plugins::NativeXr> nativeXr{};
+
+    {
+        Babylon::AppRuntime::Options options{};
+        options.UnhandledExceptionHandler = [&](const Napi::Error& error) {
+            std::lock_guard<std::mutex> lock{unhandledErrorsMutex};
+            unhandledErrors.push_back(error.Message());
+        };
+        Babylon::AppRuntime runtime{options};
+
+        runtime.Dispatch([&](Napi::Env env) {
+            device.AddToJavaScript(env);
+
+            auto nativeObj = Babylon::JsRuntime::NativeObject::GetFromJavaScript(env);
+            nativeObj.Set("NativeXRFrame", Napi::Eval(env, "(function(nativeImpl) { this._nativeImpl = nativeImpl; })", "NativeXRFrame.js"));
+
+            nativeXr.emplace(Babylon::Plugins::NativeXr::Initialize(env));
+
+            auto xr = env.Global().Get("navigator").As<Napi::Object>().Get("xr").As<Napi::Object>();
+            auto xrRef = std::make_shared<Napi::ObjectReference>(Napi::Persistent(xr));
+            auto requestSession = xr.Get("requestSession").As<Napi::Function>();
+            auto sessionPromise = requestSession.Call(xr, {Napi::String::New(env, "immersive-vr"), Napi::Object::New(env)}).As<Napi::Object>();
+
+            auto onSession1Ready = Napi::Function::New(env, [&, env, xrRef](const Napi::CallbackInfo& info) {
+                auto jsSession = info[0].As<Napi::Object>();
+                auto addEventListener = jsSession.Get("addEventListener").As<Napi::Function>();
+
+                auto throwingListener1 = Napi::Eval(env, "(function() { throw new Error('first end listener failed'); })", "throwing-end-listener-1.js");
+                auto listener2 = Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                    secondEndListenerCalls.fetch_add(1);
+                    return cbInfo.Env().Undefined();
+                });
+                auto throwingListener3 = Napi::Eval(env, "(function() { throw new Error('third end listener failed'); })", "throwing-end-listener-3.js");
+
+                addEventListener.Call(jsSession, {Napi::String::New(env, "end"), throwingListener1});
+                addEventListener.Call(jsSession, {Napi::String::New(env, "end"), listener2});
+                addEventListener.Call(jsSession, {Napi::String::New(env, "end"), throwingListener3});
+
+                auto endPromise = jsSession.Get("end").As<Napi::Function>().Call(jsSession, {}).As<Napi::Object>();
+                auto startSecondSession = [&, env, xrRef]() {
+                    auto xrVal = xrRef->Value();
+                    auto reqFn = xrVal.Get("requestSession").As<Napi::Function>();
+                    auto session2Promise = reqFn.Call(xrVal, {Napi::String::New(env, "immersive-vr"), Napi::Object::New(env)}).As<Napi::Object>();
+                    auto onSession2Ready = Napi::Function::New(env, [&, env](const Napi::CallbackInfo& s2Info) {
+                        auto jsSession2 = s2Info[0].As<Napi::Object>();
+                        auto end2Promise = jsSession2.Get("end").As<Napi::Function>().Call(jsSession2, {}).As<Napi::Object>();
+                        end2Promise.Get("then").As<Napi::Function>().Call(
+                            end2Promise,
+                            {
+                                Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                                    secondEndOutcome->HasError = false;
+                                    secondEndOutcome->Settled.store(true);
+                                    return cbInfo.Env().Undefined();
+                                }),
+                                Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                                    secondEndOutcome->HasError = true;
+                                    secondEndOutcome->Settled.store(true);
+                                    return cbInfo.Env().Undefined();
+                                }),
+                            });
+                        return s2Info.Env().Undefined();
+                    });
+                    auto onSession2Error = Napi::Function::New(env, [&](const Napi::CallbackInfo& s2Err) {
+                        secondEndOutcome->HasError = true;
+                        secondEndOutcome->Settled.store(true);
+                        return s2Err.Env().Undefined();
+                    });
+                    session2Promise.Get("then").As<Napi::Function>().Call(session2Promise, {onSession2Ready, onSession2Error});
+                };
+
+                endPromise.Get("then").As<Napi::Function>().Call(
+                    endPromise,
+                    {
+                        Napi::Function::New(env, [&, startSecondSession](const Napi::CallbackInfo& cbInfo) {
+                            endOutcome->HasError = false;
+                            endOutcome->Settled.store(true);
+                            startSecondSession();
+                            return cbInfo.Env().Undefined();
+                        }),
+                        Napi::Function::New(env, [&, startSecondSession](const Napi::CallbackInfo& cbInfo) {
+                            endOutcome->HasError = true;
+                            endOutcome->Settled.store(true);
+                            startSecondSession();
+                            return cbInfo.Env().Undefined();
+                        }),
+                    });
+
+                return info.Env().Undefined();
+            });
+
+            sessionPromise.Get("then").As<Napi::Function>().Call(sessionPromise, {onSession1Ready});
+        });
+
+        PumpFramesUntil(device, [&]() { return secondEndOutcome->Settled.load(); });
+
+        // Drain the runtime queue (including any dispatched listener exception reports) before teardown.
+        std::promise<void> released;
+        auto releasedFuture = released.get_future();
+        runtime.Dispatch([&](Napi::Env) {
+            nativeXr.reset();
+            released.set_value();
+        });
+        PumpFramesUntil(device, [&]() { return releasedFuture.wait_for(std::chrono::milliseconds{0}) == std::future_status::ready; });
+    }
+
+    EXPECT_TRUE(endOutcome->Settled.load());
+    EXPECT_FALSE(endOutcome->HasError);
+    EXPECT_EQ(secondEndListenerCalls.load(), 1);
+    EXPECT_TRUE(secondEndOutcome->Settled.load());
+    EXPECT_FALSE(secondEndOutcome->HasError);
+    {
+        std::lock_guard<std::mutex> lock{unhandledErrorsMutex};
+        ASSERT_EQ(unhandledErrors.size(), 2u);
+        EXPECT_NE(unhandledErrors[0].find("first end listener failed"), std::string::npos);
+        EXPECT_NE(unhandledErrors[1].find("third end listener failed"), std::string::npos);
+    }
+}
+
 TEST(NativeXrSessionLifecycle, SetSessionStateChangedCallbackReplaysSnapshotWithoutOverwritingActiveState)
 {
     ScopedFakeXrReset fakeXrGuard{};
@@ -1008,9 +1146,10 @@ TEST(NativeXrSessionLifecycle, SetSessionStateChangedCallbackReplaysSnapshotWith
     device.FinishRenderingCurrentFrame();
 
     std::shared_ptr<Babylon::Plugins::NativeXr::Impl> impl{};
-    bool staleStateObserved{false};
     bool finalCallbackObservedActive{false};
-    bool cachedActiveAfterRace{false};
+    bool cachedActiveAfterInterleaving{false};
+    std::mutex observedMutex{};
+    std::vector<bool> observedStates{};
 
     {
         Babylon::AppRuntime runtime{};
@@ -1023,31 +1162,39 @@ TEST(NativeXrSessionLifecycle, SetSessionStateChangedCallbackReplaysSnapshotWith
         });
         PumpFramesUntil(device, [&]() { return initDoneFuture.wait_for(std::chrono::milliseconds{0}) == std::future_status::ready; });
 
-        // Race SetSessionStateChangedCallback() on the main thread against NotifySessionStateChanged(true)
-        // on a worker thread: replaying the pre-activation snapshot must never write false back into m_isSessionActive.
-        for (int iter = 0; iter < 100 && !staleStateObserved; ++iter)
+        // Deterministically force NotifySessionStateChanged(true) to run after
+        // SetSessionStateChangedCallback() snapshots m_isSessionActive == false and releases
+        // m_sessionStateChangedCallbackMutex, but before it replays the snapshot. On the old
+        // NotifySessionStateChanged(isSessionActive) implementation, that replay wrote false
+        // back into m_isSessionActive every time.
+        Babylon::Plugins::NativeXrImplTestAccess::NotifySessionStateChanged(*impl, false);
         {
-            Babylon::Plugins::NativeXrImplTestAccess::NotifySessionStateChanged(*impl, false);
+            ScopedTestWatchdog watchdog{std::chrono::seconds{15}};
+            std::promise<void> snapshotReleased{};
+            auto snapshotReleasedFuture = snapshotReleased.get_future();
+            std::promise<void> notifyCompleted{};
+            auto notifyCompletedFuture = notifyCompleted.get_future();
 
-            std::atomic<bool> start{false};
+            Babylon::Plugins::NativeXrImplTestAccess::SetAfterSessionStateSnapshotHook(*impl, [&]() {
+                snapshotReleased.set_value();
+                notifyCompletedFuture.wait();
+            });
+
             std::thread notifier{[&]() {
-                while (!start.load(std::memory_order_acquire))
-                {
-                }
+                snapshotReleasedFuture.wait();
                 Babylon::Plugins::NativeXrImplTestAccess::NotifySessionStateChanged(*impl, true);
+                notifyCompleted.set_value();
             }};
 
-            start.store(true, std::memory_order_release);
-            impl->SetSessionStateChangedCallback([](bool) {});
+            impl->SetSessionStateChangedCallback([&](bool active) {
+                std::lock_guard<std::mutex> lock{observedMutex};
+                observedStates.push_back(active);
+            });
             notifier.join();
-
-            if (!Babylon::Plugins::NativeXrImplTestAccess::GetCachedSessionActive(*impl))
-            {
-                staleStateObserved = true;
-            }
+            Babylon::Plugins::NativeXrImplTestAccess::SetAfterSessionStateSnapshotHook(*impl, nullptr);
         }
 
-        cachedActiveAfterRace = Babylon::Plugins::NativeXrImplTestAccess::GetCachedSessionActive(*impl);
+        cachedActiveAfterInterleaving = Babylon::Plugins::NativeXrImplTestAccess::GetCachedSessionActive(*impl);
         impl->SetSessionStateChangedCallback([&](bool active) {
             finalCallbackObservedActive = active;
         });
@@ -1061,9 +1208,13 @@ TEST(NativeXrSessionLifecycle, SetSessionStateChangedCallbackReplaysSnapshotWith
         PumpFramesUntil(device, [&]() { return releasedFuture.wait_for(std::chrono::milliseconds{0}) == std::future_status::ready; });
     }
 
-    EXPECT_FALSE(staleStateObserved);
-    EXPECT_TRUE(cachedActiveAfterRace);
+    EXPECT_TRUE(cachedActiveAfterInterleaving);
     EXPECT_TRUE(finalCallbackObservedActive);
+    {
+        std::lock_guard<std::mutex> lock{observedMutex};
+        // Worker notified true first, then main thread replayed the pre-activation snapshot (false).
+        EXPECT_EQ(observedStates, (std::vector<bool>{true, false}));
+    }
 }
 
 TEST(NativeXrSessionLifecycle, ImplDestructorDestroysSessionBeforeSystem)
@@ -1083,7 +1234,7 @@ TEST(NativeXrSessionLifecycle, ImplDestructorDestroysSessionBeforeSystem)
             impl = std::make_shared<Babylon::Plugins::NativeXr::Impl>(env);
             auto scheduler = std::make_shared<Babylon::JsRuntimeScheduler>(Babylon::JsRuntime::GetFromJavaScript(env));
 
-            impl->BeginSessionAsync().then(*scheduler, arcana::cancellation::none(), [beginOutcome](const arcana::expected<void, std::exception_ptr>& result) {
+            impl->BeginSessionAsync().then(*scheduler, arcana::cancellation::none(), [beginOutcome, scheduler](const arcana::expected<void, std::exception_ptr>& result) {
                 beginOutcome->HasError = result.has_error();
                 beginOutcome->Settled.store(true);
             });
