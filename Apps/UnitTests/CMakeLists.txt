@@ -246,6 +246,12 @@ if(GRAPHICS_API STREQUAL "OpenGL")
         SKIP_EXTERNAL_TEXTURE_LAYER_VIEW_TESTS)
 endif()
 
+if(GRAPHICS_API STREQUAL "Metal")
+    # Device loss: the test needs Helpers::CreateDevice and Helpers::DestroyDevice, which do not
+    # have Metal implementations. See https://github.com/BabylonJS/BabylonNative/issues/2225.
+    target_compile_definitions(UnitTests PRIVATE SKIP_DEVICE_LOSS_TESTS)
+endif()
+
 add_test(NAME UnitTests COMMAND UnitTests)
 
 # See https://gitlab.kitware.com/cmake/cmake/-/issues/23543

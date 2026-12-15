@@ -74,7 +74,7 @@ namespace
 //      updateWrappedNativeTexture to repoint the wrapper, render blue, readback → expect blue.
 TEST(ExternalTexture, RestoreAfterDeviceLoss)
 {
-#if defined(SKIP_EXTERNAL_TEXTURE_TESTS) || defined(SKIP_RENDER_TESTS)
+#if defined(SKIP_EXTERNAL_TEXTURE_TESTS) || defined(SKIP_RENDER_TESTS) || defined(SKIP_DEVICE_LOSS_TESTS)
     GTEST_SKIP();
 #else
 #if defined(BABYLON_NATIVE_GRAPHICS_API_OPENGL)
