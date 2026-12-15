@@ -96,6 +96,11 @@ async function startSession({ controller, platform, deviceName, osVersion, app, 
         if (local?.pid) {
             try {
                 await new Promise((resolve, reject) => local.stop(error => error ? reject(error) : resolve()));
+                // On Unix, Local's stop callback follows SIGTERM delivery, not process exit.
+                const deadline = performance.now() + 5000;
+                while (local.isRunning() && performance.now() < deadline) {
+                    await new Promise(resolve => setTimeout(resolve, 50));
+                }
                 measurements.localStopped = !local.isRunning();
                 if (!measurements.localStopped) {
                     throw new Error("Owned BrowserStack Local process is still running");

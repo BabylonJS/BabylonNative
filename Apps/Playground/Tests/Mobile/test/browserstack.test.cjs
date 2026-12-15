@@ -4,7 +4,7 @@ const vm = require("node:vm");
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 
-function fixture(t, { rejectAllocation = false, rejectRegistration = false, rejectLogRemoval = false, rejectAllocationBody = false, nativeLogFailures } = {}) {
+function fixture(t, { rejectAllocation = false, rejectRegistration = false, rejectLogRemoval = false, rejectAllocationBody = false, nativeLogFailures, stopDelayMs = 0, stopNeverExits = false } = {}) {
     const root = fs.mkdtempSync(path.join(__dirname, ".cloud-fixture-"));
     const output = path.join(root, "results");
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -12,6 +12,8 @@ function fixture(t, { rejectAllocation = false, rejectRegistration = false, reje
     const sink = () => {};
     const console = { error: sink };
     let running = false;
+    let clockMs = 0;
+    let stopAtMs;
     class FakeLocal {
         start(options, callback) {
             assert.equal(options["enable-logging-for-api"], true);
@@ -24,7 +26,10 @@ function fixture(t, { rejectAllocation = false, rejectRegistration = false, reje
         isRunning() { return running; }
         stop(callback) {
             calls.push("stop-local");
-            running = false;
+            stopAtMs = clockMs + stopDelayMs;
+            if (!stopDelayMs && !stopNeverExits) {
+                running = false;
+            }
             callback();
         }
     }
@@ -82,8 +87,14 @@ function fixture(t, { rejectAllocation = false, rejectRegistration = false, reje
             }
             return require(name);
         },
-        module, console, fetch: mockFetch, performance, Blob, FormData, AbortSignal, URL,
-        setInterval, clearInterval, setTimeout: callback => setImmediate(callback),
+        module, console, fetch: mockFetch, performance: { now: () => clockMs }, Blob, FormData, AbortSignal, URL,
+        setInterval, clearInterval, setTimeout: (callback, delayMs) => setImmediate(() => {
+            clockMs += delayMs;
+            if (stopAtMs !== undefined && !stopNeverExits && clockMs >= stopAtMs) {
+                running = false;
+            }
+            callback();
+        }),
         process: { env: { BROWSERSTACK_LOCAL_BINARY: __filename } }
     }, { filename: "browserstack-fixture.cjs" });
     const options = {
@@ -94,7 +105,7 @@ function fixture(t, { rejectAllocation = false, rejectRegistration = false, reje
             redact: value => String(value).split("fixture-secret").join("[REDACTED]") }
     };
     return { startSession: module.exports.startSession, uploadApp: module.exports.uploadApp, options, calls, root, output, console, sink,
-        isRunning: () => running };
+        isRunning: () => running, elapsedMs: () => clockMs };
 }
 
 test("successful session cleanup deletes only its cloud session and owned tunnel, including the private log", async t => {
@@ -111,6 +122,29 @@ test("successful session cleanup deletes only its cloud session and owned tunnel
     assert.equal(session.measurements.deviceSeconds, 7);
     assert.equal(session.measurements.sessionDeleted, true);
     assert.equal(session.measurements.localStopped, true);
+});
+
+test("cleanup waits for a tunnel that exits after its stop callback", async t => {
+    const f = fixture(t, { stopDelayMs: 150 });
+    const session = await f.startSession(f.options);
+    await session.stop();
+    assert.equal(f.isRunning(), false);
+    assert.equal(session.measurements.localStopped, true);
+    assert.equal(f.calls.filter(call => call === "stop-local").length, 1);
+    assert.ok(f.elapsedMs() >= 150 && f.elapsedMs() <= 5000);
+    assert.deepEqual(fs.readdirSync(f.output), []);
+});
+
+test("a tunnel that never exits reports cleanup failure after a bounded wait", async t => {
+    const f = fixture(t, { stopNeverExits: true });
+    const session = await f.startSession(f.options);
+    await assert.rejects(session.stop(), /Mobile cloud cleanup failed/);
+    assert.equal(f.isRunning(), true);
+    assert.equal(session.measurements.localStopped, false);
+    assert.match(session.measurements.cleanupErrors[0], /still running/);
+    assert.equal(f.elapsedMs(), 5000);
+    assert.deepEqual(fs.readdirSync(f.output), []);
+    assert.equal(f.console.error, f.sink);
 });
 
 for (const failure of ["rejectAllocation", "rejectRegistration"]) {
