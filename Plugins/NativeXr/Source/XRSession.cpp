@@ -357,21 +357,42 @@ namespace Babylon
 
         void XRSession::DispatchEventListeners(Napi::Env env, const std::string& eventName, const std::vector<Napi::Value>& args)
         {
-            std::vector<Napi::Function> listeners{};
-            for (const auto& [name, callback] : m_eventNamesAndCallbacks)
+            std::vector<std::shared_ptr<EventListener>> listeners{};
+            for (const auto& listener : m_eventListeners)
             {
-                if (name == eventName && !callback.IsEmpty())
+                if (listener->EventName == eventName && !listener->Removed && !listener->Callback.IsEmpty())
                 {
-                    listeners.push_back(callback.Value());
+                    listeners.push_back(listener);
+                }
+            }
+
+            if (listeners.empty())
+            {
+                return;
+            }
+
+            // Root object event arguments across listener callbacks on engines with stub handle scopes (JSC, Chakra).
+            std::vector<Napi::ObjectReference> rootedArgs{};
+            rootedArgs.reserve(args.size());
+            for (const auto& arg : args)
+            {
+                if (arg.IsObject())
+                {
+                    rootedArgs.push_back(Napi::Persistent(arg.As<Napi::Object>()));
                 }
             }
 
             std::vector<Napi::Error> listenerErrors{};
             for (const auto& listener : listeners)
             {
+                if (listener->Removed || listener->Callback.IsEmpty())
+                {
+                    continue;
+                }
+
                 try
                 {
-                    listener.Call(args);
+                    listener->Callback.Value().Call(args);
                 }
                 catch (Napi::Error& error)
                 {
