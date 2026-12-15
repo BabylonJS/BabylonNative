@@ -113,12 +113,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 100
     steps:
-      - name: Require approved cloud configuration
+      - name: Require a full shared-suite revision
         env:
-          APPROVED: ${{ vars.MOBILE_TESTING_APPROVED }}
           BABYLONJS_REF: ${{ inputs.babylonjs-ref }}
         run: |
-          test "$APPROVED" = true || { echo "Configure and approve the browserstack-mobile environment first"; exit 1; }
           [[ "$BABYLONJS_REF" =~ ^[a-fA-F0-9]{40}$ ]] || { echo "Select a full trusted Babylon.js commit SHA"; exit 1; }
       - uses: actions/checkout@v5
       - uses: actions/checkout@v5
