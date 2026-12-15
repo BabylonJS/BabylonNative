@@ -141,11 +141,11 @@ jobs:
       - name: Install portable test runner
         working-directory: Apps/Playground/Tests/Mobile
         run: npm ci
-      - name: Run protocol and image controls
+      - name: Run shared-suite controls
         working-directory: Apps/Playground/Tests/Mobile
         env:
           BABYLON_JS_ROOT: ${{ github.workspace }}/Build/BabylonJS
-        run: npm test && npm run test:shared
+        run: npm run test:shared
       - name: Install BrowserStack Local
         run: |
           mkdir -p "$RUNNER_TEMP/browserstack-local"

@@ -57,7 +57,10 @@ function sessionFactory(options = {}) {
                 KhronosTextureContainer2: {}, BasisToolsOptions: {}, NodeMaterial: {}
             };
             globalThis.__fixtureScene = title => {
-                if (title === "scaled") { engine.setHardwareScalingLevel(1.5); }
+                if (title === "scaled") {
+                    engine.setHardwareScalingLevel(1.5);
+                    engine.clearColor = [255, 255, 255, 255];
+                }
                 return {
                     title, dispose() {}, render() {}, isReady() { return true; },
                     executeWhenReady(callback) { callback(); }
@@ -71,9 +74,11 @@ function sessionFactory(options = {}) {
                 if (fail) {
                     fs.writeFileSync(options.retryMarker, "failed first attempt");
                 }
+                const inheritedColor = context.scene.title === "pass" && context.engine.clearColor;
+                const color = fail ? [255, 255, 255, 255] : inheritedColor || [1, 2, 3, 255];
                 const data = new Uint8Array(context.engine.getRenderWidth() * context.engine.getRenderHeight() * 4);
                 for (let i = 0; i < data.length; i += 4) {
-                    data.set(fail ? [255, 255, 255, 255] : [1, 2, 3, 255], i);
+                    data.set(color, i);
                 }
                 callback(data);
             }

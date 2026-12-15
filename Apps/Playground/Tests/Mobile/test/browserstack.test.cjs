@@ -3,6 +3,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 
 function fixture(t, { rejectAllocation = false, rejectRegistration = false, rejectLogRemoval = false, rejectAllocationBody = false, nativeLogFailures, stopDelayMs = 0, stopNeverExits = false } = {}) {
     const root = fs.mkdtempSync(path.join(__dirname, ".cloud-fixture-"));
@@ -97,10 +98,12 @@ function fixture(t, { rejectAllocation = false, rejectRegistration = false, reje
         }),
         process: { env: { BROWSERSTACK_LOCAL_BINARY: __filename } }
     }, { filename: "browserstack-fixture.cjs" });
+    const app = fs.readFileSync(__filename);
     const options = {
         controller: { port: 1234, devicePath: "/device/fixture", ready: async () => ({ protocol: 2 }) },
         platform: "android", deviceName: "fixture-device", osVersion: "12.0",
         app: __filename, output,
+        uploadedApp: { appUrl: "bs://fixture", bytes: app.length, sha256: createHash("sha256").update(app).digest("hex") },
         auth: { key: "fixture-secret", authorization: "Basic fixture",
             redact: value => String(value).split("fixture-secret").join("[REDACTED]") }
     };
@@ -250,8 +253,6 @@ test("replacement workers reuse one exact-package upload", async t => {
     f.options.uploadedApp = await f.uploadApp(f.options);
     for (let worker = 0; worker < 2; worker++) {
         const session = await f.startSession(f.options);
-        assert.equal(session.measurements.uploadShared, true);
-        assert.equal(session.measurements.uploadMs, 0);
         await session.stop();
     }
     assert.equal(f.calls.filter(call => call.endsWith("/upload")).length, 1);

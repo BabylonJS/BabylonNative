@@ -4,7 +4,6 @@
     if (!/^http:\/\/(?:bs-local\.com|127\.0\.0\.1):[0-9]+\/device\/[a-f0-9-]{36}$/.test(endpoint)) {
         throw new Error("Invalid mobile test controller endpoint");
     }
-    var stopped = false;
     var consoleMessages = [];
     var originalConsole = console.error;
     var crcTable = new Uint32Array(256);
@@ -96,7 +95,6 @@
         };
     });
     globalThis.__mobilePlaywright = {
-        encodePNG: encodePNG,
         viewport: function (requested) {
             var probe = new _native.Engine();
             try {
@@ -124,7 +122,7 @@
         try {
             await post({ type: "ready", protocol: 2, babylonVersion: BABYLON.Engine.Version,
                 graphicsApi: TestUtils.getGraphicsApiName() });
-            while (!stopped) {
+            for (;;) {
                 var response = await fetch(endpoint + "/next");
                 if (response.status === 204) {
                     continue;
@@ -137,20 +135,16 @@
                     throw new Error("Malformed mobile controller command");
                 }
                 consoleMessages.length = 0;
-                var started = performance.now();
                 try {
                     var result = await (0, eval)(command.source);
                     await post({ type: "result", id: command.id, value: result,
-                        console: consoleMessages.slice(),
-                        deviceMs: performance.now() - started });
+                        console: consoleMessages.slice() });
                 } catch (error) {
                     await post({ type: "result", id: command.id, error: String(error),
-                        console: consoleMessages.slice(),
-                        stack: error.stack || "", deviceMs: performance.now() - started });
+                        console: consoleMessages.slice() });
                 }
             }
         } catch (error) {
-            stopped = true;
             originalConsole("Mobile test transport stopped: " + String(error) + "\n" + (error.stack || ""));
         }
     })();

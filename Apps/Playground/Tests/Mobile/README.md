@@ -34,11 +34,11 @@ Prepare a Babylon.js checkout containing the shared native suite and `NativePage
 | `BABYLON_JS_ROOT` | Absolute path to that prepared Babylon.js checkout. Its Playwright installation, shared native spec and web reference images are used directly. |
 | `BROWSERSTACK_USERNAME`, `BROWSERSTACK_ACCESS_KEY` | Host-only credentials from the approved account owner/secret store. Not needed for discovery or portable controls. |
 | `MOBILE_APP` | Absolute path to this checkout's opt-in APK or unsigned IPA, containing protocol 2. Older catalog-wrapper packages are rejected. |
-| `MOBILE_PLATFORM` | `android` or `ios`. Supplies the shared platform/backend exclusion tags. |
+| `MOBILE_PLATFORM` | `android` or `ios`. Selects the app platform. |
 | `MOBILE_DEVICE`, `MOBILE_OS_VERSION` | Exact pair in the live App Automate inventory. No nearest-device substitution. |
 | `BROWSERSTACK_LOCAL_BINARY` | Installed BrowserStack Local executable; defaults to the user's `.browserstack` directory. |
 | `MOBILE_OUTPUT` | Optional result directory; default `mobile-results` beside this file. |
-| `MOBILE_TEST_GREP`, `MOBILE_SHARD` | Optional equivalents of Playwright's `--grep` and `--shard`. Legacy `MOBILE_TEST_INDICES` is rejected. |
+| `MOBILE_TEST_GREP` | Optional Playwright title filter, also supplied by the manual workflow. |
 | `TIMEOUT` | Optional shared per-scene timeout in milliseconds; mobile default 300000 includes startup for the worker's first test. |
 
 Examples after setting the checkout and device variables:
@@ -50,7 +50,7 @@ npm run visual -- --workers 2 --retries 1
 npm run visual -- --shard 1/2
 ```
 
-The run starts one cloud device and tunnel per worker slot before launching Playwright. Successful scenes reuse the engine according to the shared suite; native cleanup restores hardware scale 1 so a scene's scaling cannot affect later screenshots. Failed assertions retire the Playwright worker, not its device: the replacement worker acquires the same slot after scene/engine cleanup. An acknowledged scene error is recoverable; a command timeout or failed cleanup poisons that device and fails the run without silently replaying commands or allocating a replacement. Default is one worker with no test retries. Worker counts must be positive integers, not percentages. Increase workers only within available account capacity, leaving room for other users. Sharding divides the shared Playwright tests, not native-catalog indices. Snapshot updates and replacement projects/configurations are forbidden.
+The run starts one cloud device and tunnel per worker slot before launching Playwright. Scenes share the app and device, but each gets a fresh engine. Failed assertions retire the Playwright worker, not its device: the replacement worker acquires the same slot after scene/engine cleanup. An acknowledged scene error is recoverable; a command timeout or failed cleanup poisons that device and fails the run without silently replaying commands or allocating a replacement. Default is one worker with no test retries. Worker counts must be positive integers, not percentages. Increase workers only within available account capacity, leaving room for other users. Sharding divides the shared Playwright tests, not native-catalog indices. Snapshot updates and replacement projects/configurations are forbidden.
 
 The runner uploads the package once per invocation and shares that exact hash-checked upload across workers and retries. There is no persistent upload cache. Discovery does not upload or allocate a device.
 

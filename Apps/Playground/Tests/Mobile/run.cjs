@@ -26,9 +26,6 @@ async function main(args = process.argv.slice(2), dependencies = {}) {
     if (!process.env.BABYLON_JS_ROOT) {
         throw new Error("Set BABYLON_JS_ROOT to the Babylon.js checkout containing the shared native Playwright suite");
     }
-    if (process.env.MOBILE_TEST_INDICES) {
-        throw new Error("MOBILE_TEST_INDICES selected the removed native catalog; use Playwright --grep instead");
-    }
     if (args.some(arg => /^--(?:update-snapshots|config|project)(?:=|$)/.test(arg) || ["-c", "-p", "-u"].includes(arg))) {
         throw new Error("The shared native project, configuration and unchanged snapshots are fixed by this runner");
     }
@@ -37,7 +34,6 @@ async function main(args = process.argv.slice(2), dependencies = {}) {
     const cli = dependencies.cli || require.resolve("@playwright/test/cli", { paths: [root] });
     args = [...args];
     if (process.env.MOBILE_TEST_GREP) { args.push("--grep", process.env.MOBILE_TEST_GREP); }
-    if (process.env.MOBILE_SHARD) { args.push("--shard", process.env.MOBILE_SHARD); }
     const env = { ...process.env };
     const discovery = args.some(arg => ["--list", "--help", "-h", "--version", "-V"].includes(arg));
     const devices = [];
@@ -64,7 +60,6 @@ async function main(args = process.argv.slice(2), dependencies = {}) {
             const create = dependencies.createTransport || require("./transport.cjs").createTransport;
             fs.mkdirSync(output, { recursive: true });
             const uploadedApp = await upload({ app: env.MOBILE_APP, auth, signal: cancellation.signal });
-            env.MOBILE_UPLOADED_APP = JSON.stringify(uploadedApp);
             const { bytes, sha256, uploadMs } = uploadedApp;
             fs.writeFileSync(path.join(output, "app-upload.json"), JSON.stringify({ bytes, sha256, uploadMs }, null, 2));
             for (let slot = 0; slot < workers; slot++) {

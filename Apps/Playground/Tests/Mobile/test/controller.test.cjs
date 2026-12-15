@@ -22,13 +22,9 @@ test("controller correlates async commands and preserves device errors", async t
     await post({ type: "result", id: command.id, value: 42, console: [] });
     assert.equal(await pending, 42);
     const errorResult = controller.evaluate(() => { throw new Error("device failure"); });
-    const check = assert.rejects(errorResult, error => {
-        assert.equal(error.message, "Error: device failure");
-        assert.equal(error.deviceStack, "device-stack");
-        return true;
-    });
+    const check = assert.rejects(errorResult, { message: "Error: device failure" });
     const next = await (await fetch(endpoint + "/next")).json();
-    await post({ type: "result", id: next.id, error: "Error: device failure", stack: "device-stack", console: [] });
+    await post({ type: "result", id: next.id, error: "Error: device failure", console: [] });
     await check;
 });
 

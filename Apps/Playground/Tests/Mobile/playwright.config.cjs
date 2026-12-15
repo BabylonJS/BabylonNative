@@ -11,10 +11,7 @@ if (!["android", "ios"].includes(process.env.MOBILE_PLATFORM)) {
     throw new Error("MOBILE_PLATFORM must be android or ios");
 }
 process.env.BABYLON_NATIVE_TRANSPORT = path.join(__dirname, "device-broker.cjs");
-process.env.BABYLON_NATIVE_STARTUP_TIMEOUT_MS = "180000";
 process.env.TIMEOUT ||= "300000";
-process.env.BABYLON_NATIVE_PLATFORM = process.env.MOBILE_PLATFORM;
-process.env.BABYLON_NATIVE_GRAPHICS_API = process.env.MOBILE_PLATFORM === "ios" ? "metal" : "gles";
 const outputDir = process.env.MOBILE_OUTPUT || path.join(__dirname, "mobile-results");
 
 module.exports = defineConfig({

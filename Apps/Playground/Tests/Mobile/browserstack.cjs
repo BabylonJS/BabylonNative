@@ -177,13 +177,10 @@ async function startSession({ controller, platform, deviceName, osVersion, app, 
         }
         const bytes = fs.readFileSync(app);
         measurements.app = { bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
-        if (uploadedApp && (uploadedApp.sha256 !== measurements.app.sha256 || uploadedApp.bytes !== bytes.length ||
-                typeof uploadedApp.appUrl !== "string" || !/^bs:\/\/[a-zA-Z0-9]+$/.test(uploadedApp.appUrl))) {
+        if (!uploadedApp || uploadedApp.sha256 !== measurements.app.sha256 || uploadedApp.bytes !== bytes.length ||
+                typeof uploadedApp.appUrl !== "string" || !/^bs:\/\/[a-zA-Z0-9]+$/.test(uploadedApp.appUrl)) {
             throw new Error("Shared upload does not match the exact mobile package");
         }
-        const upload = uploadedApp || await uploadApp({ app, auth, signal });
-        measurements.uploadMs = uploadedApp ? 0 : upload.uploadMs;
-        measurements.uploadShared = Boolean(uploadedApp);
         local = new Local();
         local.sanitizePath = value => value;
         local.retriesLeft = 0;
@@ -210,7 +207,7 @@ async function startSession({ controller, platform, deviceName, osVersion, app, 
             body: JSON.stringify({ capabilities: { alwaysMatch: {
                 platformName: platform,
                 "appium:automationName": platform === "ios" ? "XCUITest" : "UiAutomator2",
-                "appium:app": upload.appUrl,
+                "appium:app": uploadedApp.appUrl,
                 "appium:deviceName": deviceName,
                 "appium:platformVersion": osVersion,
                 "appium:newCommandTimeout": 180,
@@ -245,7 +242,7 @@ async function startSession({ controller, platform, deviceName, osVersion, app, 
         const ready = await controller.ready();
         starting = false;
         measurements.ready = ready;
-        return { measurements, stop, diagnostics, redact: auth.redact };
+        return { measurements, stop, diagnostics };
     } catch (error) {
         let cleanupError;
         try {

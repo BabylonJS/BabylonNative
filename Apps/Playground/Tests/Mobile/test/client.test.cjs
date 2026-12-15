@@ -51,14 +51,10 @@ async function device(t, { onEvent } = {}) {
     return { controller, context, errors, nativeUtils };
 }
 
-test("packaged mobile client completes asynchronous evaluations and retains error text plus stack", async t => {
+test("packaged mobile client completes asynchronous evaluations and reports native errors", async t => {
     const { controller } = await device(t);
     assert.equal(await controller.evaluate(async n => n * 2, 21), 42);
-    await assert.rejects(controller.evaluate(() => { throw new Error("intentional-ios-message"); }), error => {
-        assert.match(error.message, /intentional-ios-message/);
-        assert.match(error.deviceStack, /intentional-ios-message/);
-        return true;
-    });
+    await assert.rejects(controller.evaluate(() => { throw new Error("intentional-ios-message"); }), /intentional-ios-message/);
     assert.equal(await controller.evaluate(() => "after-error"), "after-error");
 });
 
@@ -71,8 +67,10 @@ test("device PNG export preserves every RGBA byte including alpha", async t => {
         for (let i = 0; i < data.length; ++i) {
             data[i] = i % 251;
         }
-        return __mobilePlaywright.encodePNG(data, 16, 8);
+        globalThis.__babylonNativeScreenshot = { data, width: 16, height: 8 };
+        return __mobilePlaywright.screenshot();
     });
+    await assert.rejects(controller.evaluate(() => __mobilePlaywright.screenshot()), /did not capture/);
     const encoded = Buffer.from(image.png, "base64");
     assert.equal(encoded.length, image.pngBytes);
     const decoded = PNG.sync.read(encoded, { checkCRC: true });
@@ -87,16 +85,24 @@ test("device PNG export preserves every RGBA byte including alpha", async t => {
 
 test("invalid framebuffer metadata and missing compression are explicit failures", async t => {
     const { controller } = await device(t);
-    await assert.rejects(controller.evaluate(() => __mobilePlaywright.encodePNG(new Uint8Array(4), 2, 1)), /dimensions or length/);
-    await assert.rejects(controller.evaluate(() => __mobilePlaywright.encodePNG(new Uint8Array(4), 1, 1)), /compression was not installed/);
+    await assert.rejects(controller.evaluate(() => {
+        globalThis.__babylonNativeScreenshot = { data: new Uint8Array(4), width: 2, height: 1 };
+        return __mobilePlaywright.screenshot();
+    }), /dimensions or length/);
+    await assert.rejects(controller.evaluate(() => {
+        globalThis.__babylonNativeScreenshot = { data: new Uint8Array(4), width: 1, height: 1 };
+        return __mobilePlaywright.screenshot();
+    }), /compression was not installed/);
 });
 
 test("hardware-scaled export uses native integer dimensions without rejecting larger frames", async t => {
     const { controller, context } = await device(t);
     const root = path.dirname(require.resolve("fflate/package.json"));
     vm.runInContext(fs.readFileSync(path.join(root, "umd", "index.js"), "utf8"), context);
-    const image = await controller.evaluate(() =>
-        __mobilePlaywright.encodePNG(new Uint8Array(666 * 444 * 4), 600 / 0.9, 400 / 0.9));
+    const image = await controller.evaluate(() => {
+        globalThis.__babylonNativeScreenshot = { data: new Uint8Array(666 * 444 * 4), width: 600 / 0.9, height: 400 / 0.9 };
+        return __mobilePlaywright.screenshot();
+    });
     const decoded = PNG.sync.read(Buffer.from(image.png, "base64"), { checkCRC: true });
     assert.equal(decoded.width, 666);
     assert.equal(decoded.height, 444);

@@ -1,5 +1,4 @@
 globalThis.window = globalThis;
-globalThis.canvas = globalThis;
 globalThis.OffscreenCanvas = function (width, height) {
     return {
         width,

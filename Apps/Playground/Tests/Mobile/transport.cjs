@@ -7,8 +7,7 @@ const { decodeFrame } = require("./framebuffer.cjs");
 
 async function createTransport(onConsole, signal, {
     sessionFactory = startSession, auth = credentials(),
-    uploadedApp = process.env.MOBILE_UPLOADED_APP ? JSON.parse(process.env.MOBILE_UPLOADED_APP) : undefined,
-    workerIndex = process.env.TEST_WORKER_INDEX
+    uploadedApp, workerIndex
 } = {}) {
     const output = path.join(process.env.MOBILE_OUTPUT || path.join(__dirname, "mobile-results"), "sessions", randomUUID());
     fs.mkdirSync(output, { recursive: true });
@@ -77,7 +76,7 @@ async function createTransport(onConsole, signal, {
         if (mobile.measurements.ready.graphicsApi !== expectedApi) {
             throw new Error(`Unexpected native graphics API: ${mobile.measurements.ready.graphicsApi}`);
         }
-        await controller.evaluate(fs.readFileSync(path.join(__dirname, "..", "..", "Scripts", "playwright.js"), "utf8"));
+        await controller.evaluate(fs.readFileSync(path.join(__dirname, "bootstrap.js"), "utf8"));
         const fflateRoot = path.dirname(require.resolve("fflate/package.json"));
         await controller.evaluate(fs.readFileSync(path.join(fflateRoot, "umd", "index.js"), "utf8"));
         signal.removeEventListener("abort", cancelStartup);

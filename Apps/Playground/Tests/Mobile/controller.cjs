@@ -96,9 +96,7 @@ class MobileController {
             }
             this.clearActive();
             if (message.error) {
-                const error = new Error(message.error);
-                error.deviceStack = message.stack;
-                active.reject(error);
+                active.reject(new Error(message.error));
             } else {
                 active.resolve(message.value);
             }
@@ -122,7 +120,7 @@ class MobileController {
         }
     }
 
-    evaluate(fn, arg, { timeoutMs = 120_000, activityTimeoutMs = timeoutMs } = {}) {
+    evaluate(fn, arg, { timeoutMs = 120_000 } = {}) {
         if (this.closed || this.failure || this.active || !this.device) {
             return Promise.reject(this.failure || new Error("Mobile device is not ready for another command"));
         }
@@ -133,10 +131,9 @@ class MobileController {
         const source = typeof fn === "string" ? fn : `(${fn.toString()})(${argument})`;
         const id = this.nextId++;
         const promise = new Promise((resolve, reject) => {
-            this.active = { id, resolve, reject, activityTimeoutMs };
+            this.active = { id, resolve, reject };
         });
         this.active.timer = setTimeout(() => this.timeout(), timeoutMs);
-        this.armActivityDeadline();
         this.command = { id, source };
         if (this.poll) {
             const poll = this.poll;
@@ -148,11 +145,6 @@ class MobileController {
         return promise;
     }
 
-    armActivityDeadline() {
-        clearTimeout(this.active.activityTimer);
-        this.active.activityTimer = setTimeout(() => this.timeout(), this.active.activityTimeoutMs);
-    }
-
     timeout() {
         const error = new Error("Mobile command timed out; the app session must be replaced");
         error.name = "MobileCommandTimeout";
@@ -161,7 +153,6 @@ class MobileController {
 
     clearActive() {
         clearTimeout(this.active?.timer);
-        clearTimeout(this.active?.activityTimer);
         this.active = undefined;
     }
 
