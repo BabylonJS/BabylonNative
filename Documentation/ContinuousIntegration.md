@@ -150,7 +150,7 @@ The Playground's validation mode:
 The validation JS components are function needed for the execution of the validation script.
 It adds features like loading and saving .png from a byte array, asks the renderer to do a screen shot, get working directories and exiting the app.
 These features are multiplatform and the code can be found under
-`Plugins\TestUtils\Source`.
+`Plugins/TestUtils/Source`.
 
 ## The test script
 
@@ -172,7 +172,7 @@ The number of different pixels is parametrized by the variable `errorRatio`. The
 # The platform integration
 
 Before running the Playground validation mode, the build must succeed at building the platform. Any syntax error, warning, linking issue,... will result in a failure.
-To be successful, the build must be able to generate all executables for all platforms and run the validationTest for supported ones.
+To be successful, the build must be able to generate all executables for all platforms and run Playground validation for supported ones.
 Integration for the various platform can be tricky and is very specific to the platform. 
 It's possible to open a window and have an openGL or Direct3D with a headless server.
 For Apple platforms and Metal, it's was not possible to do the same.

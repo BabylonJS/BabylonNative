@@ -34,30 +34,9 @@ set(PACKAGED_TEST_ASSETS
 file(GLOB TEST_SCRIPTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/JavaScript/src/*.ts")
 set_source_files_properties(${TEST_SCRIPTS} PROPERTIES HEADER_FILE_ONLY TRUE)
 
-if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
-    find_program(BABYLON_NATIVE_TESTS_NPM_EXECUTABLE NAMES npm.cmd npm REQUIRED)
-else()
-    if("${BABYLON_NATIVE_TESTS_NPM_EXECUTABLE}" MATCHES "(\\.[cC][mM][dD]|-NOTFOUND)$")
-        unset(BABYLON_NATIVE_TESTS_NPM_EXECUTABLE CACHE)
-        unset(BABYLON_NATIVE_TESTS_NPM_EXECUTABLE)
-    endif()
-    find_program(BABYLON_NATIVE_TESTS_NPM_EXECUTABLE NAMES npm REQUIRED)
-    if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND (DEFINED ENV{WSL_DISTRO_NAME} OR DEFINED ENV{WSL_INTEROP}))
-        file(STRINGS "${BABYLON_NATIVE_TESTS_NPM_EXECUTABLE}" BABYLON_NATIVE_TESTS_NPM_WINDOWS_NODE_REFERENCE
-            REGEX "node\\.exe" LIMIT_COUNT 1)
-        if(BABYLON_NATIVE_TESTS_NPM_WINDOWS_NODE_REFERENCE)
-            unset(BABYLON_NATIVE_TESTS_NPM_EXECUTABLE CACHE)
-            unset(BABYLON_NATIVE_TESTS_NPM_EXECUTABLE)
-            message(FATAL_ERROR
-                "npm invokes Windows node.exe under WSL. "
-                "Install Linux Node.js/npm and ensure it precedes Windows paths on PATH.")
-        endif()
-        unset(BABYLON_NATIVE_TESTS_NPM_WINDOWS_NODE_REFERENCE)
-    endif()
-endif()
 add_custom_command(
     OUTPUT ${TEST_ASSETS}
-    COMMAND "${BABYLON_NATIVE_TESTS_NPM_EXECUTABLE}" run build -- --output-path "${TEST_ASSET_DIRECTORY}" --no-output-compare-before-emit
+    COMMAND "${NPM_EXECUTABLE}" run build -- --output-path "${TEST_ASSET_DIRECTORY}" --no-output-compare-before-emit
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/JavaScript"
     MAIN_DEPENDENCY "${CMAKE_CURRENT_SOURCE_DIR}/JavaScript/src/tests.javaScript.all.ts"
     DEPENDS ${TEST_SCRIPTS}

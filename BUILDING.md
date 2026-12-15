@@ -406,12 +406,13 @@ on how to install the emulator are [available here](Documentation/AndroidEmulato
 _Follow the steps from [All Development Platforms](#all-development-platforms) before proceeding._
 
 **Required Tools:**
-[Clang](https://clang.llvm.org/) or [GCC](https://gcc.gnu.org/), Ninja, and the
+[Clang](https://clang.llvm.org/) and [GCC](https://gcc.gnu.org/), Ninja, and the
 common tools listed above.
 
 *See also: [**Building on Windows using WSL**](Documentation/WSL.md)*
 
-The minimal requirement target is an OpenGL 3.3 compatible GPU. Clang 9+ or GCC 9+ are required for building.
+The minimal requirement target is an OpenGL 3.3 compatible GPU. The baseline
+installs Clang 9+ and GCC 9+ so either CI compiler can be selected.
 
 The commands below target Ubuntu 24.04 x86_64 with JavaScriptCore 4.1 and OpenGL.
 Ubuntu 24.04's default Node.js 18 package is too old; install a supported Node.js
