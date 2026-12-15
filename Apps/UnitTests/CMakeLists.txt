@@ -15,6 +15,7 @@ set(TEST_ASSETS
     "tests.externalTexture.layerCount.js"
     "tests.externalTexture.msaa.js"
     "tests.externalTexture.render.js"
+    "tests.javaScript.repeatedSceneLoadUnload.js"
     "tests.javaScript.all.js"
     "tests.shaderCache.basicScene.js"
     "tests.shaderCompilation.comprehensiveGLSL.js")
@@ -63,6 +64,7 @@ set(SOURCES
     "Source/Tests.ExternalTexture.Msaa.cpp"
     "Source/Tests.ExternalTexture.Render.cpp"
     "Source/Tests.JavaScript.cpp"
+    "Source/Tests.JavaScript.ResourceLeaks.cpp"
     "Source/Tests.NativeEngine.InstanceData.cpp"
     "Source/Tests.NativeEngine.ImageFormats.cpp"
     "Source/Tests.NativeEngine.IntegerClear.cpp"
