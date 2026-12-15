@@ -88,6 +88,13 @@ namespace Babylon
                 return deferred.Promise();
             }
 
+            bool IsEnded() const
+            {
+                return !m_endPromise.IsEmpty();
+            }
+
+            void DispatchEventListeners(Napi::Env env, const std::string& eventName, const std::vector<Napi::Value>& args);
+
             Napi::Value UpdateRenderState(const Napi::CallbackInfo& info);
 
             void ProcessEyeInputSource(const xr::System::Session::Frame& frame, Napi::Env env);

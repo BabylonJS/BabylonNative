@@ -334,11 +334,19 @@ namespace Babylon
 
         Napi::Value XRSession::GetRenderTargetForEye(const std::string& eye) const
         {
+            if (IsEnded())
+            {
+                return Env().Null();
+            }
             return m_xr->GetRenderTargetForViewIndex(XREye::EyeToIndex(eye));
         }
 
         void XRSession::SetRenderTextureFunctions(const Napi::Function& createFunction, const Napi::Function& destroyFunction)
         {
+            if (IsEnded())
+            {
+                return;
+            }
             return m_xr->SetRenderTextureFunctions(createFunction, destroyFunction);
         }
 
@@ -347,8 +355,60 @@ namespace Babylon
             return m_xrFrame.DeclareNativeAnchor(env, nativeAnchor);
         }
 
+        void XRSession::DispatchEventListeners(Napi::Env env, const std::string& eventName, const std::vector<Napi::Value>& args)
+        {
+            std::vector<Napi::Function> listeners{};
+            for (const auto& [name, callback] : m_eventNamesAndCallbacks)
+            {
+                if (name == eventName && !callback.IsEmpty())
+                {
+                    listeners.push_back(callback.Value());
+                }
+            }
+
+            std::vector<Napi::Error> listenerErrors{};
+            for (const auto& listener : listeners)
+            {
+                try
+                {
+                    listener.Call(args);
+                }
+                catch (Napi::Error& error)
+                {
+                    listenerErrors.push_back(std::move(error));
+                }
+                catch (const std::exception& exception)
+                {
+                    listenerErrors.push_back(Napi::Error::New(env, exception));
+                }
+                catch (...)
+                {
+                    listenerErrors.push_back(Napi::Error::New(env, "Unknown exception in XRSession " + eventName + " event listener."));
+                }
+            }
+
+            if (!listenerErrors.empty())
+            {
+                auto& runtime = JsRuntime::GetFromJavaScript(env);
+                for (auto& error : listenerErrors)
+                {
+                    auto errorRef = std::make_shared<Napi::Error>(std::move(error));
+                    runtime.Dispatch([errorRef = std::move(errorRef)](Napi::Env) {
+                        errorRef->ThrowAsJavaScriptException();
+                    });
+                }
+            }
+        }
+
         Napi::Value XRSession::UpdateRenderState(const Napi::CallbackInfo& info)
         {
+            if (IsEnded())
+            {
+                auto deferred = Napi::Promise::Deferred::New(info.Env());
+                deferred.Resolve(info.Env().Undefined());
+                return deferred.Promise();
+            }
+
             auto renderState = info[0].As<Napi::Object>();
             info.This().As<Napi::Object>().Set("renderState", renderState);
 
@@ -368,24 +428,11 @@ namespace Babylon
                 m_jsEyeTrackedSource = Napi::Persistent(Napi::Object::New(env));
                 m_jsEyeTrackedSource.Set("gazeSpace", Napi::External<xr::Space>::New(env, &frame.EyeTrackerSpace.value()));
 
-                for (const auto& [name, callback] : m_eventNamesAndCallbacks)
-                {
-                    if (name == JS_EVENT_NAME_EYE_TRACKING_START)
-                    {
-                        Napi::Object obj = m_jsEyeTrackedSource.Value();
-                        callback.Call({ obj });
-                    }
-                }
+                DispatchEventListeners(env, JS_EVENT_NAME_EYE_TRACKING_START, {m_jsEyeTrackedSource.Value()});
             }
             else if (!frame.EyeTrackerSpace.has_value() && !m_jsEyeTrackedSource.IsEmpty())
             {
-                for (const auto& [name, callback] : m_eventNamesAndCallbacks)
-                {
-                    if (name == JS_EVENT_NAME_EYE_TRACKING_END)
-                    {
-                        callback.Call({});
-                    }
-                }
+                DispatchEventListeners(env, JS_EVENT_NAME_EYE_TRACKING_END, {});
 
                 m_jsEyeTrackedSource.Reset();
             }
@@ -520,13 +567,7 @@ namespace Babylon
                 auto sourcesChangeEvent = Napi::Object::New(env);
                 sourcesChangeEvent.Set("added", jsAdded);
                 sourcesChangeEvent.Set("removed", jsRemoved);
-                for (const auto& [name, callback] : m_eventNamesAndCallbacks)
-                {
-                    if (name == JS_EVENT_NAME_INPUT_SOURCES_CHANGE)
-                    {
-                        callback.Call({ sourcesChangeEvent });
-                    }
-                }
+                DispatchEventListeners(env, JS_EVENT_NAME_INPUT_SOURCES_CHANGE, {sourcesChangeEvent});
 
                 // Finally, remove the removed.
                 for (const auto id : removed)
@@ -541,6 +582,11 @@ namespace Babylon
 
         Napi::Value XRSession::RequestAnimationFrame(const Napi::CallbackInfo& info)
         {
+            if (IsEnded())
+            {
+                return Napi::Value::From(info.Env(), m_timestamp++);
+            }
+
             Napi::Function callback{ info[0].As<Napi::Function>() };
 
             m_xr->ScheduleFrame([this, callbackPtr{ std::make_shared<Napi::FunctionReference>(Napi::Persistent(callback)) }](const std::shared_ptr<const xr::System::Session::Frame>& frame) {
@@ -568,6 +614,11 @@ namespace Babylon
 
         void XRSession::UpdateWorldTrackingState(const Napi::CallbackInfo& info)
         {
+            if (IsEnded())
+            {
+                return;
+            }
+
             auto optionsObj = info[0].As<Napi::Object>();
             if (optionsObj.Has("planeDetectionState"))
             {
@@ -587,13 +638,7 @@ namespace Babylon
 
         void XRSession::FireInputSourceEvent(Napi::Object& inputSourceEvent, std::string eventName)
         {
-            for (const auto& [name, callback] : m_eventNamesAndCallbacks)
-            {
-                if (name == eventName)
-                {
-                    callback.Call({ inputSourceEvent });
-                }
-            }
+            DispatchEventListeners(inputSourceEvent.Env(), eventName, {inputSourceEvent});
         }
 
         void XRSession::UpdateInputSourceEventValues(
@@ -664,6 +709,11 @@ namespace Babylon
 
         Napi::Value XRSession::TrySetFeaturePointCloudEnabled(const Napi::CallbackInfo& info)
         {
+            if (IsEnded())
+            {
+                return Napi::Value::From(info.Env(), false);
+            }
+
             bool featurePointCloudEnabled = info[0].ToBoolean();
             bool enabled = m_xr->TrySetFeaturePointCloudEnabled(featurePointCloudEnabled);
 
@@ -681,50 +731,9 @@ namespace Babylon
             m_endPromise = Napi::Persistent(deferred.Promise().As<Napi::Object>());
             m_xr->EndSessionAsync().then(m_runtimeScheduler, arcana::cancellation::none(),
                 [this, deferred, jsSession{Napi::Persistent(info.This().As<Napi::Object>())}](const arcana::expected<void, std::exception_ptr>& result) {
-                    std::vector<Napi::Function> endListeners{};
-                    for (const auto& [name, callback] : m_eventNamesAndCallbacks)
-                    {
-                        if (name == JS_EVENT_NAME_END && !callback.IsEmpty())
-                        {
-                            endListeners.push_back(callback.Value());
-                        }
-                    }
-
-                    std::vector<Napi::Error> listenerErrors{};
-                    for (const auto& listener : endListeners)
-                    {
-                        try
-                        {
-                            listener.Call({});
-                        }
-                        catch (Napi::Error& error)
-                        {
-                            listenerErrors.push_back(std::move(error));
-                        }
-                        catch (const std::exception& exception)
-                        {
-                            listenerErrors.push_back(Napi::Error::New(Env(), exception));
-                        }
-                        catch (...)
-                        {
-                            listenerErrors.push_back(Napi::Error::New(Env(), "Unknown exception in XRSession end event listener."));
-                        }
-                    }
-
-                    // Queue any additional listener exceptions before settling the promise so FIFO
-                    // runtime dispatch reports them in listener order without rejecting session.end()
-                    // (WebXR §3.2 / WHATWG DOM).
-                    if (listenerErrors.size() > 1)
-                    {
-                        auto& runtime = JsRuntime::GetFromJavaScript(Env());
-                        for (size_t i = 1; i < listenerErrors.size(); ++i)
-                        {
-                            auto errorRef = std::make_shared<Napi::Error>(std::move(listenerErrors[i]));
-                            runtime.Dispatch([errorRef = std::move(errorRef)](Napi::Env) {
-                                errorRef->ThrowAsJavaScriptException();
-                            });
-                        }
-                    }
+                    // Dispatch "end" listeners from a snapshot and report any listener exceptions
+                    // separately without rejecting session.end() (WebXR §3.2 / WHATWG DOM).
+                    DispatchEventListeners(Env(), JS_EVENT_NAME_END, {});
 
                     if (result.has_error())
                     {
@@ -733,22 +742,6 @@ namespace Babylon
                     else
                     {
                         deferred.Resolve(Env().Undefined());
-                    }
-
-                    if (!listenerErrors.empty())
-                    {
-                        if (!Env().IsExceptionPending())
-                        {
-                            listenerErrors[0].ThrowAsJavaScriptException();
-                        }
-                        else
-                        {
-                            auto& runtime = JsRuntime::GetFromJavaScript(Env());
-                            auto errorRef = std::make_shared<Napi::Error>(std::move(listenerErrors[0]));
-                            runtime.Dispatch([errorRef = std::move(errorRef)](Napi::Env) {
-                                errorRef->ThrowAsJavaScriptException();
-                            });
-                        }
                     }
                 });
 
@@ -770,6 +763,11 @@ namespace Babylon
                 throw std::exception(/*invalid arguments*/);
             }
 
+            if (IsEnded())
+            {
+                return Napi::Value::From(info.Env(), false);
+            }
+
             const auto options = CreateDetectorOptions(info[0].As<Napi::Object>());
             const auto result = m_xr->TrySetPreferredPlaneDetectorOptions(options);
             return Napi::Value::From(info.Env(), result);
@@ -781,6 +779,11 @@ namespace Babylon
                 !info[0].IsBoolean())
             {
                 throw std::exception(/*invalid arguments*/);
+            }
+
+            if (IsEnded())
+            {
+                return Napi::Value::From(info.Env(), false);
             }
 
             const auto enabled = info[0].As<Napi::Boolean>();
@@ -796,6 +799,11 @@ namespace Babylon
                 throw std::exception(/*invalid arguments*/);
             }
 
+            if (IsEnded())
+            {
+                return Napi::Value::From(info.Env(), false);
+            }
+
             const auto options = CreateDetectorOptions(info[0].As<Napi::Object>());
             const auto result = m_xr->TrySetPreferredMeshDetectorOptions(options);
             return Napi::Value::From(info.Env(), result);
@@ -803,6 +811,11 @@ namespace Babylon
 
         Napi::Value XRSession::GetTrackedImageScores(const Napi::CallbackInfo& info)
         {
+            if (IsEnded())
+            {
+                return info.Env().Undefined();
+            }
+
             std::vector<xr::ImageTrackingScore>* imageTrackingScores{ m_xr->GetImageTrackingScores() };
             if (imageTrackingScores == nullptr)
             {

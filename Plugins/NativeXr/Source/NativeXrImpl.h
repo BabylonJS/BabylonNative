@@ -19,12 +19,20 @@ namespace Babylon
 
             void SetRenderTextureFunctions(const Napi::Function& createFunction, const Napi::Function& destroyFunction)
             {
+                if (!m_sessionState || m_sessionEnding)
+                {
+                    return;
+                }
                 m_sessionState->CreateRenderTexture = Napi::Persistent(createFunction);
                 m_sessionState->DestroyRenderTexture = Napi::Persistent(destroyFunction);
             }
 
             Napi::Value GetRenderTargetForViewIndex(uint32_t viewIndex) const
             {
+                if (!m_sessionState || m_sessionEnding)
+                {
+                    return m_env.Null();
+                }
                 const auto& activeViewConfigs = m_sessionState->ActiveViewConfigurations;
                 if (activeViewConfigs.size() <= viewIndex ||
                     activeViewConfigs[viewIndex] == nullptr ||
@@ -40,41 +48,73 @@ namespace Babylon
 
             void SetDepthsNarFar(float depthNear, float depthFar)
             {
+                if (!m_sessionState || m_sessionEnding || !m_sessionState->Session)
+                {
+                    return;
+                }
                 m_sessionState->Session->SetDepthsNearFar(depthNear, depthFar);
             }
 
             void SetPlaneDetectionEnabled(bool enabled)
             {
+                if (!m_sessionState || m_sessionEnding || !m_sessionState->Session)
+                {
+                    return;
+                }
                 m_sessionState->Session->SetPlaneDetectionEnabled(enabled);
             }
 
             bool TrySetFeaturePointCloudEnabled(bool enabled)
             {
+                if (!m_sessionState || m_sessionEnding || !m_sessionState->Session)
+                {
+                    return false;
+                }
                 return m_sessionState->Session->TrySetFeaturePointCloudEnabled(enabled);
             }
 
             bool TrySetPreferredPlaneDetectorOptions(const xr::GeometryDetectorOptions& options)
             {
+                if (!m_sessionState || m_sessionEnding || !m_sessionState->Session)
+                {
+                    return false;
+                }
                 return m_sessionState->Session->TrySetPreferredPlaneDetectorOptions(options);
             }
 
             bool TrySetMeshDetectorEnabled(const bool enabled)
             {
+                if (!m_sessionState || m_sessionEnding || !m_sessionState->Session)
+                {
+                    return false;
+                }
                 return m_sessionState->Session->TrySetMeshDetectorEnabled(enabled);
             }
 
             bool TrySetPreferredMeshDetectorOptions(const xr::GeometryDetectorOptions& options)
             {
+                if (!m_sessionState || m_sessionEnding || !m_sessionState->Session)
+                {
+                    return false;
+                }
                 return m_sessionState->Session->TrySetPreferredMeshDetectorOptions(options);
             }
 
             std::vector<xr::ImageTrackingScore>* GetImageTrackingScores()
             {
+                if (!m_sessionState || m_sessionEnding || !m_sessionState->Session)
+                {
+                    return nullptr;
+                }
                 return m_sessionState->Session->GetImageTrackingScores();
             }
 
             void CreateAugmentedImageDatabase(const std::vector<xr::System::Session::ImageTrackingRequest>& requests)
             {
+                if (!m_sessionState || m_sessionEnding || !m_sessionState->Session)
+                {
+                    return;
+                }
                 m_sessionState->Session->CreateAugmentedImageDatabase(requests);
             }
 
