@@ -18,7 +18,8 @@ if(NOT ASTC_ENCODER_LIBRARIES)
 	file(
 		GLOB_RECURSE #
 		ASTC_ENCODER_SOURCES #
-		${BIMG_DIR}/3rdparty/astc-encoder/source/*.cpp #
+        ${BIMG_DIR}/3rdparty/astc-encoder/astcenc-amalgamated.cpp #
+        ${BIMG_DIR}/3rdparty/astc-encoder/source/astcenc_symbolic_physical.cpp #
 		${BIMG_DIR}/3rdparty/astc-encoder/source/*.h #
 	)
 	set(ASTC_ENCODER_INCLUDE_DIR ${BIMG_DIR}/3rdparty/astc-encoder/include)

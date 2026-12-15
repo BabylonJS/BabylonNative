@@ -18,7 +18,7 @@ if(NOT EDTAA3_LIBRARIES)
 	file(
 		GLOB_RECURSE #
 		EDTAA3_SOURCES #
-		${BIMG_DIR}/3rdparty/edtaa3/**.cpp #
+        ${BIMG_DIR}/3rdparty/edtaa3/edtaa3-amalgamated.cpp #
 		${BIMG_DIR}/3rdparty/edtaa3/**.h #
 	)
 	set(EDTAA3_INCLUDE_DIR ${BIMG_DIR}/3rdparty)

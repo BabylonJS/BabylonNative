@@ -18,7 +18,7 @@ if(NOT PVRTC_LIBRARIES)
 	file(
 		GLOB_RECURSE #
 		PVRTC_SOURCES #
-		${BIMG_DIR}/3rdparty/pvrtc/**.cpp #
+        ${BIMG_DIR}/3rdparty/pvrtc/pvrtc-amalgamated.cpp #
 		${BIMG_DIR}/3rdparty/pvrtc/**.h #
 	)
 	set(PVRTC_INCLUDE_DIR ${BIMG_DIR}/3rdparty)
