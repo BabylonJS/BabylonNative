@@ -15,7 +15,6 @@
 #include <future>
 #include <iostream>
 #include <memory>
-#include <optional>
 #include <string>
 #include <thread>
 
@@ -53,17 +52,15 @@ namespace
         return options;
     }
 
-    // Destroys the runtime on a worker thread so a teardown deadlock can't hang the test binary:
+    // Destroys the runtime on a worker thread so a teardown deadlock can't hang the test binary.
+    // Construction arms the guard without starting teardown, so setup-failure exits are covered too.
     // Join exits the process if teardown doesn't finish in time instead of blocking forever.
     class TeardownThread
     {
     public:
         explicit TeardownThread(std::unique_ptr<Babylon::AppRuntime>& runtime)
             : m_finished{m_promise.get_future()}
-            , m_thread{[this, &runtime] {
-                runtime.reset();
-                m_promise.set_value();
-            }}
+            , m_runtime{runtime}
         {
         }
 
@@ -72,8 +69,24 @@ namespace
             Join();
         }
 
+        void Start()
+        {
+            if (m_started)
+            {
+                return;
+            }
+
+            m_started = true;
+            m_thread = std::thread{[this] {
+                m_runtime.reset();
+                m_promise.set_value();
+            }};
+        }
+
         void Join()
         {
+            Start();
+
             if (!m_thread.joinable())
             {
                 return;
@@ -91,7 +104,9 @@ namespace
     private:
         std::promise<void> m_promise{};
         std::future<void> m_finished;
+        std::unique_ptr<Babylon::AppRuntime>& m_runtime;
         std::thread m_thread;
+        bool m_started{};
     };
 }
 
@@ -100,20 +115,20 @@ TEST(Shutdown, PendingTimers)
     auto initialized = std::make_shared<std::promise<void>>();
     auto callbackCount = std::make_shared<std::atomic_size_t>(0u);
 
-    {
-        Babylon::AppRuntime runtime{FailOnUnhandledException()};
-        runtime.Dispatch([initialized, callbackCount](Napi::Env env) {
-            Babylon::Polyfills::Window::Initialize(env);
-            const auto callback = Napi::Function::New(env, [callbackCount](const Napi::CallbackInfo&) {
-                ++*callbackCount;
-            });
-            env.Global().Get("setTimeout").As<Napi::Function>().Call(env.Global(), {callback, Napi::Number::New(env, 60000)});
-            env.Global().Get("setInterval").As<Napi::Function>().Call(env.Global(), {callback, Napi::Number::New(env, 60000)});
-            initialized->set_value();
+    auto runtime = std::make_unique<Babylon::AppRuntime>(FailOnUnhandledException());
+    TeardownThread teardown{runtime};
+    runtime->Dispatch([initialized, callbackCount](Napi::Env env) {
+        Babylon::Polyfills::Window::Initialize(env);
+        const auto callback = Napi::Function::New(env, [callbackCount](const Napi::CallbackInfo&) {
+            ++*callbackCount;
         });
-        ASSERT_EQ(initialized->get_future().wait_for(10s), std::future_status::ready);
-    }
+        env.Global().Get("setTimeout").As<Napi::Function>().Call(env.Global(), {callback, Napi::Number::New(env, 60000)});
+        env.Global().Get("setInterval").As<Napi::Function>().Call(env.Global(), {callback, Napi::Number::New(env, 60000)});
+        initialized->set_value();
+    });
+    ASSERT_EQ(initialized->get_future().wait_for(10s), std::future_status::ready);
 
+    teardown.Join();
     EXPECT_EQ(callbackCount->load(), 0u);
 }
 
@@ -133,6 +148,7 @@ TEST(Shutdown, PendingPromiseAndMicrotask)
     auto state = std::make_shared<State>();
     auto release = state->releaseMicrotask.get_future().share();
     auto runtime = std::make_unique<Babylon::AppRuntime>(FailOnUnhandledException());
+    TeardownThread teardown{runtime};
     runtime->Dispatch([state, release](Napi::Env env) {
         env.Global().Set("blockMicrotask", Napi::Function::New(env, [state, release](const Napi::CallbackInfo&) {
             state->microtaskStarted.set_value();
@@ -158,10 +174,8 @@ TEST(Shutdown, PendingPromiseAndMicrotask)
             state->releaseMicrotask.set_value();
         }
     };
-    std::optional<TeardownThread> teardown{};
     const auto cleanup = gsl::finally([&] {
         releaseMicrotask();
-        teardown.reset();
         Babylon::Internal::SetAppRuntimeTeardownTestHook(nullptr);
     });
 
@@ -176,12 +190,12 @@ TEST(Shutdown, PendingPromiseAndMicrotask)
         teardownEntered->set_value(!state->microtaskReturned.load());
     });
 
-    teardown.emplace(runtime);
+    teardown.Start();
     ASSERT_EQ(teardownEnteredFuture.wait_for(10s), std::future_status::ready) << "~AppRuntime never reached its join";
     EXPECT_TRUE(teardownEnteredFuture.get()) << "the microtask returned before teardown started";
 
     releaseMicrotask();
-    teardown->Join();
+    teardown.Join();
     EXPECT_TRUE(state->microtaskReturned.load());
 #endif
 }
@@ -195,14 +209,14 @@ TEST(Shutdown, UnhandledException)
         message->set_value(error.Message());
     };
 
-    {
-        Babylon::AppRuntime runtime{options};
-        runtime.Dispatch([](Napi::Env env) {
-            throw Napi::Error::New(env, "shutdown exception");
-        });
-        ASSERT_EQ(completion.wait_for(10s), std::future_status::ready);
-        EXPECT_EQ(completion.get(), "shutdown exception");
-    }
+    auto runtime = std::make_unique<Babylon::AppRuntime>(options);
+    TeardownThread teardown{runtime};
+    runtime->Dispatch([](Napi::Env env) {
+        throw Napi::Error::New(env, "shutdown exception");
+    });
+    ASSERT_EQ(completion.wait_for(10s), std::future_status::ready);
+    EXPECT_EQ(completion.get(), "shutdown exception");
+    teardown.Join();
 }
 
 TEST(Shutdown, RuntimeDrainsNativeEngineAsyncWorkDuringOpenFrame)
@@ -214,10 +228,9 @@ TEST(Shutdown, RuntimeDrainsNativeEngineAsyncWorkDuringOpenFrame)
     // The test task stays in flight until it is released, so the engine's dispose during runtime
     // teardown can only return before the release if it skips the drain.
     auto runtime = std::make_unique<Babylon::AppRuntime>(FailOnUnhandledException());
-    std::optional<TeardownThread> teardown{};
+    TeardownThread teardown{runtime};
     const auto cleanup = gsl::finally([&] {
         Babylon::Plugins::NativeEngineDisposeDrainTestReleaseTask();
-        teardown.reset();
     });
 
     auto initialized = std::make_shared<std::promise<void>>();
@@ -233,14 +246,14 @@ TEST(Shutdown, RuntimeDrainsNativeEngineAsyncWorkDuringOpenFrame)
     ASSERT_EQ(initialized->get_future().wait_for(10s), std::future_status::ready);
     ASSERT_TRUE(Babylon::Plugins::NativeEngineDisposeDrainTestWaitForTaskStarted(10000));
 
-    teardown.emplace(runtime);
+    teardown.Start();
     ASSERT_TRUE(Babylon::Plugins::NativeEngineDisposeDrainTestWaitForDisposeStarted(10000))
         << "runtime teardown never disposed the native engine";
     EXPECT_FALSE(Babylon::Plugins::NativeEngineDisposeDrainTestWaitForDisposeReturned(250))
         << "NativeEngine::Dispose returned while an async task was still in flight (drain missing)";
 
     Babylon::Plugins::NativeEngineDisposeDrainTestReleaseTask();
-    teardown->Join();
+    teardown.Join();
     EXPECT_TRUE(Babylon::Plugins::NativeEngineDisposeDrainTestTaskFinishedBeforeDisposeReturned());
 }
 
@@ -255,21 +268,21 @@ TEST(Shutdown, RepeatedRuntimeAndDeviceCycles)
 
         auto initialized = std::make_shared<std::promise<void>>();
         auto callbackCount = std::make_shared<std::atomic_size_t>(0u);
-        {
-            Babylon::AppRuntime runtime{FailOnUnhandledException()};
-            runtime.Dispatch([initialized, callbackCount, &device](Napi::Env env) {
-                device.AddToJavaScript(env);
-                Babylon::Polyfills::Window::Initialize(env);
-                Babylon::Plugins::NativeEngine::Initialize(env);
-                const auto callback = Napi::Function::New(env, [callbackCount](const Napi::CallbackInfo&) {
-                    ++*callbackCount;
-                });
-                env.Global().Get("setTimeout").As<Napi::Function>().Call(env.Global(), {callback, Napi::Number::New(env, 60000)});
-                Napi::Eval(env, "var pendingCyclePromise = new Promise(function () {});", "shutdown-cycle.js");
-                initialized->set_value();
+        auto runtime = std::make_unique<Babylon::AppRuntime>(FailOnUnhandledException());
+        TeardownThread teardown{runtime};
+        runtime->Dispatch([initialized, callbackCount, &device](Napi::Env env) {
+            device.AddToJavaScript(env);
+            Babylon::Polyfills::Window::Initialize(env);
+            Babylon::Plugins::NativeEngine::Initialize(env);
+            const auto callback = Napi::Function::New(env, [callbackCount](const Napi::CallbackInfo&) {
+                ++*callbackCount;
             });
-            ASSERT_EQ(initialized->get_future().wait_for(10s), std::future_status::ready);
-        }
+            env.Global().Get("setTimeout").As<Napi::Function>().Call(env.Global(), {callback, Napi::Number::New(env, 60000)});
+            Napi::Eval(env, "var pendingCyclePromise = new Promise(function () {});", "shutdown-cycle.js");
+            initialized->set_value();
+        });
+        ASSERT_EQ(initialized->get_future().wait_for(10s), std::future_status::ready);
+        teardown.Join();
         EXPECT_EQ(callbackCount->load(), 0u);
     }
 }
