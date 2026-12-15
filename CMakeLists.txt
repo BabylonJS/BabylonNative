@@ -26,7 +26,7 @@ FetchContent_Declare(base-n
     EXCLUDE_FROM_ALL)
 FetchContent_Declare(bx
     GIT_REPOSITORY https://github.com/bkaradzic/bx.git
-    GIT_TAG e5f362d7b0f3b2290aca95e29b5c2757d143488b
+    GIT_TAG e6256a3a2532116e845ed780945edf363c39019c
     EXCLUDE_FROM_ALL)
 FetchContent_Declare(bimg
     GIT_REPOSITORY https://github.com/bkaradzic/bimg.git
