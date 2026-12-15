@@ -5,6 +5,17 @@
 
 namespace Babylon::Graphics
 {
+    // Returns a single 2D image unchanged; consumes volume, array, and cube images.
+    inline bimg::ImageContainer* Require2DImage(bimg::ImageContainer* image)
+    {
+        if (image != nullptr && (bimg::isVolume(*image) || image->m_numLayers != 1 || image->m_cubeMap))
+        {
+            bimg::imageFree(image);
+            return nullptr;
+        }
+        return image;
+    }
+
     // Consumes image, preserving non-PNG and floating-point texture formats.
     // Returns nullptr on conversion failure; callers report their image-load error.
     inline bimg::ImageContainer* NormalizePngImage(bx::AllocatorI& allocator, bimg::ImageContainer* image)

@@ -15,12 +15,25 @@ if(NOT IS_DIRECTORY ${BIMG_DIR})
 endif()
 
 if(NOT NVTT_LIBRARIES)
-	file(
-		GLOB_RECURSE #
-		NVTT_SOURCES #
-        ${BIMG_DIR}/3rdparty/nvtt/nvtt-*.cpp #
+    set(
+        NVTT_SOURCES
+        ${BIMG_DIR}/3rdparty/nvtt/nvtt-amalgamated.cpp #
+        ${BIMG_DIR}/3rdparty/nvtt/nvtt-bc6h-zohtwo.cpp #
+        ${BIMG_DIR}/3rdparty/nvtt/nvtt-bc7-mode0.cpp #
+        ${BIMG_DIR}/3rdparty/nvtt/nvtt-bc7-mode1.cpp #
+        ${BIMG_DIR}/3rdparty/nvtt/nvtt-bc7-mode2.cpp #
+        ${BIMG_DIR}/3rdparty/nvtt/nvtt-bc7-mode3.cpp #
+        ${BIMG_DIR}/3rdparty/nvtt/nvtt-bc7-mode4.cpp #
+        ${BIMG_DIR}/3rdparty/nvtt/nvtt-bc7-mode5.cpp #
+        ${BIMG_DIR}/3rdparty/nvtt/nvtt-bc7-mode6.cpp #
+        ${BIMG_DIR}/3rdparty/nvtt/nvtt-bc7-mode7.cpp #
         ${BIMG_DIR}/3rdparty/nvtt/nvtt.cpp #
-		${BIMG_DIR}/3rdparty/nvtt/**.h #
-	)
-	set(NVTT_INCLUDE_DIR ${BIMG_DIR}/3rdparty/nvtt)
+    )
+    file(
+        GLOB_RECURSE #
+        NVTT_HEADERS #
+        ${BIMG_DIR}/3rdparty/nvtt/**.h #
+    )
+    list(APPEND NVTT_SOURCES ${NVTT_HEADERS})
+    set(NVTT_INCLUDE_DIR ${BIMG_DIR}/3rdparty/nvtt)
 endif()

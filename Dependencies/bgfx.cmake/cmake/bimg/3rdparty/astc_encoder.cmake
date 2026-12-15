@@ -15,12 +15,16 @@ if(NOT IS_DIRECTORY ${BIMG_DIR})
 endif()
 
 if(NOT ASTC_ENCODER_LIBRARIES)
-	file(
-		GLOB_RECURSE #
-		ASTC_ENCODER_SOURCES #
+    set(
+        ASTC_ENCODER_SOURCES
         ${BIMG_DIR}/3rdparty/astc-encoder/astcenc-amalgamated.cpp #
         ${BIMG_DIR}/3rdparty/astc-encoder/source/astcenc_symbolic_physical.cpp #
-		${BIMG_DIR}/3rdparty/astc-encoder/source/*.h #
-	)
-	set(ASTC_ENCODER_INCLUDE_DIR ${BIMG_DIR}/3rdparty/astc-encoder/include)
+    )
+    file(
+        GLOB_RECURSE #
+        ASTC_ENCODER_HEADERS #
+        ${BIMG_DIR}/3rdparty/astc-encoder/source/*.h #
+    )
+    list(APPEND ASTC_ENCODER_SOURCES ${ASTC_ENCODER_HEADERS})
+    set(ASTC_ENCODER_INCLUDE_DIR ${BIMG_DIR}/3rdparty/astc-encoder/include)
 endif()
