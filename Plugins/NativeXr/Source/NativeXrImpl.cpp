@@ -63,6 +63,12 @@ namespace Babylon
                 isSessionActive = m_isSessionActive;
                 callbackToNotify = m_sessionStateChangedCallback;
             }
+#ifdef BABYLON_NATIVE_NATIVEXR_TEST_HOOKS
+            if (m_afterSessionStateSnapshotTestHook)
+            {
+                m_afterSessionStateSnapshotTestHook();
+            }
+#endif
             if (callbackToNotify)
             {
                 callbackToNotify(isSessionActive);

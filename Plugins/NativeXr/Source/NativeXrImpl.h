@@ -96,6 +96,9 @@ namespace Babylon
             std::mutex m_sessionStateChangedCallbackMutex{};
             std::function<void(bool)> m_sessionStateChangedCallback{};
             bool m_isSessionActive{false};
+#ifdef BABYLON_NATIVE_NATIVEXR_TEST_HOOKS
+            std::function<void()> m_afterSessionStateSnapshotTestHook{};
+#endif
             void* m_windowPtr{};
             // Declare m_system before m_beginTask/m_endTask/m_sessionState so reverse member
             // destruction always tears down the active xr::System::Session before xr::System.

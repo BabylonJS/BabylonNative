@@ -690,42 +690,66 @@ namespace Babylon
                         }
                     }
 
-                    Napi::Value listenerError{};
+                    std::vector<Napi::Error> listenerErrors{};
                     for (const auto& listener : endListeners)
                     {
                         try
                         {
                             listener.Call({});
                         }
-                        catch (const Napi::Error& error)
+                        catch (Napi::Error& error)
                         {
-                            if (listenerError.IsEmpty())
-                            {
-                                listenerError = error.Value();
-                            }
+                            listenerErrors.push_back(std::move(error));
+                        }
+                        catch (const std::exception& exception)
+                        {
+                            listenerErrors.push_back(Napi::Error::New(Env(), exception));
                         }
                         catch (...)
                         {
-                            if (listenerError.IsEmpty())
-                            {
-                                listenerError = Napi::Error::New(Env(), std::current_exception()).Value();
-                            }
+                            listenerErrors.push_back(Napi::Error::New(Env(), "Unknown exception in XRSession end event listener."));
+                        }
+                    }
+
+                    // Queue any additional listener exceptions before settling the promise so FIFO
+                    // runtime dispatch reports them in listener order without rejecting session.end()
+                    // (WebXR §3.2 / WHATWG DOM).
+                    if (listenerErrors.size() > 1)
+                    {
+                        auto& runtime = JsRuntime::GetFromJavaScript(Env());
+                        for (size_t i = 1; i < listenerErrors.size(); ++i)
+                        {
+                            auto errorRef = std::make_shared<Napi::Error>(std::move(listenerErrors[i]));
+                            runtime.Dispatch([errorRef = std::move(errorRef)](Napi::Env) {
+                                errorRef->ThrowAsJavaScriptException();
+                            });
                         }
                     }
 
                     if (result.has_error())
                     {
                         deferred.Reject(Napi::Error::New(Env(), result.error()).Value());
-                        return;
                     }
-
-                    if (!listenerError.IsEmpty())
+                    else
                     {
-                        deferred.Reject(listenerError);
-                        return;
+                        deferred.Resolve(Env().Undefined());
                     }
 
-                    deferred.Resolve(Env().Undefined());
+                    if (!listenerErrors.empty())
+                    {
+                        if (!Env().IsExceptionPending())
+                        {
+                            listenerErrors[0].ThrowAsJavaScriptException();
+                        }
+                        else
+                        {
+                            auto& runtime = JsRuntime::GetFromJavaScript(Env());
+                            auto errorRef = std::make_shared<Napi::Error>(std::move(listenerErrors[0]));
+                            runtime.Dispatch([errorRef = std::move(errorRef)](Napi::Env) {
+                                errorRef->ThrowAsJavaScriptException();
+                            });
+                        }
+                    }
                 });
 
             return deferred.Promise();
