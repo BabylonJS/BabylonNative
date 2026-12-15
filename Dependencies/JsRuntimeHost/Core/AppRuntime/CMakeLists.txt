@@ -82,6 +82,12 @@ endif()
 set_property(TARGET AppRuntime PROPERTY FOLDER Core)
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${SOURCES})
 
+# Expose test-only hooks to test builds; excluded from consumer builds.
+if(JSRUNTIMEHOST_TESTS)
+    target_compile_definitions(AppRuntime
+        PUBLIC JSRUNTIMEHOST_APPRUNTIME_TEST_HOOKS)
+endif()
+
 add_library(AppRuntimeInternal INTERFACE)
 target_include_directories(AppRuntimeInternal INTERFACE "Source")
 target_link_libraries(AppRuntimeInternal INTERFACE AppRuntime INTERFACE FoundationInternal)
