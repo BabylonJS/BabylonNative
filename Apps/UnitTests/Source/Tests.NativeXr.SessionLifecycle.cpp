@@ -471,6 +471,36 @@ namespace
         }
     }
 
+    void ApplyGarbageCollectionPressure(Napi::Env env)
+    {
+#if defined(JavaScript_h)
+        JSGarbageCollect(Napi::GetContext(env));
+#endif
+        Napi::Eval(
+            env,
+            "(function() {"
+            "  var garbage = [];"
+            "  for (var i = 0; i < 4096; ++i) {"
+            "    garbage.push({"
+            "      idx: i,"
+            "      text: 'gc-' + i,"
+            "      fn: function() {"
+            "        if (typeof __onGarbageClosureCalled === 'function') {"
+            "          __onGarbageClosureCalled();"
+            "        }"
+            "        return i;"
+            "      },"
+            "      arr: [i, i + 1, i + 2, i + 3]"
+            "    });"
+            "  }"
+            "  garbage.length = 0;"
+            "})()",
+            "gc-pressure.js");
+#if defined(JavaScript_h)
+        JSGarbageCollect(Napi::GetContext(env));
+#endif
+    }
+
     struct TaskOutcome
     {
         std::atomic<bool> Settled{false};
@@ -1747,5 +1777,373 @@ TEST(NativeXrSessionLifecycle, EventDispatchHandlesThrowingAndMutatingListeners)
         EXPECT_NE(unhandledErrors[3].find("selectstart listener 1 failed"), std::string::npos);
         EXPECT_NE(unhandledErrors[4].find("eye end listener 1 failed"), std::string::npos);
         EXPECT_NE(unhandledErrors[5].find("select listener 1 failed"), std::string::npos);
+    }
+}
+
+TEST(NativeXrSessionLifecycle, EventDispatchSkipsLaterListenerRemovedDuringSameDispatch)
+{
+    ScopedFakeXrReset fakeXrGuard{};
+    Babylon::Graphics::Device device{g_deviceConfig};
+    device.StartRenderingCurrentFrame();
+    device.FinishRenderingCurrentFrame();
+
+    std::atomic<int> frameNumber{0};
+    {
+        auto& ctrl = GetFakeXrController();
+        std::lock_guard<std::mutex> lock{ctrl.Mutex};
+        ctrl.OnPrepareFrame = [&](std::optional<xr::Space>& eyeTrackerSpace, std::vector<xr::System::Session::Frame::InputSource>&) {
+            const int currentFrame = frameNumber.fetch_add(1);
+            if (currentFrame == 0)
+            {
+                // Frame 1: trigger first eyetrackingstart dispatch.
+                eyeTrackerSpace.emplace();
+            }
+            else if (currentFrame == 1)
+            {
+                // Frame 2: trigger eyetrackingend so Frame 3 can dispatch eyetrackingstart again.
+                eyeTrackerSpace.reset();
+            }
+            else
+            {
+                // Frame 3: trigger second eyetrackingstart dispatch.
+                eyeTrackerSpace.emplace();
+            }
+        };
+    }
+
+    std::atomic<int> eyeListenerACalls{0};
+    std::atomic<int> eyeListenerBCalls{0};
+    std::atomic<int> eyeListenerCCalls{0};
+    std::atomic<int> eyeListenerDCalls{0};
+    std::atomic<int> eyeListenerBCallsAfterFrame1{-1};
+    std::atomic<int> eyeListenerCCallsAfterFrame1{-1};
+    std::atomic<int> endListener1Calls{0};
+    std::atomic<int> endListener2Calls{0};
+    std::atomic<int> endListener3Calls{0};
+    std::mutex unhandledErrorsMutex{};
+    std::vector<std::string> unhandledErrors{};
+    auto endOutcome = std::make_shared<TaskOutcome>();
+    std::optional<Babylon::Plugins::NativeXr> nativeXr{};
+
+    {
+        Babylon::AppRuntime::Options options{};
+        options.UnhandledExceptionHandler = [&](const Napi::Error& error) {
+            std::lock_guard<std::mutex> lock{unhandledErrorsMutex};
+            unhandledErrors.push_back(error.Message());
+        };
+        Babylon::AppRuntime runtime{options};
+
+        runtime.Dispatch([&](Napi::Env env) {
+            device.AddToJavaScript(env);
+
+            auto nativeObj = Babylon::JsRuntime::NativeObject::GetFromJavaScript(env);
+            nativeObj.Set("NativeXRFrame", Napi::Eval(env, "(function(nativeImpl) { this._nativeImpl = nativeImpl; })", "NativeXRFrame.js"));
+
+            nativeXr.emplace(Babylon::Plugins::NativeXr::Initialize(env));
+
+            auto xr = env.Global().Get("navigator").As<Napi::Object>().Get("xr").As<Napi::Object>();
+            auto requestSession = xr.Get("requestSession").As<Napi::Function>();
+            auto sessionPromise = requestSession.Call(xr, {Napi::String::New(env, "immersive-vr"), Napi::Object::New(env)}).As<Napi::Object>();
+
+            auto onSessionReady = Napi::Function::New(env, [&, env](const Napi::CallbackInfo& info) {
+                auto jsSession = info[0].As<Napi::Object>();
+                auto jsSessionRef = std::make_shared<Napi::ObjectReference>(Napi::Persistent(jsSession));
+                auto addEventListener = jsSession.Get("addEventListener").As<Napi::Function>();
+
+                auto eyeB = Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                    eyeListenerBCalls.fetch_add(1);
+                    return cbInfo.Env().Undefined();
+                });
+                auto eyeBRef = std::make_shared<Napi::FunctionReference>(Napi::Persistent(eyeB));
+
+                auto eyeC = Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                    eyeListenerCCalls.fetch_add(1);
+                    return cbInfo.Env().Undefined();
+                });
+                auto eyeCRef = std::make_shared<Napi::FunctionReference>(Napi::Persistent(eyeC));
+
+                auto eyeA = Napi::Function::New(env, [&, jsSessionRef, eyeBRef, eyeCRef](const Napi::CallbackInfo& cbInfo) {
+                    const int callIndex = eyeListenerACalls.fetch_add(1);
+                    if (callIndex == 0)
+                    {
+                        auto sessionObj = jsSessionRef->Value();
+                        auto removeFn = sessionObj.Get("removeEventListener").As<Napi::Function>();
+                        auto addFn = sessionObj.Get("addEventListener").As<Napi::Function>();
+                        // Remove later listener B permanently.
+                        removeFn.Call(sessionObj, {Napi::String::New(cbInfo.Env(), "eyetrackingstart"), eyeBRef->Value()});
+                        // Remove later listener C and re-add it: C must not run in this dispatch,
+                        // but must run on the subsequent eyetrackingstart dispatch.
+                        removeFn.Call(sessionObj, {Napi::String::New(cbInfo.Env(), "eyetrackingstart"), eyeCRef->Value()});
+                        addFn.Call(sessionObj, {Napi::String::New(cbInfo.Env(), "eyetrackingstart"), eyeCRef->Value()});
+                    }
+                    return cbInfo.Env().Undefined();
+                });
+
+                auto eyeD = Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                    eyeListenerDCalls.fetch_add(1);
+                    return cbInfo.Env().Undefined();
+                });
+
+                addEventListener.Call(jsSession, {Napi::String::New(env, "eyetrackingstart"), eyeA});
+                addEventListener.Call(jsSession, {Napi::String::New(env, "eyetrackingstart"), eyeB});
+                addEventListener.Call(jsSession, {Napi::String::New(env, "eyetrackingstart"), eyeC});
+                addEventListener.Call(jsSession, {Napi::String::New(env, "eyetrackingstart"), eyeD});
+
+                auto end2 = Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                    endListener2Calls.fetch_add(1);
+                    return cbInfo.Env().Undefined();
+                });
+                auto end2Ref = std::make_shared<Napi::FunctionReference>(Napi::Persistent(end2));
+
+                auto end1 = Napi::Function::New(env, [&, jsSessionRef, end2Ref](const Napi::CallbackInfo& cbInfo) {
+                    endListener1Calls.fetch_add(1);
+                    auto sessionObj = jsSessionRef->Value();
+                    sessionObj.Get("removeEventListener").As<Napi::Function>().Call(sessionObj, {Napi::String::New(cbInfo.Env(), "end"), end2Ref->Value()});
+                    return cbInfo.Env().Undefined();
+                });
+
+                auto end3 = Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                    endListener3Calls.fetch_add(1);
+                    return cbInfo.Env().Undefined();
+                });
+
+                addEventListener.Call(jsSession, {Napi::String::New(env, "end"), end1});
+                addEventListener.Call(jsSession, {Napi::String::New(env, "end"), end2});
+                addEventListener.Call(jsSession, {Napi::String::New(env, "end"), end3});
+
+                auto frame3Callback = Napi::Function::New(env, [&, env, jsSessionRef](const Napi::CallbackInfo& cbInfo) {
+                    auto sessionObj = jsSessionRef->Value();
+                    auto endPromise = sessionObj.Get("end").As<Napi::Function>().Call(sessionObj, {}).As<Napi::Object>();
+                    endPromise.Get("then").As<Napi::Function>().Call(
+                        endPromise,
+                        {
+                            Napi::Function::New(env, [&](const Napi::CallbackInfo& endInfo) {
+                                endOutcome->HasError = false;
+                                endOutcome->Settled.store(true);
+                                return endInfo.Env().Undefined();
+                            }),
+                            Napi::Function::New(env, [&](const Napi::CallbackInfo& endInfo) {
+                                endOutcome->HasError = true;
+                                endOutcome->Settled.store(true);
+                                return endInfo.Env().Undefined();
+                            }),
+                        });
+                    return cbInfo.Env().Undefined();
+                });
+                auto frame3CallbackRef = std::make_shared<Napi::FunctionReference>(Napi::Persistent(frame3Callback));
+
+                auto frame2Callback = Napi::Function::New(env, [jsSessionRef, frame3CallbackRef](const Napi::CallbackInfo& cbInfo) {
+                    auto sessionObj = jsSessionRef->Value();
+                    sessionObj.Get("requestAnimationFrame").As<Napi::Function>().Call(sessionObj, {frame3CallbackRef->Value()});
+                    return cbInfo.Env().Undefined();
+                });
+                auto frame2CallbackRef = std::make_shared<Napi::FunctionReference>(Napi::Persistent(frame2Callback));
+
+                auto frame1Callback = Napi::Function::New(env, [&, jsSessionRef, frame2CallbackRef](const Napi::CallbackInfo& cbInfo) {
+                    eyeListenerBCallsAfterFrame1.store(eyeListenerBCalls.load());
+                    eyeListenerCCallsAfterFrame1.store(eyeListenerCCalls.load());
+                    auto sessionObj = jsSessionRef->Value();
+                    sessionObj.Get("requestAnimationFrame").As<Napi::Function>().Call(sessionObj, {frame2CallbackRef->Value()});
+                    return cbInfo.Env().Undefined();
+                });
+
+                jsSession.Get("requestAnimationFrame").As<Napi::Function>().Call(jsSession, {frame1Callback});
+                return info.Env().Undefined();
+            });
+
+            sessionPromise.Get("then").As<Napi::Function>().Call(sessionPromise, {onSessionReady});
+        });
+
+        PumpFramesUntil(device, [&]() { return endOutcome->Settled.load(); });
+
+        std::promise<void> released;
+        auto releasedFuture = released.get_future();
+        runtime.Dispatch([&](Napi::Env) {
+            nativeXr.reset();
+            released.set_value();
+        });
+        PumpFramesUntil(device, [&]() { return releasedFuture.wait_for(std::chrono::milliseconds{0}) == std::future_status::ready; });
+    }
+
+    EXPECT_TRUE(endOutcome->Settled.load());
+    EXPECT_FALSE(endOutcome->HasError);
+    EXPECT_EQ(eyeListenerACalls.load(), 2);
+    EXPECT_EQ(eyeListenerBCallsAfterFrame1.load(), 0);
+    EXPECT_EQ(eyeListenerBCalls.load(), 0);
+    EXPECT_EQ(eyeListenerCCallsAfterFrame1.load(), 0);
+    EXPECT_EQ(eyeListenerCCalls.load(), 1);
+    EXPECT_EQ(eyeListenerDCalls.load(), 2);
+    EXPECT_EQ(endListener1Calls.load(), 1);
+    EXPECT_EQ(endListener2Calls.load(), 0);
+    EXPECT_EQ(endListener3Calls.load(), 1);
+    {
+        std::lock_guard<std::mutex> lock{unhandledErrorsMutex};
+        EXPECT_TRUE(unhandledErrors.empty());
+    }
+}
+
+TEST(NativeXrSessionLifecycle, EventDispatchKeepsListenersAliveUnderGarbageCollectionPressure)
+{
+    ScopedFakeXrReset fakeXrGuard{};
+    Babylon::Graphics::Device device{g_deviceConfig};
+    device.StartRenderingCurrentFrame();
+    device.FinishRenderingCurrentFrame();
+
+    {
+        auto& ctrl = GetFakeXrController();
+        std::lock_guard<std::mutex> lock{ctrl.Mutex};
+        ctrl.OnPrepareFrame = [](std::optional<xr::Space>&, std::vector<xr::System::Session::Frame::InputSource>& inputSources) {
+            if (inputSources.empty())
+            {
+                inputSources.emplace_back();
+                inputSources[0].TrackedThisFrame = true;
+                inputSources[0].GamepadTrackedThisFrame = true;
+                inputSources[0].GamepadObject.Buttons.resize(2);
+            }
+            inputSources[0].TrackedThisFrame = true;
+            inputSources[0].GamepadObject.Buttons[0].Pressed = true;
+        };
+    }
+
+    std::atomic<int> removerCalls{0};
+    std::atomic<int> removedListenerCalls{0};
+    std::atomic<int> garbageClosureCalls{0};
+    std::atomic<int> survivorCalls{0};
+    std::atomic<int> validEventArgChecks{0};
+    std::mutex unhandledErrorsMutex{};
+    std::vector<std::string> unhandledErrors{};
+    auto endOutcome = std::make_shared<TaskOutcome>();
+    std::optional<Babylon::Plugins::NativeXr> nativeXr{};
+
+    {
+        Babylon::AppRuntime::Options options{};
+        options.UnhandledExceptionHandler = [&](const Napi::Error& error) {
+            std::lock_guard<std::mutex> lock{unhandledErrorsMutex};
+            unhandledErrors.push_back(error.Message());
+        };
+        Babylon::AppRuntime runtime{options};
+
+        runtime.Dispatch([&](Napi::Env env) {
+            device.AddToJavaScript(env);
+
+            auto nativeObj = Babylon::JsRuntime::NativeObject::GetFromJavaScript(env);
+            nativeObj.Set("NativeXRFrame", Napi::Eval(env, "(function(nativeImpl) { this._nativeImpl = nativeImpl; })", "NativeXRFrame.js"));
+
+            env.Global().Set("__triggerGc", Napi::Function::New(env, [](const Napi::CallbackInfo& cbInfo) {
+                ApplyGarbageCollectionPressure(cbInfo.Env());
+                return cbInfo.Env().Undefined();
+            }));
+            env.Global().Set("__onRemover", Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                removerCalls.fetch_add(1);
+                return cbInfo.Env().Undefined();
+            }));
+            env.Global().Set("__onRemovedListener", Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                removedListenerCalls.fetch_add(1);
+                return cbInfo.Env().Undefined();
+            }));
+            env.Global().Set("__onGarbageClosureCalled", Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                garbageClosureCalls.fetch_add(1);
+                return cbInfo.Env().Undefined();
+            }));
+            env.Global().Set("__onSurvivor", Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                survivorCalls.fetch_add(1);
+                return cbInfo.Env().Undefined();
+            }));
+            env.Global().Set("__onValidEventArg", Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                validEventArgChecks.fetch_add(1);
+                return cbInfo.Env().Undefined();
+            }));
+            env.Global().Set("__onEndSettled", Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                endOutcome->HasError = cbInfo[0].ToBoolean().Value();
+                endOutcome->Settled.store(true);
+                return cbInfo.Env().Undefined();
+            }));
+
+            nativeXr.emplace(Babylon::Plugins::NativeXr::Initialize(env));
+
+            // Register all listeners purely from JavaScript so no C++ Napi::FunctionReference
+            // in the test accidentally roots removed listeners or inline surviving listeners.
+            Napi::Eval(
+                env,
+                "(function() {"
+                "  function attachGcTestListeners(session, eventName, checkEventArg) {"
+                "    var removedTargets = [];"
+                "    var remover = null;"
+                "    var removerPayload = { label: 'remover-' + eventName };"
+                "    remover = function() {"
+                "      for (var i = 0; i < removedTargets.length; ++i) {"
+                "        session.removeEventListener(eventName, removedTargets[i]);"
+                "      }"
+                "      removedTargets = null;"
+                "      session.removeEventListener(eventName, remover);"
+                "      remover = null;"
+                "      __triggerGc();"
+                "      if (removerPayload.label === 'remover-' + eventName) {"
+                "        __onRemover();"
+                "      }"
+                "    };"
+                "    session.addEventListener(eventName, remover);"
+                "    for (var i = 0; i < 64; ++i) {"
+                "      var target = (function(index) {"
+                "        var payload = { id: index, data: [index, index + 1, index + 2, index + 3] };"
+                "        return function() {"
+                "          if (payload.id >= 0) { __onRemovedListener(); }"
+                "        };"
+                "      })(i);"
+                "      removedTargets.push(target);"
+                "      session.addEventListener(eventName, target);"
+                "    }"
+                "    session.addEventListener(eventName, (function(name) {"
+                "      var survivorPayload = { tag: 'survivor-' + name };"
+                "      return function(ev) {"
+                "        if (survivorPayload.tag === 'survivor-' + name) {"
+                "          __onSurvivor();"
+                "        }"
+                "        if (checkEventArg && checkEventArg(ev)) {"
+                "          __onValidEventArg();"
+                "        }"
+                "      };"
+                "    })(eventName));"
+                "  }"
+                "  navigator.xr.requestSession('immersive-vr', {}).then(function(session) {"
+                "    attachGcTestListeners(session, 'inputsourceschange', function(ev) {"
+                "      return !!(ev && ev.added && ev.added.length === 1 && ev.removed && ev.removed.length === 0);"
+                "    });"
+                "    attachGcTestListeners(session, 'selectstart', function(ev) {"
+                "      return !!(ev && ev.inputSource && ev.frame);"
+                "    });"
+                "    attachGcTestListeners(session, 'end', null);"
+                "    session.requestAnimationFrame(function() {"
+                "      session.end().then("
+                "        function() { __onEndSettled(false); },"
+                "        function() { __onEndSettled(true); }"
+                "      );"
+                "    });"
+                "  });"
+                "})()",
+                "event-dispatch-gc-pressure.js");
+        });
+
+        PumpFramesUntil(device, [&]() { return endOutcome->Settled.load(); });
+
+        std::promise<void> released;
+        auto releasedFuture = released.get_future();
+        runtime.Dispatch([&](Napi::Env) {
+            nativeXr.reset();
+            released.set_value();
+        });
+        PumpFramesUntil(device, [&]() { return releasedFuture.wait_for(std::chrono::milliseconds{0}) == std::future_status::ready; });
+    }
+
+    EXPECT_TRUE(endOutcome->Settled.load());
+    EXPECT_FALSE(endOutcome->HasError);
+    EXPECT_EQ(removerCalls.load(), 3);
+    EXPECT_EQ(removedListenerCalls.load(), 0);
+    EXPECT_EQ(garbageClosureCalls.load(), 0);
+    EXPECT_EQ(survivorCalls.load(), 3);
+    EXPECT_EQ(validEventArgChecks.load(), 2);
+    {
+        std::lock_guard<std::mutex> lock{unhandledErrorsMutex};
+        EXPECT_TRUE(unhandledErrors.empty());
     }
 }
