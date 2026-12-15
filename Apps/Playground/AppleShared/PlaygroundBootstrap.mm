@@ -7,9 +7,11 @@
 
 #include <Babylon/Embedding/Runtime.h>
 #include <Shared/PlaygroundScripts.h>
-#include <napi/napi.h>
 
+#if BABYLON_NATIVE_PLAYGROUND_MOBILE_TESTS
+#include <napi/napi.h>
 #include <string>
+#endif
 
 // Re-declare the internal class extension that exposes the C++ Runtime*
 // from BNRuntime (implementation lives in Embedding/Apple/Source/BNRuntime.mm).
@@ -41,17 +43,17 @@
     if (index + 1 >= arguments.count)
     {
         @throw [NSException exceptionWithName:NSInvalidArgumentException
-                                      reason:@"--mobile-test-url requires an HTTP URL."
+                                      reason:@"--mobile-test-url requires a controller endpoint."
                                     userInfo:nil];
     }
     NSString* endpoint = arguments[index + 1];
-    NSURLComponents* url = [NSURLComponents componentsWithString:endpoint];
-    if (url.host.length == 0 ||
-        !([url.scheme isEqualToString:@"http"] || [url.scheme isEqualToString:@"https"]) ||
-        url.user != nil || url.password != nil)
+    NSInteger port = [NSURLComponents componentsWithString:endpoint].port.integerValue;
+    if (port < 1 || port > 65535 ||
+        [endpoint rangeOfString:@"\\Ahttp://(?:bs-local\\.com|127\\.0\\.0\\.1):[0-9]{1,5}/device/[a-f0-9-]{36}\\z"
+                        options:NSRegularExpressionSearch].location == NSNotFound)
     {
         @throw [NSException exceptionWithName:NSInvalidArgumentException
-                                      reason:@"--mobile-test-url requires an HTTP URL without credentials."
+                                      reason:@"Invalid mobile test controller endpoint."
                                     userInfo:nil];
     }
     if (runtime == nil)

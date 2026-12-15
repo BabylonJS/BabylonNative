@@ -23,7 +23,7 @@ Android requires the normal Playground toolchain. From `Apps/Playground/Android`
 
 iOS requires macOS and the repository's supported Xcode toolchain. Configure with `BABYLON_NATIVE_PLAYGROUND_MOBILE_TESTS=ON` and `BABYLON_NATIVE_PLUGIN_TESTUTILS=ON`, build Playground for `iphoneos` with `CODE_SIGNING_ALLOWED=NO`, and zip `Payload/Playground.app` into an IPA. The manual workflow contains the build/archive steps. BrowserStack re-signs this test package; it is not an App Store package.
 
-Without a mobile endpoint, the app retains ordinary Playground startup. Default builds omit the command transport. Never distribute a test-enabled app as a production app: it accepts JavaScript from its private controller. The opt-in iOS policy permits HTTP only for the exact `bs-local.com` domain, without changing ordinary App Transport Security settings.
+Without a mobile endpoint, the app retains ordinary Playground startup. Default builds omit the command transport. The runner supplies the endpoint when it launches the app; both platforms require `http://bs-local.com:<port>/device/<id>` or the equivalent loopback address `127.0.0.1`. The opt-in iOS App Transport Security exception is limited to `bs-local.com`. Never distribute a test-enabled app as a production app: it accepts JavaScript from its private controller.
 
 ## Run the shared suite
 
@@ -39,7 +39,7 @@ Prepare a Babylon.js checkout containing `registerVisualizationTests` in `visual
 | `BROWSERSTACK_LOCAL_BINARY` | Installed BrowserStack Local executable; defaults to the user's `.browserstack` directory. |
 | `MOBILE_OUTPUT` | Optional result directory; default `mobile-results` beside this file. |
 | `MOBILE_TEST_GREP` | Optional Playwright title filter, also supplied by the manual workflow. |
-| `TIMEOUT` | Optional shared per-scene timeout in milliseconds; mobile default 300000 includes startup for the worker's first test. |
+| `TIMEOUT` | Optional shared per-scene timeout in milliseconds; mobile default 300000. Device startup is measured separately, before Playwright starts. |
 
 Examples after setting the checkout and device variables:
 

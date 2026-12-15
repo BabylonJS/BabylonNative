@@ -58,8 +58,6 @@ class ViewController: UIViewController {
 #if MOBILE_VISUAL_TESTS
         if (UIApplication.shared.delegate as? AppDelegate)?.mobileVisualTests == true {
             mtkView.contentScaleFactor = 1
-            bnView.resize(width: 600, height: 400)
-            return
         }
 #endif
         let size = mtkView.bounds.size
