@@ -21,6 +21,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -471,6 +472,35 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
         bool SceneReported{};
     };
 
+    struct CleanupWatchdog
+    {
+        explicit CleanupWatchdog(std::chrono::steady_clock::duration timeout)
+        {
+            auto completed = Completed.get_future();
+            Worker = std::thread{[completed = std::move(completed), timeout]() mutable {
+                if (completed.wait_for(timeout) == std::future_status::timeout)
+                {
+                    ADD_FAILURE() << "Timed out while disposing the comprehensive GLSL test";
+                    std::cout.flush();
+                    std::cerr.flush();
+                    std::quick_exit(EXIT_FAILURE);
+                }
+            }};
+        }
+
+        ~CleanupWatchdog()
+        {
+            Completed.set_value();
+            Worker.join();
+        }
+
+        CleanupWatchdog(const CleanupWatchdog&) = delete;
+        CleanupWatchdog& operator=(const CleanupWatchdog&) = delete;
+
+        std::promise<void> Completed;
+        std::thread Worker;
+    };
+
     Babylon::Graphics::Device device{g_deviceConfig};
 
     device.StartRenderingCurrentFrame();
@@ -544,6 +574,7 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
     auto disposeScene = [&device, &runtime]() {
         auto disposal = std::make_shared<DisposalState>();
         auto finishedFuture = disposal->Finished.get_future();
+        CleanupWatchdog watchdog{30s};
         runtime.Dispatch([disposal](Napi::Env env) {
             try
             {
@@ -571,19 +602,11 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
             }
         });
 
-        const auto cleanupDeadline = std::chrono::steady_clock::now() + 30s;
         while (finishedFuture.wait_for(0s) != std::future_status::ready)
         {
-            if (std::chrono::steady_clock::now() >= cleanupDeadline)
-            {
-                ADD_FAILURE() << "Timed out while disposing the comprehensive GLSL test";
-                std::cout.flush();
-                std::cerr.flush();
-                std::quick_exit(EXIT_FAILURE);
-            }
-
             // Scene rendering has stopped; pump host frames immediately so earlier runtime work
-            // and synchronous engine disposal can both drain before the callback completes.
+            // and synchronous engine disposal can both drain before the callback completes. The
+            // watchdog remains active if either frame call blocks on an in-flight shader compile.
             device.StartRenderingCurrentFrame();
             device.FinishRenderingCurrentFrame();
             finishedFuture.wait_for(1ms);
