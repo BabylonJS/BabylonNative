@@ -851,7 +851,7 @@ namespace xr {
                 {
                     if (ActiveFrameViews[0].ColorTexturePointer != nil) {
                         id<MTLTexture> oldColorTexture = (__bridge_transfer id<MTLTexture>)ActiveFrameViews[0].ColorTexturePointer;
-                        deletedTextureAsyncCallback(ActiveFrameViews[0].ColorTexturePointer).then(arcana::inline_scheduler, arcana::cancellation::none(), [oldColorTexture]() {
+                        deletedTextureAsyncCallback(ActiveFrameViews[0].ColorTexturePointer).then(arcana::inline_scheduler, arcana::cancellation::none(), [oldColorTexture](const arcana::expected<void, std::exception_ptr>&) {
                             [oldColorTexture setPurgeableState:MTLPurgeableStateEmpty];
                         });
                         ActiveFrameViews[0].ColorTexturePointer = nil;
@@ -870,7 +870,7 @@ namespace xr {
                 {
                     if (ActiveFrameViews[0].DepthTexturePointer != nil) {
                         id<MTLTexture> oldDepthTexture = (__bridge_transfer id<MTLTexture>)ActiveFrameViews[0].DepthTexturePointer;
-                        deletedTextureAsyncCallback(ActiveFrameViews[0].DepthTexturePointer).then(arcana::inline_scheduler, arcana::cancellation::none(), [oldDepthTexture]() {
+                        deletedTextureAsyncCallback(ActiveFrameViews[0].DepthTexturePointer).then(arcana::inline_scheduler, arcana::cancellation::none(), [oldDepthTexture](const arcana::expected<void, std::exception_ptr>&) {
                             [oldDepthTexture setPurgeableState:MTLPurgeableStateEmpty];
                         });
                         ActiveFrameViews[0].DepthTexturePointer = nil;

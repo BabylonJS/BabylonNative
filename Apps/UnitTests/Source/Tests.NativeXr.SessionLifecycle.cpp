@@ -106,11 +106,20 @@ namespace
         int CreateSessionCount{0};
         int RequestEndSessionCount{0};
         int FrameRenderCount{0};
+        int SetDepthsNearFarCount{0};
+        int SetPlaneDetectionCount{0};
+        int TrySetFeaturePointCloudCount{0};
+        int TrySetPreferredPlaneDetectorCount{0};
+        int TrySetMeshDetectorCount{0};
+        int TrySetPreferredMeshDetectorCount{0};
+        int GetImageTrackingScoresCount{0};
+        int CreateAugmentedImageDatabaseCount{0};
         bool DeferCreateSession{false};
         std::optional<arcana::task_completion_source<std::shared_ptr<xr::System::Session>, std::exception_ptr>> PendingCreateSession{};
         std::shared_ptr<xr::System::Session> DeferredSession{};
         std::function<void()> OnRequestEndSession{};
         std::function<void()> OnFrameRender{};
+        std::function<void(std::optional<xr::Space>&, std::vector<xr::System::Session::Frame::InputSource>&)> OnPrepareFrame{};
         std::function<arcana::task<void, std::exception_ptr>(void*)> LastDeletedTextureCallback{};
         std::vector<std::string> DestructionOrder{};
 
@@ -120,17 +129,27 @@ namespace
             std::shared_ptr<xr::System::Session> deferredSession{};
             std::function<void()> onRequestEndSession{};
             std::function<void()> onFrameRender{};
+            std::function<void(std::optional<xr::Space>&, std::vector<xr::System::Session::Frame::InputSource>&)> onPrepareFrame{};
             std::function<arcana::task<void, std::exception_ptr>(void*)> lastDeletedTextureCallback{};
             {
                 std::lock_guard<std::mutex> lock{Mutex};
                 CreateSessionCount = 0;
                 RequestEndSessionCount = 0;
                 FrameRenderCount = 0;
+                SetDepthsNearFarCount = 0;
+                SetPlaneDetectionCount = 0;
+                TrySetFeaturePointCloudCount = 0;
+                TrySetPreferredPlaneDetectorCount = 0;
+                TrySetMeshDetectorCount = 0;
+                TrySetPreferredMeshDetectorCount = 0;
+                GetImageTrackingScoresCount = 0;
+                CreateAugmentedImageDatabaseCount = 0;
                 DeferCreateSession = false;
                 pendingCreateSession.swap(PendingCreateSession);
                 deferredSession.swap(DeferredSession);
                 onRequestEndSession.swap(OnRequestEndSession);
                 onFrameRender.swap(OnFrameRender);
+                onPrepareFrame.swap(OnPrepareFrame);
                 lastDeletedTextureCallback.swap(LastDeletedTextureCallback);
                 DestructionOrder.clear();
             }
@@ -228,39 +247,63 @@ namespace xr
 
     void System::Session::SetDepthsNearFar(float, float)
     {
+        auto& ctrl = GetFakeXrController();
+        std::lock_guard<std::mutex> lock{ctrl.Mutex};
+        ctrl.SetDepthsNearFarCount++;
     }
 
     void System::Session::SetPlaneDetectionEnabled(bool) const
     {
+        auto& ctrl = GetFakeXrController();
+        std::lock_guard<std::mutex> lock{ctrl.Mutex};
+        ctrl.SetPlaneDetectionCount++;
     }
 
     bool System::Session::TrySetFeaturePointCloudEnabled(bool) const
     {
-        return false;
+        auto& ctrl = GetFakeXrController();
+        std::lock_guard<std::mutex> lock{ctrl.Mutex};
+        ctrl.TrySetFeaturePointCloudCount++;
+        return true;
     }
 
     bool System::Session::TrySetPreferredPlaneDetectorOptions(const GeometryDetectorOptions&)
     {
-        return false;
+        auto& ctrl = GetFakeXrController();
+        std::lock_guard<std::mutex> lock{ctrl.Mutex};
+        ctrl.TrySetPreferredPlaneDetectorCount++;
+        return true;
     }
 
     bool System::Session::TrySetMeshDetectorEnabled(const bool)
     {
-        return false;
+        auto& ctrl = GetFakeXrController();
+        std::lock_guard<std::mutex> lock{ctrl.Mutex};
+        ctrl.TrySetMeshDetectorCount++;
+        return true;
     }
 
     bool System::Session::TrySetPreferredMeshDetectorOptions(const GeometryDetectorOptions&)
     {
-        return false;
+        auto& ctrl = GetFakeXrController();
+        std::lock_guard<std::mutex> lock{ctrl.Mutex};
+        ctrl.TrySetPreferredMeshDetectorCount++;
+        return true;
     }
 
     std::vector<ImageTrackingScore>* System::Session::GetImageTrackingScores() const
     {
+        auto& ctrl = GetFakeXrController();
+        std::lock_guard<std::mutex> lock{ctrl.Mutex};
+        ctrl.GetImageTrackingScoresCount++;
         return nullptr;
     }
 
     void System::Session::CreateAugmentedImageDatabase(const std::vector<ImageTrackingRequest>&) const
     {
+        auto& ctrl = GetFakeXrController();
+        std::lock_guard<std::mutex> lock{ctrl.Mutex};
+        ctrl.CreateAugmentedImageDatabaseCount++;
     }
 
     arcana::task<std::shared_ptr<System::Session>, std::exception_ptr> System::Session::CreateAsync(System& system, void* graphicsDevice, void* commandQueue, std::function<void*()> windowProvider)
@@ -283,11 +326,17 @@ namespace xr
     {
         shouldRestartSession = false;
         shouldEndSession = m_impl->EndRequested;
+        std::function<void(std::optional<Space>&, std::vector<Frame::InputSource>&)> onPrepareFrame{};
         if (!m_impl->EndRequested)
         {
             auto& ctrl = GetFakeXrController();
             std::lock_guard<std::mutex> lock{ctrl.Mutex};
             ctrl.LastDeletedTextureCallback = std::move(deletedTextureAsyncCallback);
+            onPrepareFrame = ctrl.OnPrepareFrame;
+        }
+        if (onPrepareFrame)
+        {
+            onPrepareFrame(m_impl->EyeTrackerSpace, m_impl->InputSources);
         }
         return std::make_unique<Frame>(*m_impl);
     }
@@ -673,6 +722,10 @@ TEST(NativeXrSessionLifecycle, DeletedTextureCallbackSafeOnThrowAndAfterEndSessi
 
     std::shared_ptr<Babylon::Plugins::NativeXr::Impl> impl{};
     std::atomic<int> destroyCalls{0};
+    const std::thread::id renderThreadId{std::this_thread::get_id()};
+    std::atomic<bool> inlineContinuationRan{false};
+    std::atomic<bool> inlineContinuationSawError{false};
+    std::atomic<bool> inlineContinuationRanOnRenderThread{false};
     auto delete1Outcome = std::make_shared<TaskOutcome>();
     auto staleDeleteOutcome = std::make_shared<TaskOutcome>();
 
@@ -720,7 +773,17 @@ TEST(NativeXrSessionLifecycle, DeletedTextureCallbackSafeOnThrowAndAfterEndSessi
                     }
                     ASSERT_TRUE(static_cast<bool>(deletedCb));
 
-                    deletedCb(texPtr).then(*scheduler, arcana::cancellation::none(), [&, env, scheduler, deletedCb, texPtr](const arcana::expected<void, std::exception_ptr>& deleteResult) {
+                    auto deleteTask = deletedCb(texPtr);
+                    // Mirrors ARCore/ARKit inline_scheduler cleanup continuations: even when
+                    // DestroyRenderTexture throws, an expected-accepting inline continuation
+                    // must still run on the render thread so GL/Metal texture cleanup executes.
+                    deleteTask.then(arcana::inline_scheduler, arcana::cancellation::none(), [&, renderThreadId](const arcana::expected<void, std::exception_ptr>& expectedResult) {
+                        inlineContinuationRan.store(true);
+                        inlineContinuationSawError.store(expectedResult.has_error());
+                        inlineContinuationRanOnRenderThread.store(std::this_thread::get_id() == renderThreadId);
+                    });
+
+                    deleteTask.then(*scheduler, arcana::cancellation::none(), [&, env, scheduler, deletedCb, texPtr](const arcana::expected<void, std::exception_ptr>& deleteResult) {
                         delete1Outcome->HasError = deleteResult.has_error();
                         delete1Outcome->Settled.store(true);
 
@@ -749,6 +812,9 @@ TEST(NativeXrSessionLifecycle, DeletedTextureCallbackSafeOnThrowAndAfterEndSessi
 
     EXPECT_TRUE(delete1Outcome->Settled.load());
     EXPECT_TRUE(delete1Outcome->HasError);
+    EXPECT_TRUE(inlineContinuationRan.load());
+    EXPECT_TRUE(inlineContinuationSawError.load());
+    EXPECT_TRUE(inlineContinuationRanOnRenderThread.load());
     EXPECT_EQ(destroyCalls.load(), 2);
     EXPECT_TRUE(staleDeleteOutcome->Settled.load());
     EXPECT_FALSE(staleDeleteOutcome->HasError);
@@ -1263,4 +1329,423 @@ TEST(NativeXrSessionLifecycle, ImplDestructorDestroysSessionBeforeSystem)
     auto& ctrl = GetFakeXrController();
     std::lock_guard<std::mutex> lock{ctrl.Mutex};
     EXPECT_EQ(ctrl.DestructionOrder, (std::vector<std::string>{"session", "system"}));
+}
+
+TEST(NativeXrSessionLifecycle, PostEndSessionAccessorsAreSafeAndDoNotAffectNextSession)
+{
+    ScopedFakeXrReset fakeXrGuard{};
+    Babylon::Graphics::Device device{g_deviceConfig};
+    device.StartRenderingCurrentFrame();
+    device.FinishRenderingCurrentFrame();
+
+    std::atomic<bool> done{false};
+    std::atomic<bool> postEndUpdateSettled{false};
+    std::atomic<bool> postEndFeaturePointCloud{true};
+    std::atomic<bool> postEndPlaneOptions{true};
+    std::atomic<bool> postEndMeshDetector{true};
+    std::atomic<bool> postEndMeshOptions{true};
+    std::atomic<bool> postEndImageScoresUndefined{false};
+    std::atomic<bool> postEndRenderTargetNull{false};
+    std::atomic<int> staleSessionRafCalls{0};
+    std::atomic<bool> secondSessionEndSettled{false};
+    std::atomic<bool> secondSessionEndHasError{true};
+    std::optional<Babylon::Plugins::NativeXr> nativeXr{};
+
+    {
+        Babylon::AppRuntime runtime{};
+
+        runtime.Dispatch([&](Napi::Env env) {
+            device.AddToJavaScript(env);
+
+            auto nativeObj = Babylon::JsRuntime::NativeObject::GetFromJavaScript(env);
+            nativeObj.Set("NativeXRFrame", Napi::Eval(env, "(function(nativeImpl) { this._nativeImpl = nativeImpl; })", "NativeXRFrame.js"));
+
+            nativeXr.emplace(Babylon::Plugins::NativeXr::Initialize(env));
+
+            auto xr = env.Global().Get("navigator").As<Napi::Object>().Get("xr").As<Napi::Object>();
+            auto xrRef = std::make_shared<Napi::ObjectReference>(Napi::Persistent(xr));
+            auto requestSession = xr.Get("requestSession").As<Napi::Function>();
+            auto session1Promise = requestSession.Call(xr, {Napi::String::New(env, "immersive-vr"), Napi::Object::New(env)}).As<Napi::Object>();
+
+            auto callAllAccessors = [&, env](Napi::Object jsSession, bool recordPostEndResults) {
+                auto* cppSession = Babylon::Plugins::XRSession::Unwrap(jsSession);
+                auto& impl = Babylon::Plugins::NativeXrImplTestAccess::GetImpl(*cppSession);
+
+                auto renderState = Napi::Object::New(env);
+                renderState.Set("depthNear", Napi::Number::New(env, 0.1));
+                renderState.Set("depthFar", Napi::Number::New(env, 1000.0));
+                auto updatePromise = jsSession.Get("updateRenderState").As<Napi::Function>().Call(jsSession, {renderState}).As<Napi::Object>();
+                if (recordPostEndResults)
+                {
+                    updatePromise.Get("then").As<Napi::Function>().Call(
+                        updatePromise,
+                        {Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                            postEndUpdateSettled.store(true);
+                            return cbInfo.Env().Undefined();
+                        })});
+                }
+
+                auto planeState = Napi::Object::New(env);
+                planeState.Set("enabled", Napi::Boolean::New(env, true));
+                auto worldTracking = Napi::Object::New(env);
+                worldTracking.Set("planeDetectionState", planeState);
+                jsSession.Get("updateWorldTrackingState").As<Napi::Function>().Call(jsSession, {worldTracking});
+
+                const bool fpc = jsSession.Get("trySetFeaturePointCloudEnabled").As<Napi::Function>().Call(jsSession, {Napi::Boolean::New(env, true)}).ToBoolean().Value();
+
+                auto detectorOpts = Napi::Object::New(env);
+                detectorOpts.Set("updateInterval", Napi::Number::New(env, 100));
+                const bool planeOpts = jsSession.Get("trySetPreferredPlaneDetectorOptions").As<Napi::Function>().Call(jsSession, {detectorOpts}).ToBoolean().Value();
+                const bool meshEnabled = jsSession.Get("trySetMeshDetectorEnabled").As<Napi::Function>().Call(jsSession, {Napi::Boolean::New(env, true)}).ToBoolean().Value();
+                const bool meshOpts = jsSession.Get("trySetPreferredMeshDetectorOptions").As<Napi::Function>().Call(jsSession, {detectorOpts}).ToBoolean().Value();
+                auto scores = jsSession.Get("getTrackedImageScores").As<Napi::Function>().Call(jsSession, {});
+                auto renderTarget = cppSession->GetRenderTargetForEye("left");
+
+                auto noopFn = Napi::Function::New(env, [](const Napi::CallbackInfo& cbInfo) { return cbInfo.Env().Undefined(); });
+                cppSession->SetRenderTextureFunctions(noopFn, noopFn);
+                impl.CreateAugmentedImageDatabase({});
+
+                jsSession.Get("requestAnimationFrame").As<Napi::Function>().Call(jsSession, {Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                    staleSessionRafCalls.fetch_add(1);
+                    return cbInfo.Env().Undefined();
+                })});
+
+                if (recordPostEndResults)
+                {
+                    postEndFeaturePointCloud.store(fpc);
+                    postEndPlaneOptions.store(planeOpts);
+                    postEndMeshDetector.store(meshEnabled);
+                    postEndMeshOptions.store(meshOpts);
+                    postEndImageScoresUndefined.store(scores.IsUndefined());
+                    postEndRenderTargetNull.store(renderTarget.IsNull());
+                }
+            };
+
+            auto onSession1Ready = Napi::Function::New(env, [&, env, xrRef, callAllAccessors](const Napi::CallbackInfo& info) {
+                auto jsSession1 = info[0].As<Napi::Object>();
+                auto jsSession1Ref = std::make_shared<Napi::ObjectReference>(Napi::Persistent(jsSession1));
+                auto endPromise = jsSession1.Get("end").As<Napi::Function>().Call(jsSession1, {}).As<Napi::Object>();
+
+                endPromise.Get("then").As<Napi::Function>().Call(
+                    endPromise,
+                    {Napi::Function::New(env, [&, env, xrRef, jsSession1Ref, callAllAccessors](const Napi::CallbackInfo& cbInfo) {
+                        // Exercise every session accessor after end() while m_sessionState is null.
+                        callAllAccessors(jsSession1Ref->Value(), true);
+
+                        // Also exercise NativeXr::Impl directly while m_sessionState is null.
+                        auto* cppSession1 = Babylon::Plugins::XRSession::Unwrap(jsSession1Ref->Value());
+                        auto& impl = Babylon::Plugins::NativeXrImplTestAccess::GetImpl(*cppSession1);
+                        impl.SetDepthsNarFar(0.1f, 1000.f);
+                        impl.SetPlaneDetectionEnabled(true);
+                        EXPECT_FALSE(impl.TrySetFeaturePointCloudEnabled(true));
+                        EXPECT_FALSE(impl.TrySetPreferredPlaneDetectorOptions({}));
+                        EXPECT_FALSE(impl.TrySetMeshDetectorEnabled(true));
+                        EXPECT_FALSE(impl.TrySetPreferredMeshDetectorOptions({}));
+                        EXPECT_EQ(impl.GetImageTrackingScores(), nullptr);
+                        EXPECT_TRUE(impl.GetRenderTargetForViewIndex(0).IsNull());
+
+                        // Start a second session and verify stale session1 calls do not reach session2.
+                        auto xrVal = xrRef->Value();
+                        auto reqFn = xrVal.Get("requestSession").As<Napi::Function>();
+                        auto session2Promise = reqFn.Call(xrVal, {Napi::String::New(env, "immersive-vr"), Napi::Object::New(env)}).As<Napi::Object>();
+                        session2Promise.Get("then").As<Napi::Function>().Call(
+                            session2Promise,
+                            {Napi::Function::New(env, [&, env, jsSession1Ref, callAllAccessors](const Napi::CallbackInfo& s2Info) {
+                                auto jsSession2 = s2Info[0].As<Napi::Object>();
+                                // Stale session1 must not forward calls to session2's active native session.
+                                callAllAccessors(jsSession1Ref->Value(), false);
+
+                                // Active session2 must still reach the native session.
+                                auto renderState = Napi::Object::New(env);
+                                renderState.Set("depthNear", Napi::Number::New(env, 0.2));
+                                renderState.Set("depthFar", Napi::Number::New(env, 500.0));
+                                jsSession2.Get("updateRenderState").As<Napi::Function>().Call(jsSession2, {renderState});
+
+                                auto end2Promise = jsSession2.Get("end").As<Napi::Function>().Call(jsSession2, {}).As<Napi::Object>();
+                                end2Promise.Get("then").As<Napi::Function>().Call(
+                                    end2Promise,
+                                    {
+                                        Napi::Function::New(env, [&](const Napi::CallbackInfo& end2Info) {
+                                            secondSessionEndHasError.store(false);
+                                            secondSessionEndSettled.store(true);
+                                            done.store(true);
+                                            return end2Info.Env().Undefined();
+                                        }),
+                                        Napi::Function::New(env, [&](const Napi::CallbackInfo& end2Info) {
+                                            secondSessionEndHasError.store(true);
+                                            secondSessionEndSettled.store(true);
+                                            done.store(true);
+                                            return end2Info.Env().Undefined();
+                                        }),
+                                    });
+                                return s2Info.Env().Undefined();
+                            })});
+
+                        return cbInfo.Env().Undefined();
+                    })});
+
+                return info.Env().Undefined();
+            });
+
+            session1Promise.Get("then").As<Napi::Function>().Call(session1Promise, {onSession1Ready});
+        });
+
+        PumpFramesUntil(device, [&]() { return done.load(); });
+
+        std::promise<void> released;
+        auto releasedFuture = released.get_future();
+        runtime.Dispatch([&](Napi::Env) {
+            nativeXr.reset();
+            released.set_value();
+        });
+        PumpFramesUntil(device, [&]() { return releasedFuture.wait_for(std::chrono::milliseconds{0}) == std::future_status::ready; });
+    }
+
+    EXPECT_TRUE(done.load());
+    EXPECT_TRUE(postEndUpdateSettled.load());
+    EXPECT_FALSE(postEndFeaturePointCloud.load());
+    EXPECT_FALSE(postEndPlaneOptions.load());
+    EXPECT_FALSE(postEndMeshDetector.load());
+    EXPECT_FALSE(postEndMeshOptions.load());
+    EXPECT_TRUE(postEndImageScoresUndefined.load());
+    EXPECT_TRUE(postEndRenderTargetNull.load());
+    EXPECT_EQ(staleSessionRafCalls.load(), 0);
+    EXPECT_TRUE(secondSessionEndSettled.load());
+    EXPECT_FALSE(secondSessionEndHasError.load());
+
+    auto& ctrl = GetFakeXrController();
+    std::lock_guard<std::mutex> lock{ctrl.Mutex};
+    // Only session2's updateRenderState should have reached xr::System::Session.
+    EXPECT_EQ(ctrl.SetDepthsNearFarCount, 1);
+    EXPECT_EQ(ctrl.SetPlaneDetectionCount, 0);
+    EXPECT_EQ(ctrl.TrySetFeaturePointCloudCount, 0);
+    EXPECT_EQ(ctrl.TrySetPreferredPlaneDetectorCount, 0);
+    EXPECT_EQ(ctrl.TrySetMeshDetectorCount, 0);
+    EXPECT_EQ(ctrl.TrySetPreferredMeshDetectorCount, 0);
+    EXPECT_EQ(ctrl.GetImageTrackingScoresCount, 0);
+    // Direct impl.CreateAugmentedImageDatabase({}) ran once while session2 was active.
+    EXPECT_EQ(ctrl.CreateAugmentedImageDatabaseCount, 1);
+}
+
+TEST(NativeXrSessionLifecycle, EventDispatchHandlesThrowingAndMutatingListeners)
+{
+    ScopedFakeXrReset fakeXrGuard{};
+    Babylon::Graphics::Device device{g_deviceConfig};
+    device.StartRenderingCurrentFrame();
+    device.FinishRenderingCurrentFrame();
+
+    std::atomic<int> frameNumber{0};
+    {
+        auto& ctrl = GetFakeXrController();
+        std::lock_guard<std::mutex> lock{ctrl.Mutex};
+        ctrl.OnPrepareFrame = [&](std::optional<xr::Space>& eyeTrackerSpace, std::vector<xr::System::Session::Frame::InputSource>& inputSources) {
+            const int currentFrame = frameNumber.fetch_add(1);
+            if (inputSources.empty())
+            {
+                inputSources.emplace_back();
+                inputSources[0].TrackedThisFrame = true;
+                inputSources[0].GamepadTrackedThisFrame = true;
+                inputSources[0].GamepadObject.Buttons.resize(2);
+            }
+            if (currentFrame == 0)
+            {
+                // Frame 1: trigger eyetrackingstart, inputsourceschange (added), and selectstart.
+                eyeTrackerSpace.emplace();
+                inputSources[0].TrackedThisFrame = true;
+                inputSources[0].GamepadObject.Buttons[0].Pressed = true;
+            }
+            else
+            {
+                // Frame 2: trigger eyetrackingend, select, and selectend.
+                eyeTrackerSpace.reset();
+                inputSources[0].TrackedThisFrame = true;
+                inputSources[0].GamepadObject.Buttons[0].Pressed = false;
+            }
+        };
+    }
+
+    std::atomic<int> eyeStartListener2Calls{0};
+    std::atomic<int> eyeStartDynamicallyAddedCalls{0};
+    std::atomic<int> inputSourcesChangeListener2Calls{0};
+    std::atomic<int> selectStartListener2Calls{0};
+    std::atomic<int> eyeEndListener2Calls{0};
+    std::atomic<int> selectListener2Calls{0};
+    std::atomic<int> selectEndListener1Calls{0};
+    std::atomic<int> frame1RafCalls{0};
+    std::atomic<int> frame2RafCalls{0};
+    std::mutex unhandledErrorsMutex{};
+    std::vector<std::string> unhandledErrors{};
+    auto endOutcome = std::make_shared<TaskOutcome>();
+    std::optional<Babylon::Plugins::NativeXr> nativeXr{};
+
+    {
+        Babylon::AppRuntime::Options options{};
+        options.UnhandledExceptionHandler = [&](const Napi::Error& error) {
+            std::lock_guard<std::mutex> lock{unhandledErrorsMutex};
+            unhandledErrors.push_back(error.Message());
+        };
+        Babylon::AppRuntime runtime{options};
+
+        runtime.Dispatch([&](Napi::Env env) {
+            device.AddToJavaScript(env);
+
+            auto nativeObj = Babylon::JsRuntime::NativeObject::GetFromJavaScript(env);
+            nativeObj.Set("NativeXRFrame", Napi::Eval(env, "(function(nativeImpl) { this._nativeImpl = nativeImpl; })", "NativeXRFrame.js"));
+
+            nativeXr.emplace(Babylon::Plugins::NativeXr::Initialize(env));
+
+            auto xr = env.Global().Get("navigator").As<Napi::Object>().Get("xr").As<Napi::Object>();
+            auto requestSession = xr.Get("requestSession").As<Napi::Function>();
+            auto sessionPromise = requestSession.Call(xr, {Napi::String::New(env, "immersive-vr"), Napi::Object::New(env)}).As<Napi::Object>();
+
+            auto onSessionReady = Napi::Function::New(env, [&, env](const Napi::CallbackInfo& info) {
+                auto jsSession = info[0].As<Napi::Object>();
+                auto jsSessionRef = std::make_shared<Napi::ObjectReference>(Napi::Persistent(jsSession));
+                auto addEventListener = jsSession.Get("addEventListener").As<Napi::Function>();
+
+                // eyetrackingstart: listener 1 mutates listeners (removes itself and adds another) and throws;
+                // listener 2 must still run; listener 3 also throws and is reported separately.
+                auto eyeStart1Ref = std::make_shared<Napi::FunctionReference>();
+                auto eyeStartDynamic = Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                    eyeStartDynamicallyAddedCalls.fetch_add(1);
+                    return cbInfo.Env().Undefined();
+                });
+                auto eyeStartDynamicRef = std::make_shared<Napi::FunctionReference>(Napi::Persistent(eyeStartDynamic));
+                auto eyeStart1 = Napi::Function::New(env, [&, jsSessionRef, eyeStart1Ref, eyeStartDynamicRef](const Napi::CallbackInfo& cbInfo) -> Napi::Value {
+                    auto sessionObj = jsSessionRef->Value();
+                    sessionObj.Get("removeEventListener").As<Napi::Function>().Call(sessionObj, {Napi::String::New(cbInfo.Env(), "eyetrackingstart"), eyeStart1Ref->Value()});
+                    sessionObj.Get("addEventListener").As<Napi::Function>().Call(sessionObj, {Napi::String::New(cbInfo.Env(), "eyetrackingstart"), eyeStartDynamicRef->Value()});
+                    throw Napi::Error::New(cbInfo.Env(), "eye start listener 1 failed");
+                });
+                *eyeStart1Ref = Napi::Persistent(eyeStart1);
+                auto eyeStart2 = Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                    eyeStartListener2Calls.fetch_add(1);
+                    return cbInfo.Env().Undefined();
+                });
+                auto eyeStart3 = Napi::Eval(env, "(function() { throw new Error('eye start listener 3 failed'); })", "eye-start-3.js");
+                addEventListener.Call(jsSession, {Napi::String::New(env, "eyetrackingstart"), eyeStart1});
+                addEventListener.Call(jsSession, {Napi::String::New(env, "eyetrackingstart"), eyeStart2});
+                addEventListener.Call(jsSession, {Napi::String::New(env, "eyetrackingstart"), eyeStart3});
+
+                // inputsourceschange: listener 1 removes itself and throws; listener 2 must still run.
+                auto inputChange1Ref = std::make_shared<Napi::FunctionReference>();
+                auto inputChange1 = Napi::Function::New(env, [jsSessionRef, inputChange1Ref](const Napi::CallbackInfo& cbInfo) -> Napi::Value {
+                    auto sessionObj = jsSessionRef->Value();
+                    sessionObj.Get("removeEventListener").As<Napi::Function>().Call(sessionObj, {Napi::String::New(cbInfo.Env(), "inputsourceschange"), inputChange1Ref->Value()});
+                    throw Napi::Error::New(cbInfo.Env(), "inputsourceschange listener 1 failed");
+                });
+                *inputChange1Ref = Napi::Persistent(inputChange1);
+                auto inputChange2 = Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                    inputSourcesChangeListener2Calls.fetch_add(1);
+                    return cbInfo.Env().Undefined();
+                });
+                addEventListener.Call(jsSession, {Napi::String::New(env, "inputsourceschange"), inputChange1});
+                addEventListener.Call(jsSession, {Napi::String::New(env, "inputsourceschange"), inputChange2});
+
+                // selectstart: listener 1 removes itself and throws; listener 2 must still run.
+                auto selectStart1Ref = std::make_shared<Napi::FunctionReference>();
+                auto selectStart1 = Napi::Function::New(env, [jsSessionRef, selectStart1Ref](const Napi::CallbackInfo& cbInfo) -> Napi::Value {
+                    auto sessionObj = jsSessionRef->Value();
+                    sessionObj.Get("removeEventListener").As<Napi::Function>().Call(sessionObj, {Napi::String::New(cbInfo.Env(), "selectstart"), selectStart1Ref->Value()});
+                    throw Napi::Error::New(cbInfo.Env(), "selectstart listener 1 failed");
+                });
+                *selectStart1Ref = Napi::Persistent(selectStart1);
+                auto selectStart2 = Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                    selectStartListener2Calls.fetch_add(1);
+                    return cbInfo.Env().Undefined();
+                });
+                addEventListener.Call(jsSession, {Napi::String::New(env, "selectstart"), selectStart1});
+                addEventListener.Call(jsSession, {Napi::String::New(env, "selectstart"), selectStart2});
+
+                // eyetrackingend, select, selectend on frame 2.
+                auto eyeEnd1 = Napi::Eval(env, "(function() { throw new Error('eye end listener 1 failed'); })", "eye-end-1.js");
+                auto eyeEnd2 = Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                    eyeEndListener2Calls.fetch_add(1);
+                    return cbInfo.Env().Undefined();
+                });
+                addEventListener.Call(jsSession, {Napi::String::New(env, "eyetrackingend"), eyeEnd1});
+                addEventListener.Call(jsSession, {Napi::String::New(env, "eyetrackingend"), eyeEnd2});
+
+                auto select1 = Napi::Eval(env, "(function() { throw new Error('select listener 1 failed'); })", "select-1.js");
+                auto select2 = Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                    selectListener2Calls.fetch_add(1);
+                    return cbInfo.Env().Undefined();
+                });
+                auto selectEnd1 = Napi::Function::New(env, [&](const Napi::CallbackInfo& cbInfo) {
+                    selectEndListener1Calls.fetch_add(1);
+                    return cbInfo.Env().Undefined();
+                });
+                addEventListener.Call(jsSession, {Napi::String::New(env, "select"), select1});
+                addEventListener.Call(jsSession, {Napi::String::New(env, "select"), select2});
+                addEventListener.Call(jsSession, {Napi::String::New(env, "selectend"), selectEnd1});
+
+                auto frame2Callback = Napi::Function::New(env, [&, env, jsSessionRef](const Napi::CallbackInfo& cbInfo) {
+                    frame2RafCalls.fetch_add(1);
+                    auto sessionObj = jsSessionRef->Value();
+                    auto endPromise = sessionObj.Get("end").As<Napi::Function>().Call(sessionObj, {}).As<Napi::Object>();
+                    endPromise.Get("then").As<Napi::Function>().Call(
+                        endPromise,
+                        {
+                            Napi::Function::New(env, [&](const Napi::CallbackInfo& endInfo) {
+                                endOutcome->HasError = false;
+                                endOutcome->Settled.store(true);
+                                return endInfo.Env().Undefined();
+                            }),
+                            Napi::Function::New(env, [&](const Napi::CallbackInfo& endInfo) {
+                                endOutcome->HasError = true;
+                                endOutcome->Settled.store(true);
+                                return endInfo.Env().Undefined();
+                            }),
+                        });
+                    return cbInfo.Env().Undefined();
+                });
+                auto frame2CallbackRef = std::make_shared<Napi::FunctionReference>(Napi::Persistent(frame2Callback));
+
+                auto frame1Callback = Napi::Function::New(env, [&, jsSessionRef, frame2CallbackRef](const Napi::CallbackInfo& cbInfo) {
+                    frame1RafCalls.fetch_add(1);
+                    auto sessionObj = jsSessionRef->Value();
+                    sessionObj.Get("requestAnimationFrame").As<Napi::Function>().Call(sessionObj, {frame2CallbackRef->Value()});
+                    return cbInfo.Env().Undefined();
+                });
+
+                jsSession.Get("requestAnimationFrame").As<Napi::Function>().Call(jsSession, {frame1Callback});
+                return info.Env().Undefined();
+            });
+
+            sessionPromise.Get("then").As<Napi::Function>().Call(sessionPromise, {onSessionReady});
+        });
+
+        PumpFramesUntil(device, [&]() { return endOutcome->Settled.load(); });
+
+        // Drain any remaining runtime dispatches before teardown.
+        std::promise<void> released;
+        auto releasedFuture = released.get_future();
+        runtime.Dispatch([&](Napi::Env) {
+            nativeXr.reset();
+            released.set_value();
+        });
+        PumpFramesUntil(device, [&]() { return releasedFuture.wait_for(std::chrono::milliseconds{0}) == std::future_status::ready; });
+    }
+
+    EXPECT_TRUE(endOutcome->Settled.load());
+    EXPECT_FALSE(endOutcome->HasError);
+    EXPECT_EQ(eyeStartListener2Calls.load(), 1);
+    EXPECT_EQ(eyeStartDynamicallyAddedCalls.load(), 0);
+    EXPECT_EQ(inputSourcesChangeListener2Calls.load(), 1);
+    EXPECT_EQ(selectStartListener2Calls.load(), 1);
+    EXPECT_EQ(eyeEndListener2Calls.load(), 1);
+    EXPECT_EQ(selectListener2Calls.load(), 1);
+    EXPECT_EQ(selectEndListener1Calls.load(), 1);
+    EXPECT_EQ(frame1RafCalls.load(), 1);
+    EXPECT_EQ(frame2RafCalls.load(), 1);
+    {
+        std::lock_guard<std::mutex> lock{unhandledErrorsMutex};
+        ASSERT_EQ(unhandledErrors.size(), 6u);
+        EXPECT_NE(unhandledErrors[0].find("eye start listener 1 failed"), std::string::npos);
+        EXPECT_NE(unhandledErrors[1].find("eye start listener 3 failed"), std::string::npos);
+        EXPECT_NE(unhandledErrors[2].find("inputsourceschange listener 1 failed"), std::string::npos);
+        EXPECT_NE(unhandledErrors[3].find("selectstart listener 1 failed"), std::string::npos);
+        EXPECT_NE(unhandledErrors[4].find("eye end listener 1 failed"), std::string::npos);
+        EXPECT_NE(unhandledErrors[5].find("select listener 1 failed"), std::string::npos);
+    }
 }
