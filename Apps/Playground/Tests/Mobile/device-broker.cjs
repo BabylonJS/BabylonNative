@@ -1,17 +1,19 @@
 const http = require("node:http");
 const { randomUUID } = require("node:crypto");
 
-const resetSource = Buffer.from(`(async () => {
+function resetScene() {
     if (globalThis.scene) { scene.dispose(); }
     globalThis.scene = null;
     if (globalThis.engine) {
+        // The next worker checks the viewport before creating an engine.
         engine.setHardwareScalingLevel(1);
         engine.dispose();
     }
     globalThis.engine = null;
     delete globalThis.__babylonNativeScreenshot;
-    return JSON.stringify({});
-})()`).toString("base64");
+}
+
+const resetSource = Buffer.from(`(${resetScene})(); JSON.stringify({})`).toString("base64");
 
 async function startBroker(transport, consoleMessages = []) {
     let lease;
@@ -143,7 +145,7 @@ async function createTransport(onConsole, signal) {
         },
         abort(error) {
             abortPromise = rpc("abort", { message: error.message });
-            // NativePage's abort is synchronous; close observes this failure.
+            // The worker's close observes abort failures.
             abortPromise.catch(() => {});
         },
         close() {
@@ -156,4 +158,4 @@ async function createTransport(onConsole, signal) {
     };
 }
 
-module.exports = { startBroker, createTransport };
+module.exports = { startBroker, createTransport, resetScene };

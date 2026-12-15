@@ -38,7 +38,7 @@ function evaluate(transport, source, timeout = 1000) {
         .then(bytes => JSON.parse(bytes.toString()).value);
 }
 
-test("mobile transport implements the shared NativePage envelope and consumes captured frames", async t => {
+test("mobile transport carries evaluation results and consumes captured frames", async t => {
     const { launch, session, logs } = await fixture(t);
     const transport = await launch();
     t.after(() => transport.close());

@@ -30,4 +30,3 @@ BABYLON.Tools.DefaultRetryStrategy = function (url, request, retryIndex) {
 };
 
 _native.RootUrl = "https://playground.babylonjs.com";
-globalThis.__babylonNativePlaywright = true;

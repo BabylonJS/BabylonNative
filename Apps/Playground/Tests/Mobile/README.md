@@ -1,9 +1,9 @@
 # Native mobile Playwright tests
 
-Android and iOS run Babylon.js's shared `visualization.native.test.ts` through its existing `NativePage` adapter. Playwright owns each scene, test selection, steps, snapshot assertions, retries and worker replacement. This runner supplies only the BrowserStack App Automate lifecycle and native evaluation/framebuffer transport. It does not invoke `validation_native.js`, copy the scene catalog, or modify reference images or comparison tolerances.
+The mobile Playwright spec in this directory uses Babylon.js's shared visual test runner, scene catalog and reference images. Its native adapter owns engine setup, frame capture and cleanup; the browser adapter stays in Babylon.js. Playwright owns test selection, snapshot assertions, retries and worker replacement. The mobile runner does not invoke `validation_native.js` or change the shared comparison tolerances.
 
 ```text
-Shared Playwright scene test -> NativePage -> mobile transport
+Shared Playwright scene test -> Native adapter -> mobile transport
                                               |
                                     BrowserStack Local tunnel
                                               |
@@ -27,11 +27,11 @@ Without a mobile endpoint, the app retains ordinary Playground startup. Default 
 
 ## Run the shared suite
 
-Prepare a Babylon.js checkout containing the shared native suite and `NativePage`'s external transport support, using its documented package-manager version and `npm ci`. From this directory, restore host dependencies with `npm ci`, then run `npm test` and `npm run test:shared`.
+Prepare a Babylon.js checkout containing `registerVisualizationTests` in `visualizationPlaywright.utils.ts`, using its documented package-manager version and `npm ci`. From this directory, restore host dependencies with `npm ci`, then run `npm test` and `npm run test:shared`.
 
 | Variable | Meaning |
 | --- | --- |
-| `BABYLON_JS_ROOT` | Absolute path to that prepared Babylon.js checkout. Its Playwright installation, shared native spec and web reference images are used directly. |
+| `BABYLON_JS_ROOT` | Absolute path to that prepared Babylon.js checkout. Its Playwright installation, visual test runner, catalog and web reference images are used directly. |
 | `BROWSERSTACK_USERNAME`, `BROWSERSTACK_ACCESS_KEY` | Host-only credentials from the approved account owner/secret store. Not needed for discovery or portable controls. |
 | `MOBILE_APP` | Absolute path to this checkout's opt-in APK or unsigned IPA, containing protocol 2. Older catalog-wrapper packages are rejected. |
 | `MOBILE_PLATFORM` | `android` or `ios`. Selects the app platform. |
@@ -62,13 +62,13 @@ The runtime Babylon.js version must match `Apps/package-lock.json`. The shared s
 
 `app-upload.json` records the single shared upload's duration and package hash. `run.json` records total time, Playwright time, device startup times, worker lease history and run/cleanup failures. Session summaries retain cloud occupancy for every run. The run owner releases all devices/tunnels when Playwright exits, including partial startup, nonzero exit and graceful interruption. Native device logs are fetched after startup, command or cleanup failures; host-only snapshot mismatches retain Playwright's image evidence without waiting for unrelated device logs.
 
-Screenshot export consumes the frame captured by the shared render step, preserves RGBA bytes and validates PNG dimensions/checksums. Missing captures fail rather than reusing a previous scene's image. Commands are correlated and acknowledged; timeouts poison that session instead of replaying ambiguous work.
+Screenshot export consumes the native adapter's last requested frame, preserves RGBA bytes and validates PNG dimensions/checksums. Missing captures fail rather than reusing a previous scene's image. Commands are correlated and acknowledged; timeouts poison that session instead of replaying ambiguous work.
 
 The controller binds to loopback with a random endpoint. BrowserStack Local must register the exact cloud identifier before allocation. Credentials never enter app arguments or scripts. Traces, video, network capture and Appium debug screenshots are disabled. Private tunnel logs remain outside result artifacts and are deleted on cleanup. Device diagnostics and saved metadata are credential-redacted.
 
 ## Manual continuous integration
 
-`.github/workflows/mobile-visual-tests.yml` is manual and defaults to building APK/IPA artifacts without BrowserStack sessions. Existing pull-request checks are unchanged. Optional cloud runs select a full trusted Babylon.js commit SHA containing the shared adapter, then prepare and execute that exact suite. The paired Babylon.js change must be published before such a revision can be selected.
+`.github/workflows/mobile-visual-tests.yml` is manual and defaults to building APK/IPA artifacts without BrowserStack sessions. Existing pull-request checks are unchanged. Optional cloud runs select a full trusted Babylon.js commit SHA containing the shared runner, which the mobile spec imports from that exact checkout.
 
 Before enabling `run-cloud`, the account owner must confirm approved credentials, rotation status, plan/cost and permitted devices. Configure allowed branches and the two credential secrets on the `browserstack-mobile` environment. Add required reviewers only if repository policy calls for approval on every cloud run. Both repository selections must be trusted: their code executes while credentials are available. Do not put credentials in inputs, repository files, recovery scripts, URLs or artifacts.
 

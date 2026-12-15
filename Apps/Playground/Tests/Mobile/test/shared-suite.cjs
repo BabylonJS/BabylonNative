@@ -29,8 +29,9 @@ test("the normal runner keeps devices through actual shared-suite assertions and
             reporter: [["json", {outputFile: ${JSON.stringify(path.join(directory, "report.json"))}}]]
         };
     `);
+    const sceneName = 'pass "triangle" \u2603.js';
     fs.writeFileSync(catalog, JSON.stringify({ root: "https://fixture.invalid/", tests: [
-        { title: "Native transport passing scene", scriptToRun: "pass", functionToCall: "createScene", referenceImage: "fixture.png", renderCount: 3 },
+        { title: "Native transport passing scene", scriptToRun: sceneName, functionToCall: "createScene", referenceImage: "fixture.png", renderCount: 3 },
         { title: "Native transport retry scene", scriptToRun: "retry", functionToCall: "createScene", referenceImage: "fixture.png", renderCount: 2 },
         { title: "Native transport scaled scene", scriptToRun: "scaled", functionToCall: "createScene", referenceImage: "scaled.png", renderCount: 2 },
         { title: "Native transport after scale", scriptToRun: "pass", functionToCall: "createScene", referenceImage: "fixture.png", renderCount: 2 }
@@ -53,8 +54,11 @@ test("the normal runner keeps devices through actual shared-suite assertions and
             else { process.env[key] = value; }
         }
     });
+    const captures = [];
+    const requests = [];
+    const sceneNames = [];
     async function run(args, expectedCode = 0) {
-        const session = sessionFactory({ events, retryMarker: marker });
+        const session = sessionFactory({ events, retryMarker: marker, captures, sceneNames });
         const startupEvidence = path.join(env.MOBILE_OUTPUT, "startup-evidence.json");
         let log = "";
         const code = await main(args, {
@@ -65,7 +69,13 @@ test("the normal runner keeps devices through actual shared-suite assertions and
                     ...options, sessionFactory: session.factory, auth: { redact: text => text }
                 });
                 fs.writeFileSync(startupEvidence, "Created before Playwright startup");
-                return transport;
+                return {
+                    ...transport,
+                    request(method, fields, timeout) {
+                        requests.push(method);
+                        return transport.request(method, fields, timeout);
+                    }
+                };
             },
             spawn: (command, args, options) => {
                 args[3] = config;
@@ -83,6 +93,9 @@ test("the normal runner keeps devices through actual shared-suite assertions and
     const selected = await run(["--grep", "passing scene", "--workers", "1"]);
     assert.equal(selected.stats.expected, 1);
     assert.equal(selected.stats.unexpected, 0);
+    assert.deepEqual(sceneNames, [sceneName]);
+    assert.deepEqual(captures, [{ queuedOn: 3, rendered: 3 }]);
+    assert.deepEqual(requests, ["RESIZE", "EVALUATE", "EVALUATE", "EVALUATE", "SCREENSHOT", "EVALUATE", "EVALUATE"]);
     let lifecycle = fs.readFileSync(events, "utf8").trim().split("\n").map(line => JSON.parse(line));
     assert.deepEqual(lifecycle.map(item => item.phase), ["start", "stop"]);
     fs.writeFileSync(events, "");

@@ -24,11 +24,11 @@ on:
         type: string
         default: '26'
       babylonjs-repository:
-        description: Trusted repository containing the shared native Playwright suite
+        description: Trusted repository containing the shared Babylon.js visual tests
         type: string
         default: BabylonJS/Babylon.js
       babylonjs-ref:
-        description: Full Babylon.js commit SHA with external native transport support
+        description: Full Babylon.js commit SHA containing the shared visual test runner
         type: string
         default: ''
       test-grep:

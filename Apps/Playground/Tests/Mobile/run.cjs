@@ -24,7 +24,7 @@ function workerCount(args) {
 
 async function main(args = process.argv.slice(2), dependencies = {}) {
     if (!process.env.BABYLON_JS_ROOT) {
-        throw new Error("Set BABYLON_JS_ROOT to the Babylon.js checkout containing the shared native Playwright suite");
+        throw new Error("Set BABYLON_JS_ROOT to the Babylon.js checkout containing the shared Playwright visual tests");
     }
     if (args.some(arg => /^--(?:update-snapshots|config|project)(?:=|$)/.test(arg) || ["-c", "-p", "-u"].includes(arg))) {
         throw new Error("The shared native project, configuration and unchanged snapshots are fixed by this runner");

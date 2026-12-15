@@ -27,6 +27,7 @@ function sessionFactory(options = {}) {
                     return fetch(url, { ...config, signal: cancellation.signal });
                 }
                 const title = url.split("/").at(-1);
+                options.sceneNames?.push(title);
                 return new Response(`function createScene() { return __fixtureScene(${JSON.stringify(title)}); }`);
             }
         });
@@ -62,7 +63,7 @@ function sessionFactory(options = {}) {
                     engine.clearColor = [255, 255, 255, 255];
                 }
                 return {
-                    title, dispose() {}, render() {}, isReady() { return true; },
+                    title, frames: 0, dispose() {}, render() { this.frames++; }, isReady() { return true; },
                     executeWhenReady(callback) { callback(); }
                 };
             };
@@ -80,7 +81,15 @@ function sessionFactory(options = {}) {
                 for (let i = 0; i < data.length; i += 4) {
                     data.set(color, i);
                 }
-                callback(data);
+                if (options.captures) {
+                    const queuedOn = context.scene.frames;
+                    setImmediate(() => setImmediate(() => {
+                        options.captures.push({ queuedOn, rendered: context.scene.frames });
+                        callback(data);
+                    }));
+                } else {
+                    callback(data);
+                }
             }
         };
         vm.runInContext(fs.readFileSync(path.resolve(__dirname, "..", "..", "..", "..", "Scripts", "mobilePlaywright.js"), "utf8"), context);
