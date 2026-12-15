@@ -130,7 +130,7 @@ jobs:
       - name: Install the shared-suite package manager
         run: |
           npm install --prefix "$RUNNER_TEMP/shared-npm" npm@11.18.0 --no-audit --no-fund
-          echo "$RUNNER_TEMP/shared-npm/node_modules/npm/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/shared-npm/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Prepare the shared Babylon.js suite
         working-directory: Build/BabylonJS
         run: npm ci --no-audit --no-fund
