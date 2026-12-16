@@ -3,6 +3,11 @@ name: Test Install Linux
 on:
   workflow_call: {}
 
+env:
+  # Absorb transient npm registry / CDN flakes during `npm install` in Install/Test/CMakeLists.txt.
+  # npm's default fetch-retries is 2; bump to 5 (npm's own exponential backoff handles spacing).
+  npm_config_fetch_retries: '5'
+
 jobs:
   test-install:
     runs-on: ubuntu-latest
@@ -43,7 +48,4 @@ jobs:
         working-directory: build/TestInstall
         run: |
           ./TestInstallEmbedding
-          # JavaScript.All and ShaderCache.SaveAndLoad load Babylon.js bundles and test scripts
-          # that the install doesn't ship. Remove the filter once this lane installs the npm
-          # packages and Install/Test stages those scripts: https://github.com/BabylonJS/BabylonNative/issues/2172
-          xvfb-run --auto-servernum ./TestInstall --gtest_filter='-JavaScript.All:ShaderCache.SaveAndLoad'
+          xvfb-run --auto-servernum ./TestInstall
