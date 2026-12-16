@@ -539,6 +539,12 @@ namespace Babylon
                 throw std::runtime_error{"Failed to parse image."};
             }
 
+            image = Graphics::Require2DImage(image);
+            if (image == nullptr)
+            {
+                throw std::runtime_error{"Image is not a single 2D image."};
+            }
+
             image = Graphics::NormalizePngImage(allocator, image);
             if (image == nullptr)
             {
@@ -546,11 +552,6 @@ namespace Babylon
             }
 
             assert(image->m_offset == 0);
-            // bimg encodes "not a volume texture" as zero depth, so a 2D image reports
-            // m_depth == 0 rather than 1. Use isVolume rather than comparing m_depth.
-            assert(!bimg::isVolume(*image));
-            assert(image->m_numLayers == 1);
-            assert(!image->m_cubeMap);
 
             if (authoredMipCount != nullptr)
             {
