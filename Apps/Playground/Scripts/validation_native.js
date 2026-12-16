@@ -51,6 +51,7 @@
     const stopOnFirstFailure = !!opts.stopOnFirstFailure;
     const listTests = !!opts.listTests;
     const includeExcluded = !!opts.includeExcluded;
+    const validationProfile = (typeof opts.validationProfile === "string") ? opts.validationProfile : "";
     const testFilters = Array.isArray(opts.testFilters) ? opts.testFilters.map(s => String(s).toLowerCase()) : [];
     const testIndices = Array.isArray(opts.testIndices) ? opts.testIndices.map(n => +n) : [];
     // One-based capture frame; extend rendering to let RenderDoc finalize.
@@ -960,6 +961,9 @@
         const graphicsApi = TestUtils.getGraphicsApiName();
         if (t.excludedGraphicsApis && t.excludedGraphicsApis.includes(graphicsApi)) {
             return "excludedGraphicsApis: " + graphicsApi;
+        }
+        if (validationProfile && t.excludedValidationProfiles && t.excludedValidationProfiles.includes(validationProfile)) {
+            return "excludedValidationProfiles: " + validationProfile;
         }
         const javaScriptEngine = TestUtils.getJavaScriptEngineName();
         if (t.excludedJavaScriptEngines && t.excludedJavaScriptEngines.includes(javaScriptEngine)) {

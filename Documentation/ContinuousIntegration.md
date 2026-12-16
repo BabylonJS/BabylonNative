@@ -202,6 +202,12 @@ Almost the same as win32 but the headles  display has to be configured:
 ```
 The `sleep 3` command lets Xvfb finish initializing before running the command. 3 seconds is an arbitraty value.
 
+The Clang/JavaScriptCore OpenGL and Vulkan jobs run the full set of automatically selected
+Playground validation tests under Xvfb. The Vulkan job selects Mesa lavapipe through
+`VK_ICD_FILENAMES` and activates the `linux-vulkan-lavapipe` validation profile;
+tests with a documented profile exclusion in `config.json` are skipped, while the
+rest use the shared reference images and thresholds.
+
 ## Android (WIP)
 
 The tests are performed in a virtual machine aka Android Emulator. First thing to do is to create and start it:
