@@ -5,8 +5,6 @@
 - **Upstream path:** `.`
 - **License:** CC0 1.0 Universal (see [LICENSE](LICENSE))
 
-Until `bnr vendor-verify` recognizes `.` as the upstream repository root, pass `--upstream-path=` when verifying this record.
-
 ## Local modifications
 
 - `CMakeLists.txt`: Uses the same FetchContent names as Babylon Native so the parent can supply its own pins, keeps standalone fallback pins inline, and exposes the transient buffer options supported by the pinned bgfx.
