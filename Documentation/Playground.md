@@ -70,6 +70,8 @@ are decimal strings; derived times and exactly representable report values are n
 `TestUtils.getBgfxStats()` returns a cached snapshot from the latest completed bgfx frame, so it
 is safe to read between frames and never waits for a new frame. Before the first after-render
 snapshot is available it returns `{ ready: false }`; completed snapshots return `ready: true`.
+The first call starts snapshot sampling, so hosts that never request statistics pay no per-frame
+sampling cost.
 Performance mode treats the not-ready result as an unmeasured warm-up frame and accounts for
 bgfx's buffered frame handoff.
 CPU frame intervals are captured with their submitted frame; renderer counters are read from

@@ -20,6 +20,7 @@
 #include <memory>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 
 extern Babylon::Graphics::Configuration g_deviceConfig;
 
@@ -50,6 +51,12 @@ extern Babylon::Graphics::Configuration g_deviceConfig;
 
 namespace
 {
+    template<typename T>
+    void SetPromiseException(std::promise<T>& promise, std::string message)
+    {
+        promise.set_exception(std::make_exception_ptr(std::runtime_error{std::move(message)}));
+    }
+
     // Runs `callback` on the AppRuntime (runtime/JS) thread and blocks until it returns.
     template<typename CallbackT>
     void RunOnRuntimeThread(Babylon::AppRuntime& runtime, CallbackT callback)
@@ -62,9 +69,17 @@ namespace
                 callback(env);
                 completed.set_value();
             }
+            catch (const Napi::Error& error)
+            {
+                SetPromiseException(completed, error.Message());
+            }
+            catch (const std::exception& exception)
+            {
+                SetPromiseException(completed, exception.what());
+            }
             catch (...)
             {
-                completed.set_exception(std::current_exception());
+                SetPromiseException(completed, "Unknown runtime callback failure.");
             }
         });
         future.get();
@@ -134,8 +149,16 @@ TEST(Device, FrameBufferMultisamplingTracksItsOwnTarget)
     auto config = g_deviceConfig;
     config.MSAASamples = 4;
     Babylon::Graphics::Device device{config};
-    device.StartRenderingCurrentFrame();
     Babylon::AppRuntime runtime{};
+    device.StartRenderingCurrentFrame();
+    bool frameActive{true};
+    const auto finishFrame = [&] {
+        if (std::exchange(frameActive, false))
+        {
+            device.FinishRenderingCurrentFrame();
+        }
+    };
+    const auto finishFrameOnExit = gsl::finally(finishFrame);
     RunOnRuntimeThread(runtime, [&](Napi::Env env) {
         device.AddToJavaScript(env);
         auto& context = Babylon::Graphics::DeviceContext::GetFromJavaScript(env);
@@ -143,7 +166,10 @@ TEST(Device, FrameBufferMultisamplingTracksItsOwnTarget)
         Babylon::Graphics::FrameBuffer singleSample{context, BGFX_INVALID_HANDLE, 64, 64, false, true, true};
         Babylon::Graphics::FrameBuffer multisample{context, BGFX_INVALID_HANDLE, 64, 64, false, true, true, -1, true};
         const auto xrHandle = bgfx::createFrameBuffer(64, 64, bgfx::TextureFormat::RGBA8);
-        ASSERT_TRUE(bgfx::isValid(xrHandle));
+        if (!bgfx::isValid(xrHandle))
+        {
+            throw std::runtime_error{"Unable to create the XR framebuffer fixture."};
+        }
         Babylon::Graphics::FrameBuffer xrBackBuffer{context, xrHandle, 64, 64, true, false, false};
         EXPECT_EQ(context.GetMSAASamples(), 4);
         EXPECT_TRUE(backBuffer.IsMultisampled());
@@ -153,8 +179,10 @@ TEST(Device, FrameBufferMultisamplingTracksItsOwnTarget)
         const auto setSamples = testUtils.Get("setMSAASamples").As<Napi::Function>();
         const auto getStats = testUtils.Get("getBgfxStats").As<Napi::Function>();
         const auto stats = getStats.Call(testUtils, {}).As<Napi::Object>();
-        ASSERT_TRUE(stats.Get("ready").IsBoolean());
-        EXPECT_FALSE(stats.Get("ready").As<Napi::Boolean>().Value());
+        if (!stats.Get("ready").IsBoolean() || stats.Get("ready").As<Napi::Boolean>().Value())
+        {
+            throw std::runtime_error{"The initial bgfx statistics read should be not ready."};
+        }
         const auto writeTextFile = testUtils.Get("writeTextFile").As<Napi::Function>();
         EXPECT_THROW(writeTextFile.Call(testUtils, {}), Napi::Error);
         EXPECT_THROW(
@@ -177,7 +205,7 @@ TEST(Device, FrameBufferMultisamplingTracksItsOwnTarget)
             writeTextFile.Call(
                 testUtils,
                 {Napi::String::New(env, errorParent + "/report.txt"), Napi::String::New(env, "data")});
-            FAIL() << "Writing below an existing file should fail";
+            throw std::runtime_error{"Writing below an existing file should fail."};
         }
         catch (const Napi::Error& error)
         {
@@ -217,7 +245,7 @@ TEST(Device, FrameBufferMultisamplingTracksItsOwnTarget)
         EXPECT_EQ(context.GetMSAASamples(), 16);
 #endif
     });
-    device.FinishRenderingCurrentFrame();
+    finishFrame();
 }
 
 TEST(Device, BgfxStatsCanBeReadBetweenFrames)
@@ -229,53 +257,89 @@ TEST(Device, BgfxStatsCanBeReadBetweenFrames)
     Babylon::AppRuntime runtime{};
 
     device.StartRenderingCurrentFrame();
+    bool frameActive{true};
+    const auto finishFrame = [&] {
+        if (std::exchange(frameActive, false))
+        {
+            device.FinishRenderingCurrentFrame();
+        }
+    };
+    const auto finishFrameOnExit = gsl::finally(finishFrame);
     RunOnRuntimeThread(runtime, [&](Napi::Env env) {
         device.AddToJavaScript(env);
         Babylon::Plugins::TestUtils::Initialize(env, g_deviceConfig.Window);
     });
-    device.FinishRenderingCurrentFrame();
+    finishFrame();
 
-    std::promise<void> completed;
-    auto completedFuture = completed.get_future();
-    std::atomic<bool> validStats{};
-    runtime.Dispatch([&](Napi::Env env) {
+    struct FirstReadState
+    {
+        std::promise<bool> Completed;
+    };
+    auto firstReadState = std::make_shared<FirstReadState>();
+    auto firstReadFuture = firstReadState->Completed.get_future();
+    runtime.Dispatch([firstReadState](Napi::Env env) {
         try
         {
             const auto testUtils = env.Global().Get("TestUtils").As<Napi::Object>();
             const auto getStats = testUtils.Get("getBgfxStats").As<Napi::Function>();
             const auto stats = getStats.Call(testUtils, {}).As<Napi::Object>();
-            validStats = stats.Get("ready").IsBoolean() &&
-                         stats.Get("ready").As<Napi::Boolean>().Value() &&
-                         stats.Get("cpuTimeFrame").IsString() &&
-                         (stats.Get("cpuTimeFrameNs").IsNumber() || stats.Get("cpuTimeFrameNs").IsNull()) &&
-                         (stats.Get("gpuTimeNs").IsNumber() || stats.Get("gpuTimeNs").IsNull()) &&
-                         stats.Get("submittedFrameNum").IsNumber() &&
-                         stats.Get("gpuFrameNum").IsNumber() &&
-                         stats.Get("numDraw").IsNumber() &&
-                         stats.Get("textureMemoryUsed").IsString() &&
-                         stats.Get("width").IsNumber() &&
-                         stats.Get("height").IsNumber() &&
-                         stats.Get("renderer").IsString() &&
-                         stats.Get("gpus").IsArray();
-            completed.set_value();
+            if (!stats.Get("ready").IsBoolean())
+            {
+                throw std::runtime_error{"The bgfx statistics readiness flag is missing."};
+            }
+            firstReadState->Completed.set_value(stats.Get("ready").As<Napi::Boolean>().Value());
+        }
+        catch (const Napi::Error& error)
+        {
+            SetPromiseException(firstReadState->Completed, error.Message());
+        }
+        catch (const std::exception& exception)
+        {
+            SetPromiseException(firstReadState->Completed, exception.what());
         }
         catch (...)
         {
-            completed.set_exception(std::current_exception());
+            SetPromiseException(firstReadState->Completed, "Unknown bgfx statistics read failure.");
         }
     });
 
-    const auto firstReadStatus = completedFuture.wait_for(std::chrono::seconds{5});
+    const auto firstReadStatus = firstReadFuture.wait_for(std::chrono::seconds{5});
     if (firstReadStatus != std::future_status::ready)
     {
         device.StartRenderingCurrentFrame();
         device.FinishRenderingCurrentFrame();
-        completedFuture.wait_for(std::chrono::seconds{5});
+        const auto recoveryStatus = firstReadFuture.wait_for(std::chrono::seconds{5});
+        ASSERT_EQ(recoveryStatus, std::future_status::ready)
+            << "The cleanup frame did not release the first statistics read";
     }
     ASSERT_EQ(firstReadStatus, std::future_status::ready)
         << "The first statistics read after a completed frame must not wait for another frame";
-    EXPECT_NO_THROW(completedFuture.get());
-    EXPECT_TRUE(validStats.load());
+    EXPECT_FALSE(firstReadFuture.get());
+
+    device.StartRenderingCurrentFrame();
+    device.FinishRenderingCurrentFrame();
+    RunOnRuntimeThread(runtime, [](Napi::Env env) {
+        const auto testUtils = env.Global().Get("TestUtils").As<Napi::Object>();
+        const auto getStats = testUtils.Get("getBgfxStats").As<Napi::Function>();
+        const auto stats = getStats.Call(testUtils, {}).As<Napi::Object>();
+        const bool validStats = stats.Get("ready").IsBoolean() &&
+                                stats.Get("ready").As<Napi::Boolean>().Value() &&
+                                stats.Get("cpuTimeFrame").IsString() &&
+                                (stats.Get("cpuTimeFrameNs").IsNumber() || stats.Get("cpuTimeFrameNs").IsNull()) &&
+                                (stats.Get("gpuTimeNs").IsNumber() || stats.Get("gpuTimeNs").IsNull()) &&
+                                stats.Get("submittedFrameNum").IsNumber() &&
+                                stats.Get("gpuFrameNum").IsNumber() &&
+                                stats.Get("numDraw").IsNumber() &&
+                                stats.Get("textureMemoryUsed").IsString() &&
+                                stats.Get("width").IsNumber() &&
+                                stats.Get("height").IsNumber() &&
+                                stats.Get("renderer").IsString() &&
+                                stats.Get("gpus").IsArray();
+        if (!validStats)
+        {
+            throw std::runtime_error{"The completed bgfx statistics snapshot is invalid."};
+        }
+    });
 #endif
 }
 

@@ -158,6 +158,7 @@ namespace Babylon::Plugins::Internal
         std::optional<BgfxStatsSnapshot> Snapshot;
         std::optional<BgfxCapsSnapshot> Caps;
         std::optional<std::string> Error;
+        bool SamplingStarted{};
     };
 
     TestUtils::TestUtils(const Napi::CallbackInfo& info, JsRuntime& runtime, Graphics::WindowT window)
@@ -168,7 +169,6 @@ namespace Babylon::Plugins::Internal
         , m_bgfxStatsCache{std::make_shared<BgfxStatsCache>()}
         , m_statsCancellationSource{std::make_shared<arcana::cancellation_source>()}
     {
-        ScheduleBgfxStatsSnapshot();
     }
 
     TestUtils::~TestUtils()
@@ -261,11 +261,21 @@ namespace Babylon::Plugins::Internal
         std::optional<BgfxStatsSnapshot> cachedStats;
         std::optional<BgfxCapsSnapshot> cachedCaps;
         std::optional<std::string> cachedError;
+        bool startSampling{};
         {
             std::lock_guard lock{m_bgfxStatsCache->Mutex};
             cachedStats = m_bgfxStatsCache->Snapshot;
             cachedCaps = m_bgfxStatsCache->Caps;
             cachedError = m_bgfxStatsCache->Error;
+            if (!m_bgfxStatsCache->SamplingStarted)
+            {
+                m_bgfxStatsCache->SamplingStarted = true;
+                startSampling = true;
+            }
+        }
+        if (startSampling)
+        {
+            ScheduleBgfxStatsSnapshot();
         }
         if (cachedError)
         {
