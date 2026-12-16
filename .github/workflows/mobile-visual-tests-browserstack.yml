@@ -149,11 +149,34 @@ jobs:
           chmod +x "$RUNNER_TEMP/browserstack-local/BrowserStackLocal"
           sha256sum "$RUNNER_TEMP/browserstack-local/BrowserStackLocal"
           echo "BROWSERSTACK_LOCAL_BINARY=$RUNNER_TEMP/browserstack-local/BrowserStackLocal" >> "$GITHUB_ENV"
+      - name: Read the pull request's Babylon.js version
+        id: babylonjs-version
+        if: github.event.workflow_run.event == 'pull_request'
+        uses: actions/github-script@v8
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        with:
+          script: |
+            // The package was built from the pull request, so its lockfile names the Babylon.js inside it.
+            const { data } = await github.rest.repos.getContent({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              path: "Apps/package-lock.json",
+              ref: process.env.HEAD_SHA,
+              mediaType: { format: "raw" }
+            });
+            const version = JSON.parse(data).packages?.["node_modules/babylonjs"]?.version;
+            if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/.test(version)) {
+              core.setFailed("The pull request lockfile has no valid babylonjs version.");
+              return;
+            }
+            core.setOutput("version", version);
       - name: Run native framebuffer validation
         working-directory: Apps/Playground/Tests/Mobile
         env:
           BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
           BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
+          MOBILE_EXPECTED_BABYLON_VERSION: ${{ steps.babylonjs-version.outputs.version }}
           MOBILE_PLATFORM: ${{ matrix.platform }}
           MOBILE_DEVICE: ${{ matrix.platform == 'ios' && 'iPhone 14' || 'Samsung Galaxy S22' }}
           MOBILE_OS_VERSION: ${{ matrix.platform == 'ios' && '26' || '12.0' }}

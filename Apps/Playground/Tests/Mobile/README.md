@@ -41,6 +41,7 @@ Prepare a Babylon.js checkout containing `registerVisualizationTests` in `visual
 | `MOBILE_TEST_GREP` | Optional Playwright title filter, also supplied by the manual workflow. |
 | `TIMEOUT` | Optional shared per-scene timeout in milliseconds; mobile default 300000. Device startup is measured separately, before Playwright starts. |
 | `MOBILE_SESSION_START_TIMEOUT_SECONDS` | Maximum time for an Appium session request to start; default 180 seconds. Automated checks set this to 960 seconds to allow BrowserStack's 15-minute App Automate queue to complete. |
+| `MOBILE_EXPECTED_BABYLON_VERSION` | Optional Babylon.js version the package must report, replacing this checkout's `Apps/package-lock.json`. Pull-request device checks set it from the pull request's lockfile, because they run master's scripts against the pull request's package. |
 
 Examples after setting the checkout and device variables:
 
@@ -57,7 +58,7 @@ BrowserStack Local routes only `bs-local.com` through the tunnel; other device r
 
 The runner uploads the package once per invocation and shares that exact hash-checked upload across workers and retries. There is no persistent upload cache. Discovery does not upload or allocate a device.
 
-The runtime Babylon.js version must match `Apps/package-lock.json`. The shared suite fetches snippets/assets and compares exported native frames with its existing web references. Differences from the old native catalog's selection and outcomes are expected; historical native-catalog runs do not qualify this shared-suite integration.
+The runtime Babylon.js version must match `Apps/package-lock.json`, or `MOBILE_EXPECTED_BABYLON_VERSION` when set. The shared suite fetches snippets/assets and compares exported native frames with its existing web references. Differences from the old native catalog's selection and outcomes are expected; historical native-catalog runs do not qualify this shared-suite integration.
 
 ## Results and cleanup
 

@@ -74,6 +74,16 @@ for (const [options, expected] of [
     });
 }
 
+test("an expected Babylon.js version replaces the checkout lockfile", async t => {
+    process.env.MOBILE_EXPECTED_BABYLON_VERSION = "9.99.0";
+    t.after(() => { delete process.env.MOBILE_EXPECTED_BABYLON_VERSION; });
+    const pullRequestPackage = await fixture(t, { version: "9.99.0" });
+    const transport = await pullRequestPackage.launch();
+    await transport.close();
+    const checkoutPackage = await fixture(t);
+    await assert.rejects(checkoutPackage.launch(), /version differs/);
+});
+
 test("an aborted startup never allocates a device", async t => {
     const cancellation = new AbortController();
     cancellation.abort(new Error("cancelled startup"));

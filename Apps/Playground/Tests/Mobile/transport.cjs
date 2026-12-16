@@ -68,7 +68,9 @@ async function createTransport(onConsole, signal, {
             uploadedApp
         });
         report.session = mobile.measurements;
-        const version = require(path.join(__dirname, "..", "..", "..", "package-lock.json")).packages["node_modules/babylonjs"].version;
+        // Pull-request device checks run trusted scripts against a package built from the pull request.
+        const version = process.env.MOBILE_EXPECTED_BABYLON_VERSION ||
+            require(path.join(__dirname, "..", "..", "..", "package-lock.json")).packages["node_modules/babylonjs"].version;
         if (mobile.measurements.ready.babylonVersion !== version) {
             throw new Error("Native runtime Babylon.js version differs from the packaged lockfile");
         }
