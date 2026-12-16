@@ -7,24 +7,32 @@
 #include <Babylon/Plugins/NativeEngine.h>
 #include <Babylon/ScriptLoader.h>
 
+#include "ProcessMemory.h"
+
 #include <bgfx/bgfx.h>
 #include <gsl/util>
 
+#include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <future>
 #include <iostream>
+#include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 extern Babylon::Graphics::Configuration g_deviceConfig;
 
 namespace
 {
     using namespace std::chrono_literals;
+    using Babylon::Tests::ProcessMemoryStats;
 
     struct ResourceStats
     {
@@ -41,6 +49,20 @@ namespace
         uint16_t VertexLayouts{};
         int64_t TextureMemoryUsed{};
         int64_t RenderTargetMemoryUsed{};
+    };
+
+    struct JavaScriptHeapStats
+    {
+        std::string Provider{};
+        std::map<std::string, uint64_t> Values{};
+    };
+
+    struct MemorySnapshot
+    {
+        std::string Phase{};
+        ProcessMemoryStats Process{};
+        JavaScriptHeapStats JavaScriptHeap{};
+        std::optional<ResourceStats> Bgfx{};
     };
 
     ResourceStats ReadResourceStats()
@@ -63,6 +85,126 @@ namespace
         };
     }
 
+    bool IsHeapMetric(const std::string& name)
+    {
+        std::string lowercase{name};
+        std::transform(lowercase.begin(), lowercase.end(), lowercase.begin(), [](unsigned char character) {
+            return static_cast<char>(std::tolower(character));
+        });
+        return lowercase.find("heap") != std::string::npos ||
+               lowercase.find("allocat") != std::string::npos ||
+               lowercase.find("external") != std::string::npos;
+    }
+
+    JavaScriptHeapStats ReadJavaScriptHeapStats(Napi::Env env)
+    {
+        try
+        {
+            const auto global = env.Global();
+            if (global.Has("HermesInternal"))
+            {
+                const auto hermesInternal = global.Get("HermesInternal");
+                if (hermesInternal.IsObject())
+                {
+                    const auto hermesObject = hermesInternal.As<Napi::Object>();
+                    const auto getInstrumentedStats = hermesObject.Get("getInstrumentedStats");
+                    if (getInstrumentedStats.IsFunction())
+                    {
+                        const auto stats = getInstrumentedStats.As<Napi::Function>()
+                                               .Call(hermesObject, {})
+                                               .As<Napi::Object>();
+                        JavaScriptHeapStats result{"HermesInternal.getInstrumentedStats"};
+                        const auto names = stats.GetPropertyNames();
+                        for (uint32_t index = 0; index < names.Length(); ++index)
+                        {
+                            const auto name = names.Get(index).As<Napi::String>().Utf8Value();
+                            const auto value = stats.Get(name);
+                            if (value.IsNumber() && IsHeapMetric(name))
+                            {
+                                const auto number = value.As<Napi::Number>().DoubleValue();
+                                if (number >= 0)
+                                {
+                                    result.Values.emplace(name, static_cast<uint64_t>(number));
+                                }
+                            }
+                        }
+                        return result;
+                    }
+                }
+            }
+
+            if (global.Has("performance"))
+            {
+                const auto performance = global.Get("performance");
+                if (performance.IsObject())
+                {
+                    const auto memory = performance.As<Napi::Object>().Get("memory");
+                    if (memory.IsObject())
+                    {
+                        JavaScriptHeapStats result{"performance.memory"};
+                        const auto memoryObject = memory.As<Napi::Object>();
+                        for (const auto* name : {"jsHeapSizeLimit", "totalJSHeapSize", "usedJSHeapSize"})
+                        {
+                            const auto value = memoryObject.Get(name);
+                            if (value.IsNumber())
+                            {
+                                const auto number = value.As<Napi::Number>().DoubleValue();
+                                if (number >= 0)
+                                {
+                                    result.Values.emplace(name, static_cast<uint64_t>(number));
+                                }
+                            }
+                        }
+                        if (!result.Values.empty())
+                        {
+                            return result;
+                        }
+                    }
+                }
+            }
+        }
+        catch (const Napi::Error&)
+        {
+        }
+
+        return {"unavailable through this JavaScript engine"};
+    }
+
+    JavaScriptHeapStats ReadJavaScriptHeapStats(Babylon::ScriptLoader& loader)
+    {
+        auto result = std::make_shared<std::promise<JavaScriptHeapStats>>();
+        auto future = result->get_future();
+        try
+        {
+            loader.Dispatch([result](Napi::Env env) {
+                result->set_value(ReadJavaScriptHeapStats(env));
+            });
+        }
+        catch (...)
+        {
+            return {"unavailable because dispatch failed"};
+        }
+
+        if (future.wait_for(30s) != std::future_status::ready)
+        {
+            return {"unavailable because dispatch timed out"};
+        }
+        return future.get();
+    }
+
+    MemorySnapshot CaptureMemorySnapshot(
+        std::string phase,
+        JavaScriptHeapStats javaScriptHeap,
+        std::optional<ResourceStats> bgfx)
+    {
+        return {
+            std::move(phase),
+            Babylon::Tests::ReadProcessMemoryStats(),
+            std::move(javaScriptHeap),
+            bgfx,
+        };
+    }
+
     std::ostream& operator<<(std::ostream& stream, const ResourceStats& stats)
     {
         return stream << "{dynamicIndexBuffers=" << stats.DynamicIndexBuffers
@@ -79,6 +221,65 @@ namespace
                       << ", textureMemoryUsed=" << stats.TextureMemoryUsed
                       << ", renderTargetMemoryUsed=" << stats.RenderTargetMemoryUsed
                       << "}";
+    }
+
+    std::ostream& operator<<(std::ostream& stream, const ProcessMemoryStats& stats)
+    {
+        stream << "{provider=\"" << stats.Provider << "\", residentBytes=";
+        if (stats.ResidentBytes)
+        {
+            stream << *stats.ResidentBytes;
+        }
+        else
+        {
+            stream << "unavailable";
+        }
+        stream << ", privateBytes=";
+        if (stats.PrivateBytes)
+        {
+            stream << *stats.PrivateBytes;
+        }
+        else
+        {
+            stream << "unavailable";
+        }
+        stream << ", physicalFootprintBytes=";
+        if (stats.PhysicalFootprintBytes)
+        {
+            stream << *stats.PhysicalFootprintBytes;
+        }
+        else
+        {
+            stream << "unavailable";
+        }
+        return stream << "}";
+    }
+
+    std::ostream& operator<<(std::ostream& stream, const JavaScriptHeapStats& stats)
+    {
+        stream << "{provider=\"" << stats.Provider << "\"";
+        for (const auto& [name, value] : stats.Values)
+        {
+            stream << ", " << name << "=" << value;
+        }
+        return stream << "}";
+    }
+
+    void LogMemorySnapshot(const MemorySnapshot& snapshot)
+    {
+        std::cout << "[memory snapshot] phase=" << snapshot.Phase
+                  << " process=" << snapshot.Process
+                  << " javascriptHeap=" << snapshot.JavaScriptHeap
+                  << " bgfx=";
+        if (snapshot.Bgfx)
+        {
+            std::cout << *snapshot.Bgfx;
+        }
+        else
+        {
+            std::cout << "unavailable";
+        }
+        std::cout << std::endl;
     }
 
     void ExpectResourceStatsEqual(const ResourceStats& actual, const ResourceStats& expected)
@@ -117,15 +318,25 @@ TEST(JavaScript, RepeatedSceneLoadUnloadReleasesGraphicsResources)
     constexpr size_t MEASURED_CYCLES{10};
     constexpr size_t RESOURCE_RETIREMENT_FRAMES{6};
 
-    Babylon::Graphics::Device device{g_deviceConfig};
-    device.StartRenderingCurrentFrame();
-    AdvanceFrames(device, RESOURCE_RETIREMENT_FRAMES);
+    LogMemorySnapshot(CaptureMemorySnapshot(
+        "startup",
+        {"runtime not active"},
+        std::nullopt));
+
+    auto device = std::make_unique<Babylon::Graphics::Device>(g_deviceConfig);
+    device->StartRenderingCurrentFrame();
+    AdvanceFrames(*device, RESOURCE_RETIREMENT_FRAMES);
     const auto initialStats = ReadResourceStats();
-    const auto finishCurrentFrame = gsl::finally([&device] {
-        device.FinishRenderingCurrentFrame();
+    bool currentFrameOpen{true};
+    const auto finishCurrentFrame = gsl::finally([&] {
+        if (device && currentFrameOpen)
+        {
+            device->FinishRenderingCurrentFrame();
+        }
     });
 
     ResourceStats activeStats{};
+    std::optional<MemorySnapshot> sceneLoadedSnapshot{};
 
     Babylon::AppRuntime::Options options{};
     options.UnhandledExceptionHandler = [](const Napi::Error& error) {
@@ -137,14 +348,23 @@ TEST(JavaScript, RepeatedSceneLoadUnloadReleasesGraphicsResources)
         Babylon::AppRuntime runtime{options};
         runtime.Dispatch([&](Napi::Env env) {
             env.Global().Set("globalThis", env.Global());
-            device.AddToJavaScript(env);
+            device->AddToJavaScript(env);
             Babylon::Polyfills::Console::Initialize(env, [](const char* message, auto) {
                 std::cout << message << std::endl;
             });
             Babylon::Polyfills::Window::Initialize(env);
             Babylon::Plugins::NativeEngine::Initialize(env);
-            env.Global().Set("captureActiveResourceStats", Napi::Function::New(env, [&](const Napi::CallbackInfo&) {
+            size_t captureIndex{};
+            env.Global().Set("captureActiveResourceStats", Napi::Function::New(env, [&, captureIndex](const Napi::CallbackInfo& info) mutable {
                 activeStats = ReadResourceStats();
+                if (captureIndex == WARM_UP_CYCLES)
+                {
+                    sceneLoadedSnapshot = CaptureMemorySnapshot(
+                        "scene-loaded",
+                        ReadJavaScriptHeapStats(info.Env()),
+                        activeStats);
+                }
+                ++captureIndex;
             }));
         });
 
@@ -184,12 +404,12 @@ TEST(JavaScript, RepeatedSceneLoadUnloadReleasesGraphicsResources)
             while (future.wait_for(1ms) != std::future_status::ready &&
                    std::chrono::steady_clock::now() < deadline)
             {
-                AdvanceFrames(device, 1);
+                AdvanceFrames(*device, 1);
             }
             ASSERT_EQ(future.wait_for(0ms), std::future_status::ready) << "Scene cycle " << cycle << " timed out";
             ASSERT_NO_THROW(future.get()) << "Scene cycle " << cycle << " rejected";
 
-            AdvanceFrames(device, RESOURCE_RETIREMENT_FRAMES);
+            AdvanceFrames(*device, RESOURCE_RETIREMENT_FRAMES);
             const auto disposedStats = ReadResourceStats();
             std::cout << "[repeated scene cycle " << cycle << "] active=" << activeStats
                       << " disposed=" << disposedStats << std::endl;
@@ -205,6 +425,16 @@ TEST(JavaScript, RepeatedSceneLoadUnloadReleasesGraphicsResources)
                 EXPECT_GT(activeStats.VertexBuffers, baseline.VertexBuffers);
                 EXPECT_GT(activeStats.IndexBuffers, baseline.IndexBuffers);
                 ExpectResourceStatsEqual(disposedStats, baseline);
+            }
+
+            if (cycle == WARM_UP_CYCLES)
+            {
+                ASSERT_TRUE(sceneLoadedSnapshot.has_value());
+                LogMemorySnapshot(*sceneLoadedSnapshot);
+                LogMemorySnapshot(CaptureMemorySnapshot(
+                    "scene-disposed",
+                    ReadJavaScriptHeapStats(loader),
+                    disposedStats));
             }
         }
 
@@ -223,12 +453,24 @@ TEST(JavaScript, RepeatedSceneLoadUnloadReleasesGraphicsResources)
         auto engineDisposedFuture = engineDisposed->get_future();
         ASSERT_EQ(engineDisposedFuture.wait_for(30s), std::future_status::ready) << "Engine disposal timed out";
         ASSERT_NO_THROW(engineDisposedFuture.get());
-        AdvanceFrames(device, RESOURCE_RETIREMENT_FRAMES);
-        const auto finalStats = ReadResourceStats();
-        std::cout << "[repeated scene engine disposal] initial=" << initialStats
-                  << " final=" << finalStats << std::endl;
-        ExpectResourceStatsEqual(finalStats, initialStats);
+        AdvanceFrames(*device, RESOURCE_RETIREMENT_FRAMES);
     }
 
+    AdvanceFrames(*device, RESOURCE_RETIREMENT_FRAMES);
+    const auto runtimeShutdownStats = ReadResourceStats();
+    LogMemorySnapshot(CaptureMemorySnapshot(
+        "runtime-shutdown",
+        {"runtime no longer active"},
+        runtimeShutdownStats));
+    ExpectResourceStatsEqual(runtimeShutdownStats, initialStats);
+
+    device->FinishRenderingCurrentFrame();
+    currentFrameOpen = false;
+    device.reset();
+
+    LogMemorySnapshot(CaptureMemorySnapshot(
+        "shutdown",
+        {"runtime not active"},
+        std::nullopt));
 #endif
 }

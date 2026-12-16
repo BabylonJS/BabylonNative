@@ -102,9 +102,42 @@ garbage collection deadlocks intermittently under TSan.
 LeakSanitizer check by creating, rendering and disposing the same representative scene
 repeatedly in one process on a shared engine. After warm-up, every cycle must return bgfx's
 live buffer, framebuffer, program, shader, texture, uniform and vertex-layout counts, plus
-bgfx's texture and render-target memory estimates, to the same baseline. These counters cover
-resources tracked by bgfx; they do not measure the JavaScript heap, general native heap
-allocations or allocations retained internally by a graphics driver.
+bgfx's texture and render-target memory estimates, to the same baseline.
+
+The test also writes advisory `[memory snapshot]` records at five lifecycle points: before the
+graphics device and JavaScript runtime start, after the representative scene renders, after that
+scene is disposed and bgfx's deferred destruction frames have elapsed, after the engine and
+JavaScript runtime shut down while the graphics device is still available for bgfx accounting,
+and after the graphics device shuts down. These values are observations rather than pass/fail
+thresholds because garbage collection, allocator caches, shared pages and graphics driver behavior
+can change process memory without indicating a leak.
+
+Each snapshot separates the following sources:
+
+- **Process memory:** Win32 reports the process working set and private usage from
+  `GetProcessMemoryInfo`. Linux reports `VmRSS` from `/proc/self/status` and private clean plus
+  private dirty mappings from `/proc/self/smaps_rollup`. macOS reports resident size and physical
+  footprint from `task_info(TASK_VM_INFO)`; macOS does not expose a directly equivalent private
+  byte count through that API. RSS includes shared resident pages, Windows private usage includes
+  committed private pages whether resident or not, Linux private mappings exclude shared mappings,
+  and macOS physical footprint uses the operating system's compressed/shared accounting. None of
+  these values includes device-local graphics memory that is not mapped into the process.
+- **JavaScript heap:** Hermes snapshots record the numeric heap, allocation and external-memory
+  fields exposed by `HermesInternal.getInstrumentedStats()`. A compatible
+  `performance.memory` object is also recorded when an engine supplies one. Chakra, JavaScriptCore,
+  QuickJS and the embedded V8 configuration normally report this source as unavailable because
+  Node-API has no standard heap-statistics API. External-memory fields cover only memory that the
+  engine knows has been attached to JavaScript values, not every native allocation reachable from
+  JavaScript.
+- **bgfx:** live resource counts and bgfx's texture/render-target byte estimates cover objects
+  tracked by bgfx. They are unavailable in the process-startup and final-shutdown records, where
+  no graphics device exists. They exclude Babylon Native CPU allocations, JavaScript heap storage,
+  allocator bookkeeping and caches, and graphics-driver allocations that bgfx does not report.
+
+The process-startup, runtime-shutdown and final-shutdown records intentionally report the
+JavaScript heap as unavailable because the JavaScript runtime does not exist at those points.
+Compare snapshots from repeated runs made with the same backend, JavaScript engine and build
+configuration; the metrics are not interchangeable across platforms or configurations.
 
 CI validation is composed of 3 main parts:
 - The test datas
