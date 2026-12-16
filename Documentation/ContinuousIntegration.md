@@ -26,9 +26,9 @@ restores it.
 
 `.github/workflows/binary-size.yml` reports how a PR changes three Playground binaries:
 the Win32 x64 D3D11 (Chakra) `RelWithDebInfo` executable, the Android arm64-v8a
-(V8) `libBabylonNativeEmbedding.so` from the release APK, and the Linux x64 Clang
-JavaScriptCore OpenGL `RelWithDebInfo` executable. Each job builds the PR's merge base
-and then its head. The Win32 build is configured like `Win32_x64_D3D11` plus `/MAP`;
+(V8) `libBabylonNativeEmbedding.so` from the release APK, and a stripped Linux x64
+Clang JavaScriptCore OpenGL `RelWithDebInfo` CI build. Each job builds the PR's merge
+base and then its head. The Win32 build is configured like `Win32_x64_D3D11` plus `/MAP`;
 the Android and Linux builds use the same arguments as `Android_Ubuntu_V8` and
 `Ubuntu_Clang_JSC`, respectively. All jobs restore their matching CI ccache, and
 Android also restores the shared Gradle dependency cache, so keep their build settings
@@ -39,12 +39,13 @@ available to ccache, and the head builds incrementally from the base build tree.
 
 `.github/scripts/binary-size.ps1` compares PE or ELF file and section sizes. Win32
 linker maps attribute changes to static libraries and symbols. Android and Linux keep
-an unstripped copy outside the report for symbol attribution while reporting the
-stripped size that ships; Android uses the NDK's LLVM tools and Linux uses GNU
-binutils. Reports go to each job summary and to the `binary-size`,
-`binary-size-android-arm64` and `binary-size-linux-x64` artifacts. A change of 1% or
-64 KiB gets a notice; growth or shrinkage of 5% or 1 MiB gets a warning. The check is
-advisory and never fails because of a size change. The Win32 and Linux CI
+an unstripped copy outside the report for symbol attribution. Android reports the
+stripped size from the release APK; Linux reports a stripped CI build and uses GNU
+binutils, while Android uses the NDK's LLVM tools. Reports go to each job summary and
+to the `binary-size`, `binary-size-android-arm64` and `binary-size-linux-x64`
+artifacts. A change of 1% or 64 KiB gets a notice; growth or shrinkage of 5% or 1 MiB
+gets a warning. The check is advisory and never fails because of a size change. The
+Win32 and Linux CI
 configurations turn on `BX_CONFIG_DEBUG` and `BABYLON_DEBUG_TRACE`, so read their
 deltas rather than the absolute sizes. The Win32 and Android jobs can also be run
 manually (`workflow_dispatch`) to compare any two commits; Linux runs only for pull

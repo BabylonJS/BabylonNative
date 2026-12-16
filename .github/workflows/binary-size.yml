@@ -289,7 +289,7 @@ jobs:
 
   Linux_x64_Clang_JSC:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
@@ -333,7 +333,7 @@ jobs:
           restore-keys: |
             ccache-clang-JavaScriptCore-OpenGL-false-
 
-      # Measure a stripped copy as shipped, but retain the unstripped executable for symbol
+      # Measure a stripped CI build, but retain the unstripped executable for symbol
       # attribution. Both commits use one build tree so unchanged head objects remain incremental.
       - name: Build base and head
         shell: bash
@@ -386,7 +386,7 @@ jobs:
         run: |
           & "$env:RUNNER_TEMP/binary-size.ps1" -Base "$env:RUNNER_TEMP/binary-size-linux/base" -Head "$env:RUNNER_TEMP/binary-size-linux/head" `
               -OutDir "$env:RUNNER_TEMP/binary-size-linux/report" -BaseSha $env:BASE_SHA -HeadSha $env:HEAD_SHA `
-              -Configuration 'Linux x64 Clang JavaScriptCore OpenGL RelWithDebInfo Playground, stripped as shipped'
+              -Configuration 'Linux x64 Clang JavaScriptCore OpenGL RelWithDebInfo Playground, stripped CI build'
 
       - name: Upload report
         if: ${{ !cancelled() }}

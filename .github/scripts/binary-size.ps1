@@ -36,18 +36,20 @@ function Format-Percent([double] $value) { $value.ToString('+0.00;-0.00;0.00', $
 
 function New-SizeMap { [Collections.Generic.Dictionary[string, long]]::new([StringComparer]::Ordinal) }
 
-function Get-ElfTool([string] $llvmName, [string] $gnuName) {
+function Get-ElfTool([string] $llvmName, [string] $gnuName, [switch] $Optional) {
     if ($LlvmBin) {
         foreach ($file in $llvmName, "$llvmName.exe") {
             $path = Join-Path $LlvmBin $file
             if (Test-Path -LiteralPath $path) { return $path }
         }
+        if ($Optional) { return $null }
         throw "$llvmName is not in $LlvmBin."
     }
     foreach ($name in $gnuName, $llvmName) {
         $command = Get-Command $name -ErrorAction SilentlyContinue
         if ($command) { return $command.Source }
     }
+    if ($Optional) { return $null }
     throw "Neither $gnuName nor $llvmName is on PATH and -LlvmBin was not specified."
 }
 
@@ -273,20 +275,22 @@ foreach ($row in $peSymbolRows) {
     $row | Add-Member -NotePropertyName display -NotePropertyValue "$(if ($display[$name]) { $display[$name] } else { $name })$suffix"
 }
 
+$elfRows = @($binaries | Where-Object { (Get-ImageFormat $_.base.file) -eq 'elf' } | ForEach-Object { $_.breakdown.symbols } | Where-Object { $_ })
 $elfNameSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-foreach ($row in $binaries | Where-Object { (Get-ImageFormat $_.base.file) -eq 'elf' } | ForEach-Object { $_.breakdown.symbols } | Where-Object { $_ }) {
+foreach ($row in $elfRows) {
+    $row | Add-Member -NotePropertyName display -NotePropertyValue $row.name
     [void]$elfNameSet.Add($row.name)
 }
 $elfNames = [string[]]@($elfNameSet)
 [Array]::Sort($elfNames, [StringComparer]::Ordinal)
 if ($elfNames.Count) {
-    $cxxfilt = Get-ElfTool 'llvm-cxxfilt' 'c++filt'
-    $demangled = @($elfNames | & $cxxfilt)
-    if ($LASTEXITCODE -eq 0 -and $demangled.Count -eq $elfNames.Count) {
-        $elfDisplay = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
-        for ($i = 0; $i -lt $elfNames.Count; $i++) { $elfDisplay[$elfNames[$i]] = $demangled[$i] }
-        foreach ($row in $binaries | Where-Object { (Get-ImageFormat $_.base.file) -eq 'elf' } | ForEach-Object { $_.breakdown.symbols } | Where-Object { $_ }) {
-            $row | Add-Member -NotePropertyName display -NotePropertyValue $elfDisplay[$row.name]
+    $cxxfilt = Get-ElfTool 'llvm-cxxfilt' 'c++filt' -Optional
+    if ($cxxfilt) {
+        $demangled = @($elfNames | & $cxxfilt)
+        if ($LASTEXITCODE -eq 0 -and $demangled.Count -eq $elfNames.Count) {
+            $elfDisplay = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+            for ($i = 0; $i -lt $elfNames.Count; $i++) { $elfDisplay[$elfNames[$i]] = $demangled[$i] }
+            foreach ($row in $elfRows) { $row.display = $elfDisplay[$row.name] }
         }
     }
 }
