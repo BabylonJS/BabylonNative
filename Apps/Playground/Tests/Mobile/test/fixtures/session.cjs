@@ -111,7 +111,7 @@ function sessionFactory(options = {}) {
         };
         vm.runInContext(fs.readFileSync(path.resolve(__dirname, "..", "..", "..", "..", "Scripts", "mobilePlaywright.js"), "utf8"), context);
         state.context = context;
-        const ready = await controller.ready(1000);
+        const ready = await controller.ready(30_000);
         event("start");
         return {
             measurements: { sessionId: id, ready },

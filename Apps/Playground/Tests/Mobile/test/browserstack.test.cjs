@@ -5,7 +5,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 
-function fixture(t, { rejectAllocation = false, rejectRegistration = false, rejectLogRemoval = false, rejectAllocationBody = false, nativeLogFailures, stopDelayMs = 0, stopNeverExits = false, queueErrors = 0, sessionStartTimeoutSeconds } = {}) {
+function fixture(t, { rejectAllocation = false, rejectAllocationStatus, queueErrorCode, rejectRegistration = false, rejectLogRemoval = false, rejectAllocationBody = false, nativeLogFailures, stopDelayMs = 0, stopNeverExits = false, queueErrors = 0, sessionStartTimeoutSeconds } = {}) {
     const root = fs.mkdtempSync(path.join(__dirname, ".cloud-fixture-"));
     const output = path.join(root, "results");
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -51,9 +51,17 @@ function fixture(t, { rejectAllocation = false, rejectRegistration = false, reje
                 return { ok: true, text: async () => { throw new Error("fixture-secret response body timed out"); } };
             }
             const attempts = calls.filter(call => call === "POST https://hub.browserstack.com/wd/hub/session").length;
-            data = attempts <= queueErrors ? { value: { error: "QUEUE_SIZE_EXCEEDED", message: "fixture queue full" } }
-                : rejectAllocation ? { value: { error: "fixture-error", message: "fixture-secret allocation" } }
+            if (attempts <= queueErrors) {
+                const value = queueErrorCode ? { error: queueErrorCode, message: "fixture queue full" }
+                    : { error: "session not created",
+                        message: "All parallel tests are currently in use, including the queued tests. Please wait to finish or upgrade your plan to add more sessions." };
+                return { ok: false, status: 500, text: async () => JSON.stringify({ value }) };
+            }
+            data = rejectAllocation ? { value: { error: "fixture-error", message: "fixture-secret allocation" } }
                 : { value: { sessionId: "fixture-session" } };
+            if (rejectAllocation && rejectAllocationStatus) {
+                return { ok: false, status: rejectAllocationStatus, text: async () => JSON.stringify(data) };
+            }
         } else if (route.endsWith("/fixture-session") && options.method === "DELETE") {
             data = { value: null };
         } else if (route.endsWith("/fixture-session.json")) {
@@ -158,10 +166,25 @@ test("App Automate queues session creation and the runner retries only queue-ove
     assert.equal(boundedQueue.elapsedMs(), 45_000);
 
     const fullQueue = fixture(t, { queueErrors: 4 });
-    await assert.rejects(fullQueue.startSession(fullQueue.options), /QUEUE_SIZE_EXCEEDED/);
+    await assert.rejects(fullQueue.startSession(fullQueue.options), /All parallel tests are currently in use/);
     assert.equal(fullQueue.calls.filter(call => call === "POST https://hub.browserstack.com/wd/hub/session").length, 4);
     assert.equal(fullQueue.calls.filter(call => call === "stop-local").length, 1);
     assert.equal(fullQueue.isRunning(), false);
+
+    const codedQueue = fixture(t, { queueErrors: 1, queueErrorCode: "BROWSERSTACK_QUEUE_SIZE_EXCEEDED", sessionStartTimeoutSeconds: 960 });
+    const codedSession = await codedQueue.startSession(codedQueue.options);
+    await codedSession.stop();
+    assert.equal(codedSession.measurements.queueRetries, 1);
+});
+
+test("WebDriver errors sent with an HTTP error status keep their error name and are not retried", async t => {
+    const f = fixture(t, { rejectAllocation: true, rejectAllocationStatus: 500, sessionStartTimeoutSeconds: 960 });
+    await assert.rejects(f.startSession(f.options), error => {
+        assert.match(error.message, /Appium fixture-error \(HTTP 500\)/);
+        assert.equal(error.message.includes("fixture-secret"), false);
+        return true;
+    });
+    assert.equal(f.calls.filter(call => call === "POST https://hub.browserstack.com/wd/hub/session").length, 1);
 });
 
 test("invalid session-start timeouts fail before any BrowserStack request", async t => {

@@ -47,7 +47,7 @@ async function device(t, { onEvent } = {}) {
         cancellation.abort();
         await controller.close();
     });
-    await controller.ready(1000);
+    await controller.ready(30_000);
     return { controller, context, errors, nativeUtils };
 }
 

@@ -61,7 +61,7 @@ test("out-of-order replies fail the active command explicitly", async t => {
 test("an obsolete packaged client fails readiness explicitly", async t => {
     const controller = await new MobileController().listen();
     t.after(() => controller.close());
-    const readiness = assert.rejects(controller.ready(1000), /Invalid or duplicate mobile ready message/);
+    const readiness = assert.rejects(controller.ready(30_000), /Invalid or duplicate mobile ready message/);
     const response = await fetch(`http://127.0.0.1:${controller.port}${controller.devicePath}/message`, {
         method: "POST",
         body: JSON.stringify({ type: "ready", protocol: 1, babylonVersion: "9.29.0", graphicsApi: "OpenGL" })

@@ -5,6 +5,11 @@ const { createHash, randomUUID } = require("node:crypto");
 const { Local } = require("browserstack-local");
 const { waitForCloudTunnel } = require("./tunnel-readiness.cjs");
 
+// App Automate documents this rejection by message when every parallel and queued slot is in use
+// (https://www.browserstack.com/docs/app-automate/appium/troubleshooting/parallel-test);
+// Babylon.js's BrowserStack Automate pipeline retries on the QUEUE_SIZE_EXCEEDED code.
+const QUEUE_FULL = /All parallel tests are currently in use, including the queued tests|QUEUE_SIZE_EXCEEDED/i;
+
 function credentials(env = process.env) {
     const user = env.BROWSERSTACK_USERNAME;
     const key = env.BROWSERSTACK_ACCESS_KEY;
@@ -61,19 +66,24 @@ async function requestJSON(url, options, auth, signal, timeoutMs = 180_000) {
     } catch (error) {
         throw new Error(auth.redact(`BrowserStack ${options.method || "GET"} ${new URL(url).pathname} request failed: ${error.message}`));
     }
-    if (!response.ok) {
-        throw new Error(auth.redact(`BrowserStack HTTP ${response.status}: ${text.slice(0, 4000)}`));
-    }
     let json;
     try {
         json = JSON.parse(text);
     } catch {
+        if (!response.ok) {
+            throw new Error(auth.redact(`BrowserStack HTTP ${response.status}: ${text.slice(0, 4000)}`));
+        }
         throw new Error("BrowserStack returned a non-JSON response");
     }
+    // WebDriver reports errors with a non-2xx status and a JSON body, so read the body first.
     if (json.value?.error) {
-        const error = new Error(auth.redact(`Appium ${json.value.error}: ${json.value.message}`));
+        const error = new Error(auth.redact(`Appium ${json.value.error} (HTTP ${response.status}): ${json.value.message}`));
         error.code = json.value.error;
+        error.queueFull = QUEUE_FULL.test(`${json.value.error} ${json.value.message}`);
         throw error;
+    }
+    if (!response.ok) {
+        throw new Error(auth.redact(`BrowserStack HTTP ${response.status}: ${text.slice(0, 4000)}`));
     }
     return json;
 }
@@ -265,7 +275,7 @@ async function startSession({ controller, platform, deviceName, osVersion, app, 
                 break;
             } catch (error) {
                 const retryDelayMs = Math.min(30_000, sessionStartDeadline - performance.now());
-                if (error.code !== "QUEUE_SIZE_EXCEEDED" || retry >= 3 || retryDelayMs <= 0) {
+                if (!error.queueFull || retry >= 3 || retryDelayMs <= 0) {
                     throw error;
                 }
                 measurements.queueRetries = retry + 1;
