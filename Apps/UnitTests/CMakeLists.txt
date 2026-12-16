@@ -121,6 +121,10 @@ if(APPLE)
         set(ADDITIONAL_COMPILE_DEFINITIONS
             PRIVATE USE_NOOP_METAL_DEVICE
             PRIVATE SKIP_EXTERNAL_TEXTURE_TESTS)
+    elseif(BABYLON_NATIVE_TESTS_RUN_METAL_EXTERNAL_TEXTURE_ARRAYS)
+        set(ADDITIONAL_COMPILE_DEFINITIONS
+            PRIVATE SKIP_EXTERNAL_TEXTURE_TESTS
+            PRIVATE RUN_EXTERNAL_TEXTURE_ARRAY_TESTS)
     endif()
     find_library(JAVASCRIPTCORE_LIBRARY JavaScriptCore)
     set(ADDITIONAL_LIBRARIES PRIVATE ${JAVASCRIPTCORE_LIBRARY})
@@ -245,14 +249,6 @@ if(GRAPHICS_API STREQUAL "OpenGL")
         SKIP_DEVICE_LOSS_TESTS
         SKIP_FLIPPED_SAMPLING_TESTS
         SKIP_EXTERNAL_TEXTURE_LAYER_VIEW_TESTS)
-endif()
-
-if(GRAPHICS_API STREQUAL "Metal")
-    # ExternalTexture on Metal only imports 2D and 2D multisample textures, so the tests that
-    # import a 2D array can't pass on Metal hardware. CI doesn't run them on Metal because the
-    # macOS job uses the noop device, which skips every ExternalTexture test.
-    # See https://github.com/BabylonJS/BabylonNative/issues/2191.
-    target_compile_definitions(UnitTests PRIVATE SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS)
 endif()
 
 add_test(NAME UnitTests COMMAND UnitTests)
