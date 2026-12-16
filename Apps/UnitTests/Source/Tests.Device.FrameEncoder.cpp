@@ -112,11 +112,14 @@ TEST(Device, FrameBufferMultisamplingTracksItsOwnTarget)
         const auto setSamples = testUtils.Get("setMSAASamples").As<Napi::Function>();
         const auto getStats = testUtils.Get("getBgfxStats").As<Napi::Function>();
         const auto stats = getStats.Call(testUtils, {}).As<Napi::Object>();
-        EXPECT_TRUE(stats.Get("cpuTimeFrame").IsNumber());
+        EXPECT_TRUE(stats.Get("cpuTimeFrame").IsString());
         EXPECT_TRUE(stats.Get("cpuTimeFrameNs").IsNumber() || stats.Get("cpuTimeFrameNs").IsNull());
         EXPECT_TRUE(stats.Get("gpuTimeNs").IsNumber() || stats.Get("gpuTimeNs").IsNull());
+        EXPECT_TRUE(stats.Get("gpuFrameNum").IsNumber());
         EXPECT_TRUE(stats.Get("numDraw").IsNumber());
-        EXPECT_TRUE(stats.Get("textureMemoryUsed").IsNumber());
+        EXPECT_TRUE(stats.Get("textureMemoryUsed").IsString());
+        EXPECT_TRUE(stats.Get("width").IsNumber());
+        EXPECT_TRUE(stats.Get("height").IsNumber());
         EXPECT_TRUE(stats.Get("renderer").IsString());
         EXPECT_TRUE(stats.Get("gpus").IsArray());
         const auto writeTextFile = testUtils.Get("writeTextFile").As<Napi::Function>();
@@ -167,6 +170,52 @@ TEST(Device, FrameBufferMultisamplingTracksItsOwnTarget)
 #endif
     });
     device.FinishRenderingCurrentFrame();
+}
+
+TEST(Device, BgfxStatsCanBeReadBetweenFrames)
+{
+#ifndef HAS_TEST_UTILS
+    GTEST_SKIP() << "TestUtils is unavailable";
+#else
+    Babylon::Graphics::Device device{g_deviceConfig};
+    Babylon::AppRuntime runtime{};
+
+    device.StartRenderingCurrentFrame();
+    RunOnRuntimeThread(runtime, [&](Napi::Env env) {
+        device.AddToJavaScript(env);
+        Babylon::Plugins::TestUtils::Initialize(env, g_deviceConfig.Window);
+        const auto testUtils = env.Global().Get("TestUtils").As<Napi::Object>();
+        const auto getStats = testUtils.Get("getBgfxStats").As<Napi::Function>();
+        EXPECT_TRUE(getStats.Call(testUtils, {}).IsObject());
+    });
+    device.FinishRenderingCurrentFrame();
+
+    std::promise<void> completed;
+    auto completedFuture = completed.get_future();
+    std::atomic<bool> validStats{};
+    runtime.Dispatch([&](Napi::Env env) {
+        try
+        {
+            const auto testUtils = env.Global().Get("TestUtils").As<Napi::Object>();
+            const auto getStats = testUtils.Get("getBgfxStats").As<Napi::Function>();
+            const auto stats = getStats.Call(testUtils, {}).As<Napi::Object>();
+            validStats = stats.Get("cpuTimeFrame").IsString() &&
+                         stats.Get("gpuFrameNum").IsNumber() &&
+                         stats.Get("width").IsNumber() &&
+                         stats.Get("height").IsNumber();
+            completed.set_value();
+        }
+        catch (...)
+        {
+            completed.set_exception(std::current_exception());
+        }
+    });
+
+    ASSERT_EQ(completedFuture.wait_for(std::chrono::seconds{30}), std::future_status::ready)
+        << "A cached completed-frame snapshot should be readable while no frame is active";
+    EXPECT_NO_THROW(completedFuture.get());
+    EXPECT_TRUE(validStats.load());
+#endif
 }
 
 TEST(Device, ClearPalettePreservesPendingColorsAndResetsAfterSubmission)

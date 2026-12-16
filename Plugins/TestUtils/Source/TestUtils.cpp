@@ -16,7 +16,13 @@
 #include <gsl/span>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <sstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 
 #define STRINGIZEX(x) #x
 #define STRINGIZE(x) STRINGIZEX(x)
@@ -34,10 +40,135 @@ namespace Babylon::Plugins::Internal
             return Napi::Number::New(env, static_cast<double>(ticks) * 1000000000.0 / static_cast<double>(frequency));
         }
 
-        void SetInt64(Napi::Object& object, const char* name, int64_t value)
+        void SetInt64String(Napi::Object& object, const char* name, int64_t value)
         {
-            object.Set(name, Napi::Number::New(object.Env(), static_cast<double>(value)));
+            object.Set(name, Napi::String::New(object.Env(), std::to_string(value)));
         }
+
+        struct BgfxStatsSnapshot
+        {
+            int64_t cpuTimeFrame{};
+            int64_t cpuTimeBegin{};
+            int64_t cpuTimeEnd{};
+            int64_t cpuTimerFreq{};
+            int64_t gpuTimeBegin{};
+            int64_t gpuTimeEnd{};
+            int64_t gpuTimerFreq{};
+            int64_t waitRender{};
+            int64_t waitSubmit{};
+            int64_t textureMemoryUsed{};
+            int64_t renderTargetMemoryUsed{};
+            int64_t gpuMemoryMax{};
+            int64_t gpuMemoryUsed{};
+            uint32_t gpuFrameNum{};
+            uint32_t numDraw{};
+            uint32_t numCompute{};
+            uint32_t numBlit{};
+            uint16_t numDynamicIndexBuffers{};
+            uint16_t numDynamicVertexBuffers{};
+            uint16_t numIndexBuffers{};
+            uint16_t numVertexBuffers{};
+            uint16_t numTextures{};
+            int32_t transientVertexBufferUsed{};
+            int32_t transientIndexBufferUsed{};
+            uint16_t width{};
+            uint16_t height{};
+            std::string renderer;
+            uint16_t vendorId{};
+            uint16_t deviceId{};
+            std::vector<std::pair<uint16_t, uint16_t>> gpus;
+        };
+
+        BgfxStatsSnapshot CopyBgfxStats()
+        {
+            BgfxStatsSnapshot snapshot;
+            const auto* stats = bgfx::getStats();
+            const auto* caps = bgfx::getCaps();
+            if (stats == nullptr || caps == nullptr)
+            {
+                throw std::runtime_error{"bgfx statistics are unavailable before graphics initialization."};
+            }
+
+            snapshot.cpuTimeFrame = stats->cpuTimeFrame;
+            snapshot.cpuTimeBegin = stats->cpuTimeBegin;
+            snapshot.cpuTimeEnd = stats->cpuTimeEnd;
+            snapshot.cpuTimerFreq = stats->cpuTimerFreq;
+            snapshot.gpuTimeBegin = stats->gpuTimeBegin;
+            snapshot.gpuTimeEnd = stats->gpuTimeEnd;
+            snapshot.gpuTimerFreq = stats->gpuTimerFreq;
+            snapshot.waitRender = stats->waitRender;
+            snapshot.waitSubmit = stats->waitSubmit;
+            snapshot.textureMemoryUsed = stats->textureMemoryUsed;
+            snapshot.renderTargetMemoryUsed = stats->rtMemoryUsed;
+            snapshot.gpuMemoryMax = stats->gpuMemoryMax;
+            snapshot.gpuMemoryUsed = stats->gpuMemoryUsed;
+            snapshot.gpuFrameNum = stats->gpuFrameNum;
+            snapshot.numDraw = stats->numDraw;
+            snapshot.numCompute = stats->numCompute;
+            snapshot.numBlit = stats->numBlit;
+            snapshot.numDynamicIndexBuffers = stats->numDynamicIndexBuffers;
+            snapshot.numDynamicVertexBuffers = stats->numDynamicVertexBuffers;
+            snapshot.numIndexBuffers = stats->numIndexBuffers;
+            snapshot.numVertexBuffers = stats->numVertexBuffers;
+            snapshot.numTextures = stats->numTextures;
+            snapshot.transientVertexBufferUsed = stats->transientVbUsed;
+            snapshot.transientIndexBufferUsed = stats->transientIbUsed;
+            snapshot.width = stats->width;
+            snapshot.height = stats->height;
+            snapshot.renderer = bgfx::getRendererName(caps->rendererType);
+            snapshot.vendorId = caps->vendorId;
+            snapshot.deviceId = caps->deviceId;
+            snapshot.gpus.reserve(caps->numGPUs);
+            for (uint32_t index = 0; index < caps->numGPUs; ++index)
+            {
+                snapshot.gpus.emplace_back(caps->gpu[index].vendorId, caps->gpu[index].deviceId);
+            }
+            return snapshot;
+        }
+    }
+
+    struct TestUtils::BgfxStatsCache
+    {
+        std::mutex Mutex;
+        std::optional<BgfxStatsSnapshot> Snapshot;
+        bool Scheduled{};
+    };
+
+    TestUtils::TestUtils(const Napi::CallbackInfo& info, JsRuntime& runtime, Graphics::WindowT window)
+        : ParentT{info}
+        , m_runtime{runtime}
+        , m_deviceContext{Graphics::DeviceContext::GetFromJavaScript(info.Env())}
+        , m_window{window}
+        , m_bgfxStatsCache{std::make_shared<BgfxStatsCache>()}
+        , m_statsCancellationSource{std::make_shared<arcana::cancellation_source>()}
+    {
+    }
+
+    TestUtils::~TestUtils()
+    {
+        m_statsCancellationSource->cancel();
+    }
+
+    void TestUtils::ScheduleBgfxStatsSnapshot()
+    {
+        ScheduleBgfxStatsSnapshotLoop(m_deviceContext, m_bgfxStatsCache, m_statsCancellationSource);
+    }
+
+    void TestUtils::ScheduleBgfxStatsSnapshotLoop(
+        Graphics::DeviceContext& deviceContext,
+        std::shared_ptr<BgfxStatsCache> cache,
+        std::shared_ptr<arcana::cancellation_source> cancellationSource)
+    {
+        auto* deviceContextPtr = &deviceContext;
+        arcana::make_task(deviceContext.BeforeRenderScheduler(), *cancellationSource, [] {})
+            .then(deviceContext.AfterRenderScheduler(), *cancellationSource, [deviceContextPtr, cache, cancellationSource] {
+                auto snapshot = CopyBgfxStats();
+                {
+                    std::lock_guard lock{cache->Mutex};
+                    cache->Snapshot = std::move(snapshot);
+                }
+                ScheduleBgfxStatsSnapshotLoop(*deviceContextPtr, std::move(cache), std::move(cancellationSource));
+            });
     }
 
     Napi::Value TestUtils::GetGraphicsApiName(const Napi::CallbackInfo& info)
@@ -57,55 +188,71 @@ namespace Babylon::Plugins::Internal
 
     Napi::Value TestUtils::GetBgfxStats(const Napi::CallbackInfo& info)
     {
-        const auto* stats = bgfx::getStats();
-        const auto* caps = bgfx::getCaps();
-        if (stats == nullptr || caps == nullptr)
+        std::optional<BgfxStatsSnapshot> cachedStats;
+        bool scheduleSnapshots{};
         {
-            throw Napi::Error::New(info.Env(), "bgfx statistics are unavailable before graphics initialization.");
+            std::lock_guard lock{m_bgfxStatsCache->Mutex};
+            cachedStats = m_bgfxStatsCache->Snapshot;
+            if (!m_bgfxStatsCache->Scheduled)
+            {
+                m_bgfxStatsCache->Scheduled = true;
+                scheduleSnapshots = true;
+            }
         }
+        if (scheduleSnapshots)
+        {
+            ScheduleBgfxStatsSnapshot();
+        }
+        if (!cachedStats)
+        {
+            auto scope = m_deviceContext.AcquireFrameCompletionScope();
+            cachedStats = CopyBgfxStats();
+        }
+        const auto& stats = *cachedStats;
 
         auto result = Napi::Object::New(info.Env());
-        SetInt64(result, "cpuTimeFrame", stats->cpuTimeFrame);
-        SetInt64(result, "cpuTimeBegin", stats->cpuTimeBegin);
-        SetInt64(result, "cpuTimeEnd", stats->cpuTimeEnd);
-        SetInt64(result, "cpuTimerFreq", stats->cpuTimerFreq);
-        SetInt64(result, "gpuTimeBegin", stats->gpuTimeBegin);
-        SetInt64(result, "gpuTimeEnd", stats->gpuTimeEnd);
-        SetInt64(result, "gpuTimerFreq", stats->gpuTimerFreq);
-        SetInt64(result, "waitRender", stats->waitRender);
-        SetInt64(result, "waitSubmit", stats->waitSubmit);
-        result.Set("cpuTimeFrameNs", TicksToNanoseconds(info.Env(), stats->cpuTimeFrame, stats->cpuTimerFreq));
-        result.Set("cpuSubmitTimeNs", TicksToNanoseconds(info.Env(), stats->cpuTimeEnd - stats->cpuTimeBegin, stats->cpuTimerFreq));
-        result.Set("gpuTimeNs", TicksToNanoseconds(info.Env(), stats->gpuTimeEnd - stats->gpuTimeBegin, stats->gpuTimerFreq));
-        result.Set("waitRenderNs", TicksToNanoseconds(info.Env(), stats->waitRender, stats->cpuTimerFreq));
-        result.Set("waitSubmitNs", TicksToNanoseconds(info.Env(), stats->waitSubmit, stats->cpuTimerFreq));
+        SetInt64String(result, "cpuTimeFrame", stats.cpuTimeFrame);
+        SetInt64String(result, "cpuTimeBegin", stats.cpuTimeBegin);
+        SetInt64String(result, "cpuTimeEnd", stats.cpuTimeEnd);
+        SetInt64String(result, "cpuTimerFreq", stats.cpuTimerFreq);
+        SetInt64String(result, "gpuTimeBegin", stats.gpuTimeBegin);
+        SetInt64String(result, "gpuTimeEnd", stats.gpuTimeEnd);
+        SetInt64String(result, "gpuTimerFreq", stats.gpuTimerFreq);
+        SetInt64String(result, "waitRender", stats.waitRender);
+        SetInt64String(result, "waitSubmit", stats.waitSubmit);
+        result.Set("cpuTimeFrameNs", TicksToNanoseconds(info.Env(), stats.cpuTimeFrame, stats.cpuTimerFreq));
+        result.Set("cpuSubmitTimeNs", TicksToNanoseconds(info.Env(), stats.cpuTimeEnd - stats.cpuTimeBegin, stats.cpuTimerFreq));
+        result.Set("gpuTimeNs", TicksToNanoseconds(info.Env(), stats.gpuTimeEnd - stats.gpuTimeBegin, stats.gpuTimerFreq));
+        result.Set("waitRenderNs", TicksToNanoseconds(info.Env(), stats.waitRender, stats.cpuTimerFreq));
+        result.Set("waitSubmitNs", TicksToNanoseconds(info.Env(), stats.waitSubmit, stats.cpuTimerFreq));
 
-        result.Set("numDraw", Napi::Number::New(info.Env(), stats->numDraw));
-        result.Set("numCompute", Napi::Number::New(info.Env(), stats->numCompute));
-        result.Set("numBlit", Napi::Number::New(info.Env(), stats->numBlit));
-        result.Set("numDynamicIndexBuffers", Napi::Number::New(info.Env(), stats->numDynamicIndexBuffers));
-        result.Set("numDynamicVertexBuffers", Napi::Number::New(info.Env(), stats->numDynamicVertexBuffers));
-        result.Set("numIndexBuffers", Napi::Number::New(info.Env(), stats->numIndexBuffers));
-        result.Set("numVertexBuffers", Napi::Number::New(info.Env(), stats->numVertexBuffers));
-        result.Set("numTextures", Napi::Number::New(info.Env(), stats->numTextures));
-        SetInt64(result, "textureMemoryUsed", stats->textureMemoryUsed);
-        SetInt64(result, "renderTargetMemoryUsed", stats->rtMemoryUsed);
-        result.Set("transientVertexBufferUsed", Napi::Number::New(info.Env(), stats->transientVbUsed));
-        result.Set("transientIndexBufferUsed", Napi::Number::New(info.Env(), stats->transientIbUsed));
-        SetInt64(result, "gpuMemoryMax", stats->gpuMemoryMax);
-        SetInt64(result, "gpuMemoryUsed", stats->gpuMemoryUsed);
-        result.Set("width", Napi::Number::New(info.Env(), stats->width));
-        result.Set("height", Napi::Number::New(info.Env(), stats->height));
+        result.Set("gpuFrameNum", Napi::Number::New(info.Env(), stats.gpuFrameNum));
+        result.Set("numDraw", Napi::Number::New(info.Env(), stats.numDraw));
+        result.Set("numCompute", Napi::Number::New(info.Env(), stats.numCompute));
+        result.Set("numBlit", Napi::Number::New(info.Env(), stats.numBlit));
+        result.Set("numDynamicIndexBuffers", Napi::Number::New(info.Env(), stats.numDynamicIndexBuffers));
+        result.Set("numDynamicVertexBuffers", Napi::Number::New(info.Env(), stats.numDynamicVertexBuffers));
+        result.Set("numIndexBuffers", Napi::Number::New(info.Env(), stats.numIndexBuffers));
+        result.Set("numVertexBuffers", Napi::Number::New(info.Env(), stats.numVertexBuffers));
+        result.Set("numTextures", Napi::Number::New(info.Env(), stats.numTextures));
+        SetInt64String(result, "textureMemoryUsed", stats.textureMemoryUsed);
+        SetInt64String(result, "renderTargetMemoryUsed", stats.renderTargetMemoryUsed);
+        result.Set("transientVertexBufferUsed", Napi::Number::New(info.Env(), stats.transientVertexBufferUsed));
+        result.Set("transientIndexBufferUsed", Napi::Number::New(info.Env(), stats.transientIndexBufferUsed));
+        SetInt64String(result, "gpuMemoryMax", stats.gpuMemoryMax);
+        SetInt64String(result, "gpuMemoryUsed", stats.gpuMemoryUsed);
+        result.Set("width", Napi::Number::New(info.Env(), stats.width));
+        result.Set("height", Napi::Number::New(info.Env(), stats.height));
 
-        result.Set("renderer", Napi::String::New(info.Env(), bgfx::getRendererName(caps->rendererType)));
-        result.Set("vendorId", Napi::Number::New(info.Env(), caps->vendorId));
-        result.Set("deviceId", Napi::Number::New(info.Env(), caps->deviceId));
-        auto gpus = Napi::Array::New(info.Env(), caps->numGPUs);
-        for (uint32_t index = 0; index < caps->numGPUs; ++index)
+        result.Set("renderer", Napi::String::New(info.Env(), stats.renderer));
+        result.Set("vendorId", Napi::Number::New(info.Env(), stats.vendorId));
+        result.Set("deviceId", Napi::Number::New(info.Env(), stats.deviceId));
+        auto gpus = Napi::Array::New(info.Env(), stats.gpus.size());
+        for (uint32_t index = 0; index < stats.gpus.size(); ++index)
         {
             auto gpu = Napi::Object::New(info.Env());
-            gpu.Set("vendorId", Napi::Number::New(info.Env(), caps->gpu[index].vendorId));
-            gpu.Set("deviceId", Napi::Number::New(info.Env(), caps->gpu[index].deviceId));
+            gpu.Set("vendorId", Napi::Number::New(info.Env(), stats.gpus[index].first));
+            gpu.Set("deviceId", Napi::Number::New(info.Env(), stats.gpus[index].second));
             gpus[index] = gpu;
         }
         result.Set("gpus", gpus);
@@ -131,7 +278,12 @@ namespace Babylon::Plugins::Internal
         }
 
         bx::FilePath filepath(filename.c_str());
-        bx::makeAll(bx::FilePath(filepath.getPath()));
+        const bx::FilePath directory{filepath.getPath()};
+        bx::Error directoryError;
+        if (directory.getCPtr()[0] != '\0' && !bx::makeAll(directory, &directoryError))
+        {
+            throw Napi::Error::New(info.Env(), "Unable to create text report directory: " + std::string{directory.getCPtr()});
+        }
         bx::FileWriter writer;
         bx::Error error;
         if (!writer.open(filepath, false, &error))

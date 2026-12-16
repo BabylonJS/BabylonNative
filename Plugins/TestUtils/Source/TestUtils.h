@@ -13,6 +13,7 @@
 #include <Babylon/JsRuntime.h>
 #include <Babylon/Graphics/DeviceContext.h>
 #include <Babylon/Graphics/Platform.h>
+#include <memory>
 #include <vector>
 
 namespace Babylon::Plugins::Internal
@@ -60,15 +61,13 @@ namespace Babylon::Plugins::Internal
         {
         }
 
-        explicit TestUtils(const Napi::CallbackInfo& info, JsRuntime& runtime, Graphics::WindowT window)
-            : ParentT{info}
-            , m_runtime{runtime}
-            , m_deviceContext{Graphics::DeviceContext::GetFromJavaScript(info.Env())}
-            , m_window{window}
-        {
-        }
+        explicit TestUtils(const Napi::CallbackInfo& info, JsRuntime& runtime, Graphics::WindowT window);
+
+        ~TestUtils();
 
     private:
+        struct BgfxStatsCache;
+
         static inline Napi::FunctionReference constructor{};
 
         void Exit(const Napi::CallbackInfo& info);
@@ -87,10 +86,17 @@ namespace Babylon::Plugins::Internal
         Napi::Value GetImageData(const Napi::CallbackInfo& info);
         void GetFrameBufferData(const Napi::CallbackInfo& info);
         void CaptureNextFrame(const Napi::CallbackInfo& info);
+        void ScheduleBgfxStatsSnapshot();
+        static void ScheduleBgfxStatsSnapshotLoop(
+            Graphics::DeviceContext& deviceContext,
+            std::shared_ptr<BgfxStatsCache> cache,
+            std::shared_ptr<arcana::cancellation_source> cancellationSource);
 
         JsRuntime& m_runtime;
         Graphics::DeviceContext& m_deviceContext;
         Graphics::WindowT m_window;
+        std::shared_ptr<BgfxStatsCache> m_bgfxStatsCache;
+        std::shared_ptr<arcana::cancellation_source> m_statsCancellationSource;
 
         struct Image
         {

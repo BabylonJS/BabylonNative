@@ -8,6 +8,8 @@
     var reportName = options.performanceReport || "Performance/runtime-performance.json";
     var width = 600;
     var height = 400;
+    var readinessTimeoutMs = 30000;
+    var quantileSampleLimit = 4096;
 
     function finiteNumber(value) {
         return typeof value === "number" && isFinite(value);
@@ -24,18 +26,51 @@
             : (sorted[middle - 1] + sorted[middle]) / 2;
     }
 
-    function summarize(values, runMedians) {
-        var filtered = values.filter(finiteNumber);
-        if (filtered.length === 0) {
+    function createAccumulator(seed) {
+        return {
+            sampleCount: 0,
+            mean: 0,
+            m2: 0,
+            min: null,
+            max: null,
+            values: [],
+            randomState: seed || 1
+        };
+    }
+
+    function addValue(accumulator, value) {
+        if (!finiteNumber(value)) {
+            return;
+        }
+
+        accumulator.sampleCount++;
+        var delta = value - accumulator.mean;
+        accumulator.mean += delta / accumulator.sampleCount;
+        accumulator.m2 += delta * (value - accumulator.mean);
+        accumulator.min = accumulator.min === null ? value : Math.min(accumulator.min, value);
+        accumulator.max = accumulator.max === null ? value : Math.max(accumulator.max, value);
+
+        if (accumulator.values.length < quantileSampleLimit) {
+            accumulator.values.push(value);
+            return;
+        }
+
+        var state = accumulator.randomState;
+        state ^= state << 13;
+        state ^= state >>> 17;
+        state ^= state << 5;
+        accumulator.randomState = state >>> 0;
+        var replacement = accumulator.randomState % accumulator.sampleCount;
+        if (replacement < quantileSampleLimit) {
+            accumulator.values[replacement] = value;
+        }
+    }
+
+    function summarizeAccumulator(accumulator, runMedians) {
+        if (accumulator.sampleCount === 0) {
             return null;
         }
-        var sorted = filtered.slice().sort(function (a, b) { return a - b; });
-        var sum = filtered.reduce(function (total, value) { return total + value; }, 0);
-        var mean = sum / filtered.length;
-        var variance = filtered.reduce(function (total, value) {
-            var delta = value - mean;
-            return total + delta * delta;
-        }, 0) / filtered.length;
+        var sorted = accumulator.values.slice().sort(function (a, b) { return a - b; });
         var medians = (runMedians || []).filter(finiteNumber);
         var runMean = medians.length
             ? medians.reduce(function (total, value) { return total + value; }, 0) / medians.length
@@ -47,13 +82,15 @@
             }, 0) / medians.length
             : 0;
         return {
-            sampleCount: filtered.length,
+            sampleCount: accumulator.sampleCount,
+            quantileSampleCount: sorted.length,
+            quantilesApproximate: accumulator.sampleCount > sorted.length,
             median: median(sorted),
             p90: percentile(sorted, 0.9),
-            min: sorted[0],
-            max: sorted[sorted.length - 1],
-            mean: mean,
-            stddev: Math.sqrt(variance),
+            min: accumulator.min,
+            max: accumulator.max,
+            mean: accumulator.mean,
+            stddev: Math.sqrt(accumulator.m2 / accumulator.sampleCount),
             runToRunCvPercent: runMean === 0 ? null : Math.sqrt(runVariance) * 100 / Math.abs(runMean),
             runMedians: medians
         };
@@ -74,31 +111,27 @@
         "gpuMemoryUsedBytes"
     ];
 
-    function summarizeRun(samples) {
-        var metrics = {};
-        metricNames.forEach(function (name) {
-            metrics[name] = summarize(samples.map(function (sample) { return sample[name]; }), []);
+    function createMetricAccumulators(seedBase) {
+        var accumulators = {};
+        metricNames.forEach(function (name, index) {
+            accumulators[name] = createAccumulator((seedBase + (index + 1) * 2654435761) >>> 0);
         });
-        return metrics;
+        return accumulators;
     }
 
-    function summarizeScene(runs) {
+    function addSample(accumulators, sample) {
+        metricNames.forEach(function (name) {
+            addValue(accumulators[name], sample[name]);
+        });
+    }
+
+    function summarizeMetrics(accumulators, runs) {
         var metrics = {};
         metricNames.forEach(function (name) {
-            var values = [];
-            var medians = [];
-            runs.forEach(function (run) {
-                run.samples.forEach(function (sample) {
-                    if (finiteNumber(sample[name])) {
-                        values.push(sample[name]);
-                    }
-                });
-                var runSummary = summarize(run.samples.map(function (sample) { return sample[name]; }), []);
-                if (runSummary) {
-                    medians.push(runSummary.median);
-                }
+            var medians = (runs || []).map(function (run) {
+                return run.metrics[name] ? run.metrics[name].median : null;
             });
-            metrics[name] = summarize(values, medians);
+            metrics[name] = summarizeAccumulator(accumulators[name], medians);
         });
         return metrics;
     }
@@ -107,25 +140,36 @@
         return finiteNumber(value) && value >= 0 ? value / 1000000 : null;
     }
 
-    function nonNegative(value) {
-        return finiteNumber(value) && value >= 0 ? value : null;
+    function safeNonNegativeInteger(value) {
+        var number = typeof value === "string" ? Number(value) : value;
+        return finiteNumber(number) && number >= 0 && number <= 9007199254740991 &&
+            Math.floor(number) === number ? number : null;
     }
 
-    function sampleFrameStats() {
+    function sampleFrameStats(engine, lastGpuFrameNum) {
         var stats = TestUtils.getBgfxStats();
+        var gpuFrameNum = safeNonNegativeInteger(stats.gpuFrameNum);
+        var newGpuResult = gpuFrameNum !== null && gpuFrameNum !== lastGpuFrameNum;
         return {
-            cpuFrameMs: milliseconds(stats.cpuTimeFrameNs),
-            cpuSubmitMs: milliseconds(stats.cpuSubmitTimeNs),
-            gpuFrameMs: finiteNumber(stats.gpuTimeNs) && stats.gpuTimeNs > 0 ? stats.gpuTimeNs / 1000000 : null,
-            drawCalls: nonNegative(stats.numDraw),
-            computeCalls: nonNegative(stats.numCompute),
-            waitRenderMs: milliseconds(stats.waitRenderNs),
-            waitSubmitMs: milliseconds(stats.waitSubmitNs),
-            textureMemoryBytes: nonNegative(stats.textureMemoryUsed),
-            renderTargetMemoryBytes: nonNegative(stats.renderTargetMemoryUsed),
-            transientVertexBytes: nonNegative(stats.transientVertexBufferUsed),
-            transientIndexBytes: nonNegative(stats.transientIndexBufferUsed),
-            gpuMemoryUsedBytes: nonNegative(stats.gpuMemoryUsed)
+            gpuFrameNum: gpuFrameNum,
+            renderWidth: safeNonNegativeInteger(engine.getRenderWidth()),
+            renderHeight: safeNonNegativeInteger(engine.getRenderHeight()),
+            metrics: {
+                cpuFrameMs: milliseconds(stats.cpuTimeFrameNs),
+                cpuSubmitMs: milliseconds(stats.cpuSubmitTimeNs),
+                gpuFrameMs: newGpuResult && finiteNumber(stats.gpuTimeNs) && stats.gpuTimeNs > 0
+                    ? stats.gpuTimeNs / 1000000
+                    : null,
+                drawCalls: safeNonNegativeInteger(stats.numDraw),
+                computeCalls: safeNonNegativeInteger(stats.numCompute),
+                waitRenderMs: milliseconds(stats.waitRenderNs),
+                waitSubmitMs: milliseconds(stats.waitSubmitNs),
+                textureMemoryBytes: safeNonNegativeInteger(stats.textureMemoryUsed),
+                renderTargetMemoryBytes: safeNonNegativeInteger(stats.renderTargetMemoryUsed),
+                transientVertexBytes: safeNonNegativeInteger(stats.transientVertexBufferUsed),
+                transientIndexBytes: safeNonNegativeInteger(stats.transientIndexBufferUsed),
+                gpuMemoryUsedBytes: safeNonNegativeInteger(stats.gpuMemoryUsed)
+            }
         };
     }
 
@@ -257,42 +301,115 @@
         { name: "CPU particle system", category: "particles", create: createParticlesScene }
     ];
 
-    function runOnce(engine, definition, runIndex) {
+    function runOnce(engine, definition, runIndex, sceneAccumulators) {
         return new Promise(function (resolve, reject) {
             var scene;
+            var readyTimeoutObserver;
+            var settled = false;
+
+            function removeReadyTimeoutObserver() {
+                if (readyTimeoutObserver) {
+                    scene.onReadyTimeoutObservable.remove(readyTimeoutObserver);
+                    readyTimeoutObserver = null;
+                }
+            }
+
+            function fail(error) {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                engine.stopRenderLoop();
+                removeReadyTimeoutObserver();
+                scene.dispose();
+                reject(error);
+            }
+
             try {
                 scene = definition.create(engine);
                 scene.useConstantAnimationDeltaTime = true;
+                scene.onReadyTimeoutDuration = readinessTimeoutMs;
+                readyTimeoutObserver = scene.onReadyTimeoutObservable.addOnce(function () {
+                    fail(new Error("Timed out waiting " + readinessTimeoutMs + " ms for " +
+                        definition.name + " to become ready."));
+                });
             } catch (error) {
                 reject(error);
                 return;
             }
 
             scene.executeWhenReady(function () {
-                var frame = 0;
-                var samples = [];
+                if (settled) {
+                    return;
+                }
+                removeReadyTimeoutObserver();
+
+                var renderedFrames = 0;
+                var submittedMeasuredFrames = 0;
+                var measuredSamples = 0;
+                var lastGpuFrameNum = null;
+                var dimensions = null;
+                var pendingFrames = [];
+                var runAccumulators = createMetricAccumulators(runIndex + 1);
                 engine.runRenderLoop(function () {
                     try {
-                        scene.render();
-                        if (frame >= warmupFrames) {
-                            samples.push(sampleFrameStats());
+                        var completedFrame = sampleFrameStats(engine, lastGpuFrameNum);
+                        if (completedFrame.gpuFrameNum !== null) {
+                            lastGpuFrameNum = completedFrame.gpuFrameNum;
                         }
-                        frame++;
-                        if (samples.length >= measuredFrames) {
+
+                        // bgfx exposes the completed half of its double-buffered frame state.
+                        var pendingFrame = pendingFrames.length > 1 ? pendingFrames.shift() : null;
+                        if (pendingFrame && pendingFrame.measured) {
+                            if (!pendingFrame.renderWidth || !pendingFrame.renderHeight) {
+                                throw new Error("The engine did not report valid render dimensions.");
+                            }
+                            if (!dimensions) {
+                                dimensions = {
+                                    width: pendingFrame.renderWidth,
+                                    height: pendingFrame.renderHeight
+                                };
+                            } else if (dimensions.width !== pendingFrame.renderWidth ||
+                                dimensions.height !== pendingFrame.renderHeight) {
+                                throw new Error("Render dimensions changed during " + definition.name + ".");
+                            }
+
+                            addSample(runAccumulators, completedFrame.metrics);
+                            addSample(sceneAccumulators, completedFrame.metrics);
+                            measuredSamples++;
+                        }
+
+                        if (measuredSamples >= measuredFrames) {
                             engine.stopRenderLoop();
                             setTimeout(function () {
+                                if (settled) {
+                                    return;
+                                }
+                                settled = true;
                                 scene.dispose();
                                 resolve({
                                     index: runIndex + 1,
-                                    metrics: summarizeRun(samples),
-                                    samples: samples
+                                    metrics: summarizeMetrics(runAccumulators, []),
+                                    dimensions: dimensions
                                 });
                             }, 0);
+                            return;
                         }
+
+                        scene.render();
+                        var measured = renderedFrames >= warmupFrames &&
+                            submittedMeasuredFrames < measuredFrames;
+                        pendingFrames.push({
+                            measured: measured,
+                            renderWidth: safeNonNegativeInteger(engine.getRenderWidth()),
+                            renderHeight: safeNonNegativeInteger(engine.getRenderHeight())
+                        });
+                        if (measured) {
+                            submittedMeasuredFrames++;
+                        }
+                        renderedFrames++;
                     } catch (error) {
-                        engine.stopRenderLoop();
-                        scene.dispose();
-                        reject(error);
+                        fail(error);
                     }
                 });
             });
@@ -302,11 +419,19 @@
     function runScene(engine, definition) {
         var runs = [];
         var sequence = Promise.resolve();
+        var sceneAccumulators = createMetricAccumulators(2166136261);
+        var dimensions = null;
         for (var runIndex = 0; runIndex < repeatRuns; ++runIndex) {
             (function (index) {
                 sequence = sequence.then(function () {
                     console.log("Performance: " + definition.name + " run " + (index + 1) + "/" + repeatRuns);
-                    return runOnce(engine, definition, index).then(function (run) {
+                    return runOnce(engine, definition, index, sceneAccumulators).then(function (run) {
+                        if (!dimensions) {
+                            dimensions = run.dimensions;
+                        } else if (dimensions.width !== run.dimensions.width ||
+                            dimensions.height !== run.dimensions.height) {
+                            throw new Error("Render dimensions changed between runs of " + definition.name + ".");
+                        }
                         runs.push(run);
                     });
                 });
@@ -316,7 +441,8 @@
             return {
                 name: definition.name,
                 category: definition.category,
-                metrics: summarizeScene(runs),
+                dimensions: dimensions,
+                metrics: summarizeMetrics(sceneAccumulators, runs),
                 runs: runs.map(function (run) {
                     return { index: run.index, metrics: run.metrics };
                 })
@@ -363,10 +489,17 @@
         engine.disableOfflineSupport = true;
         var initialStats = TestUtils.getBgfxStats();
         var results = [];
+        var reportDimensions = null;
         var sequence = Promise.resolve();
         scenes.forEach(function (definition) {
             sequence = sequence.then(function () {
                 return runScene(engine, definition).then(function (result) {
+                    if (!reportDimensions) {
+                        reportDimensions = result.dimensions;
+                    } else if (reportDimensions.width !== result.dimensions.width ||
+                        reportDimensions.height !== result.dimensions.height) {
+                        throw new Error("Render dimensions changed between performance scenes.");
+                    }
                     results.push(result);
                 });
             });
@@ -382,15 +515,15 @@
                     jsEngine: TestUtils.getJavaScriptEngineName(),
                     configuration: options.performanceConfiguration || "unknown",
                     headless: true,
-                    width: width,
-                    height: height,
+                    width: reportDimensions.width,
+                    height: reportDimensions.height,
                     adapter: initialStats.renderer + " vendor=" + hexadecimal(initialStats.vendorId) +
                         " device=" + hexadecimal(initialStats.deviceId),
                     renderer: initialStats.renderer,
                     vendorId: initialStats.vendorId,
                     deviceId: initialStats.deviceId,
                     enumeratedGpus: initialStats.gpus,
-                    gpuMemoryMaxBytes: nonNegative(initialStats.gpuMemoryMax)
+                    gpuMemoryMaxBytes: safeNonNegativeInteger(initialStats.gpuMemoryMax)
                 },
                 settings: {
                     warmupFrames: warmupFrames,

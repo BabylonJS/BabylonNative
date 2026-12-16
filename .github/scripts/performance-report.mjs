@@ -70,6 +70,15 @@ function environmentDifferences(head, base) {
     return fields.filter((field) => head?.[field] !== base?.[field]);
 }
 
+function samplingDescription(settings) {
+    return `${settings?.repeatRuns || "?"} runs × ${settings?.measuredFrames || "?"} measured frames after ${settings?.warmupFrames || 0} warm-up frames`;
+}
+
+function settingsDifferences(head, base) {
+    const fields = ["repeatRuns", "measuredFrames", "warmupFrames", "sceneSource"];
+    return fields.filter((field) => head?.[field] !== base?.[field]);
+}
+
 function buildMarkdown(head, base) {
     const baseScenes = new Map((base?.scenes || []).map((scene) => [scene.name, scene]));
     const environment = head.environment || {};
@@ -81,15 +90,25 @@ function buildMarkdown(head, base) {
         "",
         `Environment: ${escapeCell(environment.os || "unknown")} · ${escapeCell(environment.renderer || environment.graphicsApi || "unknown")} · ${escapeCell(environment.jsEngine || "unknown")} · ${escapeCell(environment.configuration || "unknown")}`,
         "",
-        `Sampling: ${settings.repeatRuns || "?"} runs × ${settings.measuredFrames || "?"} measured frames after ${settings.warmupFrames || 0} warm-up frames.`,
-        "",
-        "> Advisory only. Hosted runners commonly use software rasterizers on shared VMs. Treat absolute values as noisy and compare base/head only when collected on the same runner allocation.",
+        `Head sampling: ${samplingDescription(settings)}.`,
     ];
+
+    if (base) {
+        lines.push(`Base sampling: ${samplingDescription(base.settings || {})}.`);
+    }
+
+    lines.push(
+        "",
+        "> Advisory only. Hosted runners commonly use software rasterizers on shared VMs. Treat absolute values as noisy and compare base/head only when collected on the same runner allocation.");
 
     if (base) {
         const differences = environmentDifferences(environment, base.environment || {});
         if (differences.length > 0) {
             lines.push("", `> Warning: base and head environments differ (${differences.join(", ")}); their deltas are not directly comparable.`);
+        }
+        const samplingDifferences = settingsDifferences(settings, base.settings || {});
+        if (samplingDifferences.length > 0) {
+            lines.push("", `> Warning: base and head sampling settings differ (${samplingDifferences.join(", ")}); their deltas are not directly comparable.`);
         }
     }
 

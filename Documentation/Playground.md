@@ -65,6 +65,12 @@ and writes `Performance/runtime-performance.json` beside the Playground output.
 The report is advisory: it records medians, p90, ranges, standard deviation, and
 run-to-run coefficient of variation, but evaluates no regression limit. The mode
 requires a bgfx-backed graphics API; NativeWebGPU reports an unsupported-mode error.
+Reported dimensions come from the engine rendering completed frames. Raw 64-bit TestUtils counters
+are decimal strings; derived times and exactly representable report values are numbers.
+`TestUtils.getBgfxStats()` returns a cached snapshot from the latest completed bgfx frame, so it
+is safe to read between frames; performance mode accounts for bgfx's buffered frame handoff.
+Runs longer than 4096 measured frames use a bounded deterministic sample for median
+and p90 while keeping count, range, mean, and standard deviation exact.
 
 Windows D3D11:
 
