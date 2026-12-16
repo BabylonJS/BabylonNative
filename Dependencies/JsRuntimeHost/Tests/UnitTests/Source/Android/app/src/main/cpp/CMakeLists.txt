@@ -27,6 +27,7 @@ add_library(UnitTestsJNI SHARED
     ${UNIT_TESTS_DIR}/Source/Tests.JavaScript.cpp
     ${UNIT_TESTS_DIR}/Source/Tests.NodeApi.cpp
     ${UNIT_TESTS_DIR}/Source/Tests.Scheduling.cpp
+    ${UNIT_TESTS_DIR}/Source/Tests.Shutdown.cpp
     ${UNIT_TESTS_DIR}/Source/Tests.StandardStreamLogger.cpp
     ${UNIT_TESTS_DIR}/Source/Tests.TimeoutDispatcher.cpp)
 

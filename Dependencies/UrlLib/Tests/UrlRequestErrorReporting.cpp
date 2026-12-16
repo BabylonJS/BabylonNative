@@ -15,6 +15,7 @@
 #include <fstream>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <regex>
 #include <string>
 #include <thread>
@@ -295,6 +296,143 @@ namespace
         std::thread m_acceptThread{};
     };
 
+    // A loopback HTTP server that accepts one connection, reads the request, and holds the response
+    // until Respond() is called. This lets a test attach continuations and arrange references before
+    // the request can complete, so completion happens on the backend's completion thread rather than
+    // inline. Non-movable: the server thread captures `this`.
+    class HoldingServer
+    {
+    public:
+        HoldingServer()
+        {
+            if (!EnsureSocketsInitialized())
+            {
+                return;
+            }
+
+            NativeSocket listener = ::socket(AF_INET, SOCK_STREAM, 0);
+            if (listener == InvalidSocket)
+            {
+                return;
+            }
+
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            address.sin_port = 0;
+            SocketLength addressLength = static_cast<SocketLength>(sizeof(address));
+            if (::bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 ||
+                ::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &addressLength) != 0 ||
+                ::listen(listener, 1) != 0)
+            {
+                CloseSocket(listener);
+                return;
+            }
+
+            m_listener = listener;
+            m_port = ntohs(address.sin_port);
+            m_serverThread = std::thread{[this, respond = m_respond.get_future()]() mutable {
+                NativeSocket connection = ::accept(m_listener, nullptr, nullptr);
+                if (connection == InvalidSocket)
+                {
+                    return; // listener closed during teardown
+                }
+
+                {
+                    std::lock_guard lock{m_mutex};
+                    m_connection = connection;
+                }
+
+                std::string received{};
+                char buffer[1024];
+                while (received.find("\r\n\r\n") == std::string::npos)
+                {
+                    const auto count = ::recv(connection, buffer, static_cast<int>(sizeof(buffer)), 0);
+                    if (count <= 0)
+                    {
+                        return;
+                    }
+                    received.append(buffer, static_cast<size_t>(count));
+                }
+                m_requestReceived.set_value();
+
+                if (!respond.get())
+                {
+                    return;
+                }
+
+                const std::string response{"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"};
+                ::send(connection, response.data(), static_cast<int>(response.size()), 0);
+                ShutdownSocket(connection);
+            }};
+        }
+
+        HoldingServer(const HoldingServer&) = delete;
+        HoldingServer& operator=(const HoldingServer&) = delete;
+        HoldingServer(HoldingServer&&) = delete;
+        HoldingServer& operator=(HoldingServer&&) = delete;
+
+        ~HoldingServer()
+        {
+            if (!m_responded)
+            {
+                m_respond.set_value(false);
+            }
+            if (m_listener != InvalidSocket)
+            {
+                ShutdownSocket(m_listener);
+                CloseSocket(m_listener);
+            }
+            {
+                std::lock_guard lock{m_mutex};
+                if (m_connection != InvalidSocket)
+                {
+                    ShutdownSocket(m_connection);
+                }
+            }
+            if (m_serverThread.joinable())
+            {
+                m_serverThread.join();
+            }
+            if (m_connection != InvalidSocket)
+            {
+                CloseSocket(m_connection);
+            }
+        }
+
+        bool Valid() const
+        {
+            return m_listener != InvalidSocket;
+        }
+
+        std::string Url() const
+        {
+            return "http://127.0.0.1:" + std::to_string(m_port) + "/";
+        }
+
+        [[nodiscard]] bool WaitForRequest(std::chrono::seconds timeout)
+        {
+            return m_requestReceivedFuture.wait_for(timeout) == std::future_status::ready;
+        }
+
+        void Respond()
+        {
+            m_responded = true;
+            m_respond.set_value(true);
+        }
+
+    private:
+        NativeSocket m_listener{InvalidSocket};
+        uint16_t m_port{0};
+        std::mutex m_mutex{};
+        NativeSocket m_connection{InvalidSocket};
+        std::promise<void> m_requestReceived{};
+        std::future<void> m_requestReceivedFuture{m_requestReceived.get_future()};
+        std::promise<bool> m_respond{};
+        bool m_responded{false};
+        std::thread m_serverThread{};
+    };
+
     // RAII temp file with a per-process-unique name, so parallel test runs sharing a temp
     // directory don't collide and no artifacts outlive the test. Pass nullptr contents
     // for a path that is guaranteed not to exist.
@@ -501,6 +639,37 @@ TEST(UrlRequestErrorReporting, AbortInterruptsInFlightRequest)
     // exact CURLcode, which can vary with libcurl internals/timing.
     EXPECT_EQ(request.ErrorString().substr(0, 5), "curl:") << request.ErrorString();
 #endif
+}
+
+TEST(UrlRequestLifetime, LastReferenceReleasedOnCompletionThread)
+{
+    // A completion handler can end up holding the last reference to a request, for example when
+    // a runtime drops the continuation that would have handled the response at shutdown. Releasing
+    // it there destroys the request on the backend's completion thread, which must not abort.
+    HoldingServer server{};
+    ASSERT_TRUE(server.Valid());
+
+    auto request = std::make_unique<UrlLib::UrlRequest>();
+    request->Open(UrlLib::UrlMethod::Get, server.Url());
+
+    const auto testThread = std::this_thread::get_id();
+    auto handlerThread = std::make_shared<std::promise<std::thread::id>>();
+    auto future = handlerThread->get_future();
+    request->SendAsync().then(arcana::inline_scheduler, arcana::cancellation::none(),
+        [owner = std::make_shared<UrlLib::UrlRequest>(*request), handlerThread](const arcana::expected<void, std::exception_ptr>&) mutable {
+            owner.reset();
+            handlerThread->set_value(std::this_thread::get_id());
+        });
+
+    // The server holds the response, so the request cannot complete until the continuation is
+    // attached and the test has dropped its own reference, leaving the handler's the last one.
+    ASSERT_TRUE(server.WaitForRequest(std::chrono::seconds{15})) << "the request never reached the server";
+    request.reset();
+    server.Respond();
+
+    ASSERT_EQ(future.wait_for(std::chrono::seconds{15}), std::future_status::ready)
+        << "the request did not complete";
+    EXPECT_NE(future.get(), testThread) << "the handler ran inline on the test thread";
 }
 
 #if defined(__APPLE__)
