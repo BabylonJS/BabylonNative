@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <regex>
@@ -27,6 +28,7 @@
 #include <process.h>
 #else
 #include <netinet/in.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -63,6 +65,16 @@ namespace
         ::shutdown(socket, SD_BOTH);
     }
 
+    void ShutdownSendSocket(NativeSocket socket)
+    {
+        ::shutdown(socket, SD_SEND);
+    }
+
+    int SelectDescriptorCount(NativeSocket)
+    {
+        return 0;
+    }
+
     bool EnsureSocketsInitialized()
     {
         static const bool initialized = [] {
@@ -91,6 +103,16 @@ namespace
     void ShutdownSocket(NativeSocket socket)
     {
         ::shutdown(socket, SHUT_RDWR);
+    }
+
+    void ShutdownSendSocket(NativeSocket socket)
+    {
+        ::shutdown(socket, SHUT_WR);
+    }
+
+    int SelectDescriptorCount(NativeSocket socket)
+    {
+        return socket + 1;
     }
 
     bool EnsureSocketsInitialized()
@@ -238,17 +260,55 @@ namespace
             m_listener = listener;
             m_port = ntohs(address.sin_port);
             m_thread = std::thread{[this, response = std::move(response)]() {
+                if (!WaitForReadable(m_listener, std::chrono::steady_clock::now() + SocketTimeout))
+                {
+                    return;
+                }
+
                 NativeSocket connection = ::accept(m_listener, nullptr, nullptr);
                 if (connection == InvalidSocket)
                 {
                     return;
                 }
 
+                std::string requestHeaders{};
+                char buffer[1024];
+                const auto requestDeadline = std::chrono::steady_clock::now() + SocketTimeout;
+                while (requestHeaders.find("\r\n\r\n") == std::string::npos &&
+                    requestHeaders.size() < MaxRequestHeaderSize)
+                {
+                    if (!WaitForReadable(connection, requestDeadline))
+                    {
+                        CloseSocket(connection);
+                        return;
+                    }
+
+                    const std::size_t remainingCapacity = MaxRequestHeaderSize - requestHeaders.size();
+                    const int receiveCapacity = static_cast<int>(
+                        remainingCapacity < sizeof(buffer) ? remainingCapacity : sizeof(buffer));
+                    const auto received = ::recv(connection, buffer, receiveCapacity, 0);
+                    if (received <= 0)
+                    {
+                        CloseSocket(connection);
+                        return;
+                    }
+                    requestHeaders.append(buffer, static_cast<std::size_t>(received));
+                }
+
+                if (requestHeaders.find("\r\n\r\n") == std::string::npos)
+                {
+                    CloseSocket(connection);
+                    return;
+                }
+
                 std::size_t offset = 0;
                 while (offset < response.size())
                 {
+                    constexpr auto MaxSendSize = static_cast<std::size_t>((std::numeric_limits<int>::max)());
+                    const std::size_t remaining = response.size() - offset;
+                    const int chunkSize = static_cast<int>(remaining > MaxSendSize ? MaxSendSize : remaining);
                     const auto sent = ::send(connection, response.data() + offset,
-                        static_cast<int>(response.size() - offset), 0);
+                        chunkSize, 0);
                     if (sent <= 0)
                     {
                         break;
@@ -256,7 +316,17 @@ namespace
                     offset += static_cast<std::size_t>(sent);
                 }
 
-                ShutdownSocket(connection);
+                ShutdownSendSocket(connection);
+
+                const auto closeDeadline = std::chrono::steady_clock::now() + SocketTimeout;
+                while (WaitForReadable(connection, closeDeadline))
+                {
+                    const auto received = ::recv(connection, buffer, static_cast<int>(sizeof(buffer)), 0);
+                    if (received <= 0)
+                    {
+                        break;
+                    }
+                }
                 CloseSocket(connection);
             }};
         }
@@ -268,14 +338,13 @@ namespace
 
         ~RespondingServer()
         {
-            if (m_listener != InvalidSocket)
-            {
-                ShutdownSocket(m_listener);
-                CloseSocket(m_listener);
-            }
             if (m_thread.joinable())
             {
                 m_thread.join();
+            }
+            if (m_listener != InvalidSocket)
+            {
+                CloseSocket(m_listener);
             }
         }
 
@@ -290,6 +359,29 @@ namespace
         }
 
     private:
+        static bool WaitForReadable(NativeSocket socket, std::chrono::steady_clock::time_point deadline)
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline)
+            {
+                return false;
+            }
+
+            const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - now);
+            timeval timeout{
+                static_cast<long>(remaining.count() / 1'000'000),
+                static_cast<long>(remaining.count() % 1'000'000)};
+            fd_set readSet;
+            FD_ZERO(&readSet);
+            FD_SET(socket, &readSet);
+
+            const int result = ::select(SelectDescriptorCount(socket), &readSet, nullptr, nullptr, &timeout);
+            return result > 0 && FD_ISSET(socket, &readSet);
+        }
+
+        static constexpr auto SocketTimeout = std::chrono::seconds{5};
+        static constexpr std::size_t MaxRequestHeaderSize = 16 * 1024;
+
         NativeSocket m_listener{InvalidSocket};
         uint16_t m_port{0};
         std::thread m_thread{};
