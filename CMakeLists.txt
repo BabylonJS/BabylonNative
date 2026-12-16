@@ -26,15 +26,15 @@ FetchContent_Declare(base-n
     EXCLUDE_FROM_ALL)
 FetchContent_Declare(bx
     GIT_REPOSITORY https://github.com/bkaradzic/bx.git
-    GIT_TAG 996913d54dabae7f1c02dd5c1030d854ba19c056
+    GIT_TAG e6256a3a2532116e845ed780945edf363c39019c
     EXCLUDE_FROM_ALL)
 FetchContent_Declare(bimg
     GIT_REPOSITORY https://github.com/bkaradzic/bimg.git
-    GIT_TAG 38ceda5c7778228f976f75900623fb5923b49107
+    GIT_TAG 8ac8ecf85671fb4923bf8e4ca53c1af38563298a
     EXCLUDE_FROM_ALL)
 FetchContent_Declare(bgfx
     GIT_REPOSITORY https://github.com/bkaradzic/bgfx.git
-    GIT_TAG 06ce1de92ac7a462e2ee7c3e76b0a4ebabe3ccb5
+    GIT_TAG 3cda32c260712ceac4d68613b0c67e25ee54cb7d
     EXCLUDE_FROM_ALL)
 # Dawn (WebGPU) — only populated + built when BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU is
 # ON (see the guarded FetchContent_MakeAvailable below). Declaring it here is
@@ -201,6 +201,10 @@ option(BABYLON_NATIVE_EMBEDDING_APPLE "Build the Apple (iOS / macOS / visionOS) 
 
 # Sanitizers
 option(ENABLE_SANITIZERS "Enable AddressSanitizer and UBSan" OFF)
+option(ENABLE_THREAD_SANITIZER "Enable ThreadSanitizer" OFF)
+if(ENABLE_SANITIZERS AND ENABLE_THREAD_SANITIZER)
+    message(FATAL_ERROR "ENABLE_SANITIZERS and ENABLE_THREAD_SANITIZER cannot be used together.")
+endif()
 
 # RTTI
 # Babylon Native does not use dynamic_cast or typeid anywhere in Core, Plugins,
@@ -254,6 +258,17 @@ if(ENABLE_SANITIZERS)
         add_compile_options(/fsanitize=address /Zi /Od)
     else()
         message(FATAL_ERROR "Sanitizers not supported on this compiler.")
+    endif()
+endif()
+
+if(ENABLE_THREAD_SANITIZER)
+    # clang-cl reports Clang but has no ThreadSanitizer, so Windows is rejected
+    # here instead of failing later at compile or link time.
+    if(NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "Clang|GNU" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
+        add_link_options(-fsanitize=thread)
+    else()
+        message(FATAL_ERROR "ThreadSanitizer requires Clang or GCC for both C and C++ on a non-Windows target.")
     endif()
 endif()
 
@@ -469,6 +484,29 @@ endif()
 
 if(BABYLON_DEBUG_TRACE)
     add_compile_definitions(BABYLON_DEBUG_TRACE)
+endif()
+
+if(BABYLON_NATIVE_BUILD_APPS AND NOT WINDOWS_STORE AND NOT VISIONOS)
+    if(CMAKE_HOST_WIN32)
+        find_program(NPM_EXECUTABLE NAMES npm.cmd npm REQUIRED)
+    else()
+        if("${NPM_EXECUTABLE}" MATCHES "(\\.[cC][mM][dD]|-NOTFOUND)$" OR NOT EXISTS "${NPM_EXECUTABLE}")
+            unset(NPM_EXECUTABLE CACHE)
+            unset(NPM_EXECUTABLE)
+        endif()
+        find_program(NPM_EXECUTABLE NAMES npm REQUIRED)
+        if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND (DEFINED ENV{WSL_DISTRO_NAME} OR DEFINED ENV{WSL_INTEROP}))
+            file(STRINGS "${NPM_EXECUTABLE}" NPM_WINDOWS_NODE_REFERENCE REGEX "node\\.exe" LIMIT_COUNT 1)
+            if(NPM_WINDOWS_NODE_REFERENCE)
+                unset(NPM_EXECUTABLE CACHE)
+                unset(NPM_EXECUTABLE)
+                message(FATAL_ERROR
+                    "npm invokes Windows node.exe under WSL. "
+                    "Install Linux Node.js/npm and ensure it precedes Windows paths on PATH.")
+            endif()
+            unset(NPM_WINDOWS_NODE_REFERENCE)
+        endif()
+    endif()
 endif()
 
 add_subdirectory(Dependencies)

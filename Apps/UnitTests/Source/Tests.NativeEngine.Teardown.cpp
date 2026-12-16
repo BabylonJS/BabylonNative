@@ -3,10 +3,14 @@
 #include <Babylon/AppRuntime.h>
 #include <Babylon/Graphics/Device.h>
 #include <Babylon/Plugins/NativeEngine.h>
+#include <gsl/util>
 
 #include <chrono>
+#include <cstdint>
+#include <cstdlib>
 #include <future>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <thread>
 #include <utility>
@@ -15,24 +19,27 @@ extern Babylon::Graphics::Configuration g_deviceConfig;
 
 namespace Babylon::Plugins
 {
-    // Test-only accessors defined in NativeEngine.cpp (compiled in when BABYLON_NATIVE_BUILD_APPS
-    // is set). The native engine exposes a JS method "_disposeDrainTestSchedule" that schedules a
-    // tracked threadpool task which sets "started", sleeps, then sets "finished".
-    bool NativeEngineDisposeDrainTestTaskStarted();
-    bool NativeEngineDisposeDrainTestTaskFinished();
+    // Test-only hooks defined in NativeEngine.cpp (compiled in when BABYLON_NATIVE_BUILD_APPS is
+    // set). The native engine exposes a JS method "_disposeDrainTestSchedule" that schedules a
+    // tracked threadpool task which stays in flight until NativeEngineDisposeDrainTestReleaseTask.
+    bool NativeEngineDisposeDrainTestWaitForTaskStarted(uint32_t timeoutMilliseconds);
+    bool NativeEngineDisposeDrainTestWaitForDisposeStarted(uint32_t timeoutMilliseconds);
+    bool NativeEngineDisposeDrainTestWaitForDisposeReturned(uint32_t timeoutMilliseconds);
+    void NativeEngineDisposeDrainTestReleaseTask();
+    bool NativeEngineDisposeDrainTestTaskFinishedBeforeDisposeReturned();
 }
 
 // Regression test for the loadTexture async-teardown race. NativeEngine::Dispose must drain
 // in-flight threadpool tasks (created via TrackAsyncTask, the same mechanism the async texture
 // and shader loaders use) before teardown frees the resources those tasks touch.
 //
-// The native engine's test-only "_disposeDrainTestSchedule" schedules such a tracked task that
-// signals start, sleeps, then signals finish. We let it get in flight, dispose the engine, and
-// then check whether it had finished by the time Dispose returned:
-//   * With the drain, Dispose blocks until the task finishes      -> finished == true.
-//   * Without it, Dispose returns while the task is still running -> finished == false.
-// The task touches no graphics resources, so the test is deterministic and never relies on
-// undefined behaviour.
+// The native engine's test-only "_disposeDrainTestSchedule" schedules such a tracked task, which
+// stays in flight until the test releases it. We dispose the engine while the task is held:
+//   * With the drain, Dispose can't return until the task is released, so the task always
+//     finishes before Dispose returns, regardless of scheduling.
+//   * Without it, Dispose returns while the task is still held, which the test observes before
+//     releasing the task.
+// The task touches no graphics resources, so the test never relies on undefined behaviour.
 TEST(NativeEngineTeardown, DisposeDrainsInFlightAsyncTask)
 {
     Babylon::Graphics::Device device{g_deviceConfig};
@@ -45,9 +52,14 @@ TEST(NativeEngineTeardown, DisposeDrainsInFlightAsyncTask)
     };
 
     Babylon::AppRuntime runtime{options};
+    const auto finishFrame = gsl::finally([&] { device.FinishRenderingCurrentFrame(); });
+    // Releases the task on every exit path before the runtime is destroyed, so a failed check
+    // can't leave the engine's drain waiting on it.
+    const auto releaseTask = gsl::finally([] { Babylon::Plugins::NativeEngineDisposeDrainTestReleaseTask(); });
 
     // Create a native engine and schedule the in-flight tracked task.
-    runtime.Dispatch([&device](Napi::Env env) {
+    auto scheduled = std::make_shared<std::promise<void>>();
+    runtime.Dispatch([&device, scheduled](Napi::Env env) {
         device.AddToJavaScript(env);
         Babylon::Plugins::NativeEngine::Initialize(env);
 
@@ -55,34 +67,30 @@ TEST(NativeEngineTeardown, DisposeDrainsInFlightAsyncTask)
         auto engine = nativeObject.Get("Engine").As<Napi::Function>().New({});
         env.Global().Set("_testEngine", engine);
         engine.Get("_disposeDrainTestSchedule").As<Napi::Function>().Call(engine, {});
+        scheduled->set_value();
     });
 
-    // Wait until the task is actually in flight (running on the threadpool).
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-    while (!Babylon::Plugins::NativeEngineDisposeDrainTestTaskStarted() && std::chrono::steady_clock::now() < deadline)
-    {
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    ASSERT_TRUE(Babylon::Plugins::NativeEngineDisposeDrainTestTaskStarted())
+    // The task state is process-wide; read it only after this test's schedule reset it.
+    ASSERT_EQ(scheduled->get_future().wait_for(std::chrono::seconds{30}), std::future_status::ready);
+    ASSERT_TRUE(Babylon::Plugins::NativeEngineDisposeDrainTestWaitForTaskStarted(30000))
         << "async task never started; cannot exercise the teardown drain";
-    ASSERT_FALSE(Babylon::Plugins::NativeEngineDisposeDrainTestTaskFinished())
-        << "async task finished before dispose; increase the task delay";
 
-    // Dispose the engine on the JS thread while the task is in flight. With the drain in place,
-    // dispose() blocks until the task completes before returning.
-    std::promise<void> disposed;
-    runtime.Dispatch([&disposed](Napi::Env env) {
+    // Dispose the engine on the JS thread while the task is held in flight.
+    auto disposed = std::make_shared<std::promise<void>>();
+    runtime.Dispatch([disposed](Napi::Env env) {
         auto engine = env.Global().Get("_testEngine").As<Napi::Object>();
         engine.Get("dispose").As<Napi::Function>().Call(engine, {});
-        disposed.set_value();
+        disposed->set_value();
     });
-    disposed.get_future().wait();
 
-    // If Dispose drained the in-flight task, it has finished by the time dispose() returned.
-    EXPECT_TRUE(Babylon::Plugins::NativeEngineDisposeDrainTestTaskFinished())
+    ASSERT_TRUE(Babylon::Plugins::NativeEngineDisposeDrainTestWaitForDisposeStarted(30000));
+    EXPECT_FALSE(Babylon::Plugins::NativeEngineDisposeDrainTestWaitForDisposeReturned(250))
         << "NativeEngine::Dispose returned while an async task was still in flight (drain missing)";
 
-    device.FinishRenderingCurrentFrame();
+    Babylon::Plugins::NativeEngineDisposeDrainTestReleaseTask();
+    ASSERT_EQ(disposed->get_future().wait_for(std::chrono::seconds{30}), std::future_status::ready);
+    EXPECT_TRUE(Babylon::Plugins::NativeEngineDisposeDrainTestTaskFinishedBeforeDisposeReturned())
+        << "NativeEngine::Dispose returned while an async task was still in flight (drain missing)";
 }
 
 #ifdef HAS_SHADER_COMPILER

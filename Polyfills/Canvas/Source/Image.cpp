@@ -121,6 +121,10 @@ namespace Babylon::Polyfills::Internal
         m_imageContainer = bimg::imageParse(&allocator, buffer.data(), static_cast<uint32_t>(buffer.size_bytes()), bimg::TextureFormat::Count, bx::ErrorIgnore{});
         if (m_imageContainer != nullptr)
         {
+            m_imageContainer = Graphics::Require2DImage(m_imageContainer);
+        }
+        if (m_imageContainer != nullptr)
+        {
             m_imageContainer = Graphics::NormalizePngImage(allocator, m_imageContainer);
             if (m_imageContainer != nullptr && m_imageContainer->m_format != bimg::TextureFormat::RGBA8)
             {

@@ -14,6 +14,28 @@ namespace Babylon::Graphics
         };
     }
 
+    void DeviceImpl::RetainDevice(DeviceT device)
+    {
+        if (device != nullptr)
+        {
+            device->retain();
+        }
+    }
+
+    bool DeviceImpl::ReleaseDevice(DeviceT device)
+    {
+        if (device == nullptr)
+        {
+            return false;
+        }
+
+        // retainCount only overcounts (the system caches its devices), so 1 means the device's
+        // reference is the last one.
+        const bool last = device->retainCount() == 1;
+        device->release();
+        return last;
+    }
+
     void DeviceImpl::ResizeRenderSurface(WindowT window, uint32_t width, uint32_t height)
     {
         // The window is the CAMetalLayer we render into. Resize its drawable to

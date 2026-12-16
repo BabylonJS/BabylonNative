@@ -16,6 +16,43 @@ with `UseMultiToolTask=true`. Debug info uses `/Z7` (embedded in each object fil
 and precompiled headers are disabled, because ccache can't cache `/Zi` or PCH compiles.
 The Hermes and Android jobs in `nightly.yml` also use ccache, kept with the Azure
 `Cache@2` task and restored from the job's previous run.
+The Android jobs in `ci.yml` also cache Gradle's downloaded dependencies
+(`~/.gradle/caches/modules-2`) with the same policy. The cache reduces how often the jobs
+download from Maven Central and hit its rate limit, but doesn't prevent it: the first run
+after the key changes, an evicted cache, or dependencies missing from a fallback cache still
+download from Maven. The JavaScript engines share one cache, keyed on the Playground and
+JsRuntimeHost test Gradle files and Gradle wrapper properties; the NativeWebGPU job only
+restores it.
+
+`.github/workflows/binary-size.yml` reports how a PR changes three Playground binaries:
+the Win32 x64 D3D11 (Chakra) `RelWithDebInfo` executable, the Android arm64-v8a
+(V8) `libBabylonNativeEmbedding.so` from the release APK, and a stripped Linux x64
+Clang JavaScriptCore OpenGL `RelWithDebInfo` CI build. Each job builds the PR's merge
+base and then its head. The Win32 build is configured like `Win32_x64_D3D11` plus `/MAP`;
+the Android and Linux builds use the same arguments as `Android_Ubuntu_V8` and
+`Ubuntu_Clang_JSC`, respectively. All jobs restore their matching CI ccache, and
+Android also restores the shared Gradle dependency cache, so keep their build settings
+and cache keys in sync with the regular CI jobs. The Android job clears the native
+CMake state before each side so cached option values from the base cannot affect the
+head; the Linux job reconfigures from a fresh CMake cache. Compiler outputs remain
+available to ccache, and the head builds incrementally from the base build tree.
+
+`.github/scripts/binary-size.ps1` compares PE or ELF file and section sizes. Win32
+linker maps attribute changes to static libraries and symbols. Android and Linux keep
+an unstripped copy outside the report for symbol attribution. Android reports the
+stripped size from the release APK; Linux reports a stripped CI build and uses GNU
+binutils, while Android uses the NDK's LLVM tools. Reports go to each job summary and
+to the `binary-size`, `binary-size-android-arm64` and `binary-size-linux-x64`
+artifacts. A change of 1% or 64 KiB gets a notice; growth or shrinkage of 5% or 1 MiB
+gets a warning. The check is advisory and never fails because of a size change. The
+Win32 and Linux CI
+configurations turn on `BX_CONFIG_DEBUG` and `BABYLON_DEBUG_TRACE`, so read their
+deltas rather than the absolute sizes. The Win32 and Android jobs can also be run
+manually (`workflow_dispatch`) to compare any two commits; Linux runs only for pull
+requests. `.github/scripts/test-binary-size-elf.ps1` builds a tiny changed-symbol
+fixture with the NDK compiler and verifies that case-distinct ELF symbol labels remain
+separate in the rendered report. `.github/scripts/test-binary-size-linux.ps1` verifies
+extensionless ELF reporting with GNU binutils and runs in the Linux size job.
 
 Hermes jobs free disk space before building by removing unused hosted-runner
 toolchains through `.github/scripts/free-disk-space.ps1`. This applies to
@@ -41,7 +78,7 @@ successful run's packages. The packaged nightly job uploads error pictures on
 failure; all Win32 jobs upload crash dumps and associated binaries on failure.
 Other configurations retain their pipeline logs without artifact uploads.
 
-Sanitizer builds (Win32 x64 V8 D3D11 and macOS) run only in the Azure Pipelines
+Sanitizer builds (Win32 x64 V8 D3D11, macOS and Linux) run only in the Azure Pipelines
 `nightly-extended.yml` pipeline, scheduled at 01:00 UTC Tuesday through Saturday
 (after `nightly.yml`), or when that pipeline is run manually. Nothing consumes its
 artifacts, so sanitizer failures don't block the Babylon.js nightly packages.
@@ -52,6 +89,22 @@ the visual validation tests then run in parallel jobs (4 by default, set by the
 rendered pictures on success or failure, and error pictures, crash dumps and
 associated binaries on failure, with the job number appended to the artifact name.
 The macOS sanitizer job retains its UnitTests core-dump upload on failure.
+On Linux, `Linux_UnitTests_Sanitizers` runs UnitTests under AddressSanitizer and
+UndefinedBehaviorSanitizer with JavaScriptCore, and `Linux_UnitTests_ThreadSanitizer`
+runs them under ThreadSanitizer with QuickJS, both with OpenGL on Mesa's software
+renderer. The `ENABLE_THREAD_SANITIZER` CMake option (default `OFF`, Clang and GCC
+only) builds Babylon Native and its JsRuntimeHost dependency with `-fsanitize=thread`;
+it can't be combined with `ENABLE_SANITIZERS`. The TSan job uses QuickJS because the system
+JavaScriptCore is not instrumented, and its signal-based thread suspension during
+garbage collection deadlocks intermittently under TSan.
+
+`JavaScript.RepeatedSceneLoadUnloadReleasesGraphicsResources` complements the exit-time
+LeakSanitizer check by creating, rendering and disposing the same representative scene
+repeatedly in one process on a shared engine. After warm-up, every cycle must return bgfx's
+live buffer, framebuffer, program, shader, texture, uniform and vertex-layout counts, plus
+bgfx's texture and render-target memory estimates, to the same baseline. These counters cover
+resources tracked by bgfx; they do not measure the JavaScript heap, general native heap
+allocations or allocations retained internally by a graphics driver.
 
 CI validation is composed of 3 main parts:
 - The test datas
@@ -84,28 +137,34 @@ Those images are accessible here : [https://github.com/BabylonJS/Babylon.js/tree
 If a new scene to test is added in the json file, a new reference must be added to babylonjs repo.
 If a new feature or a bug fix makes the reference image different, it must also be updated.
 
-# ValidationTests app
+# Playground validation mode
 
-To make it simple, the playground app initialize the engine and runs `Apps\Playground\Scripts\validation_native.js`.
+The desktop workflows initialize the engine through the Playground and run
+`Apps\Playground\Scripts\validation_native.js`.
 That js script is responsible for loading the json, running each test PG, make the screen capture and compare images.
 When completed, the executable returns a value (0 for success, any other value for failure) that is used by the pipeline to determine the build success.
 
 ## The app executable
 
-It's very similar to the playground app: 
+The Playground's validation mode:
 - creates a window
-- initialize engine and JS standard components
-- initialize validation JS components
-- loads and `validation_native.js`
+- initializes the engine and JS standard components
+- initializes validation JS components
+- loads `validation_native.js`
 - returns a value depending on success
 
 The validation JS components are function needed for the execution of the validation script.
 It adds features like loading and saving .png from a byte array, asks the renderer to do a screen shot, get working directories and exiting the app.
-These features are multiplatform and the code can be found here : `Apps\ValidationTests\Shared\TestUtils.h`
+These features are multiplatform and the code can be found under
+`Plugins/TestUtils/Source`.
 
 ## The test script
 
-The native runner reuses its engine between scenes. Cleanup disables reverse depth
+The native runner reuses its engine between scenes, while the browser harness keeps one page
+and creates and disposes an engine for every test; page globals such as the Draco defaults
+persist in both. After every test, cleanup disposes every scene left on the engine,
+releases every texture still in the engine's texture cache (except the engine's own
+placeholder textures), and restores the Draco decoder and encoder defaults. It also disables reverse depth
 and explicitly restores the native `LEQUAL` depth comparison with
 `engine.setDepthFunctionToLessOrEqual()`, along with resetting stencil and scissor state.
 
@@ -118,8 +177,8 @@ The number of different pixels is parametrized by the variable `errorRatio`. The
 
 # The platform integration
 
-Before being able to run the validationtests App, the build must succeed at building the platform. Any syntax error, warning, linking issue,... will result in a failure.
-To be successful, the build must be able to generate all executable for all platforms and run the validationTest for supported ones.
+Before running the Playground validation mode, the build must succeed at building the platform. Any syntax error, warning, linking issue,... will result in a failure.
+To be successful, the build must be able to generate all executables for all platforms and run Playground validation for supported ones.
 Integration for the various platform can be tricky and is very specific to the platform. 
 It's possible to open a window and have an openGL or Direct3D with a headless server.
 For Apple platforms and Metal, it's was not possible to do the same.
@@ -130,51 +189,33 @@ under `.github/workflows/`. Nightly build and test steps are defined in
 
 ## Win32
 
-By far the simplest CI tests. Runs the feshly built executable in the working directory.
+By far the simplest CI tests. Runs the freshly built executable in the working directory.
 On Win32, the engine-variant jobs run visual validation (`validation_native.js`) only with V8 (`Win32_x64_V8_D3D11` in PR CI and the Win32 sanitizer validation jobs in `nightly-extended.yml`), so results don't depend on engine-specific behavior. The existing packaged `Nightly` job also runs visual validation. The Chakra, JSI, Hermes and QuickJS jobs still build and run UnitTests and ModuleLoadTest; sanitizer jobs skip ModuleLoadTest.
 ```shell
-    cd buildWin32_x64\Apps\ValidationTests
-    cd Release
-    ValidationTests
+    cd build\Win32_x64_V8\Apps\Playground\RelWithDebInfo
+    Playground --test-timeout=120 app:///Scripts/validation_native.js
 ```
 Results and Errors directory are used for the Artifacts (see below).
 
 ## Linux
 
-Almost the same as win32 but the headles  display has to be configured:
+Almost the same as Win32, but the headless display has to be configured:
 ```shell
-    export DISPLAY=:99
-    Xvfb :99 -screen 0 1600x900x24 &
-    sleep 3
-    cd build/Apps/ValidationTests
-    ./ValidationTests
-```
-The `sleep 3` command lets Xvfb finish initializing before running the command. 3 seconds is an arbitraty value.
-
-## Android (WIP)
-
-The tests are performed in a virtual machine aka Android Emulator. First thing to do is to create and start it:
-```shell
-    echo "no" | $ANDROID_HOME/tools/bin/avdmanager create avd -n test_android_emulator -k 'system-images;android-27;google_apis;x86' --force
-    nohup $ANDROID_HOME/emulator/emulator -avd test_android_emulator -no-snapshot -skin 600x400 > /dev/null 2>&1 & $ANDROID_HOME/platform-tools/adb wait-for-device shell 'while [[ -z $(getprop sys.boot_completed | tr -d '\r') ]]; do sleep 1; done; input keyevent 82'
+    cd build/Linux/Apps/Playground
+    xvfb-run --auto-servernum ./Playground --test-timeout=120 \
+        app:///Scripts/validation_native.js
 ```
 
-Then, we can install the validationTests .apk and launch the activity:
-```shell
-    adb install -t -g Apps/ValidationTests/Android/app/build/outputs/apk/debug/app-debug.apk
-    adb shell am start -n com.android.babylonnative.validationtests/com.android.babylonnative.validationtests.ValidationTestsActivity
-```
+The Clang/JavaScriptCore OpenGL and Vulkan jobs run the full set of automatically selected
+Playground validation tests under Xvfb. The Vulkan job selects Mesa lavapipe through
+`VK_ICD_FILENAMES` and activates the `linux-vulkan-lavapipe` validation profile;
+tests with a documented profile exclusion in `config.json` are skipped, while the
+rest use the shared reference images and thresholds.
 
-As the Emulator runs as a separate process, it's important to wait for the activity to stop:
-```shell
-    while [[ $(adb shell pidof com.android.babylonnative.validationtests) -ge 1 ]]; do sleep 1; done;
-```
+## Android
 
-As the validation images are stored in the Emulator, it's mandatory to pull back the resulting datas so we can build the artifact.
-
-```shell
-    adb exec-out run-as com.android.babylonnative.validationtests tar c cache/ > Captures/cache.tar
-```
+Android PR CI builds and runs the JsRuntimeHost unit-test applications in an emulator.
+It does not currently run Playground visual validation.
 
 ## Artifacts
 

@@ -1174,7 +1174,6 @@
         },
         {
             "title": "Node Geometry - Building generator",
-            "workarounds": ["leak-cleanup"],
             "playgroundId": "#7RWIUU#29",
             "referenceImage": "nodeGeometryBuildingGenerator.png"
         },
@@ -1500,19 +1499,16 @@
         },
         {
             "title": "Draco Mesh Compression (decodeMeshAsync, numWorkers = 1)",
-            "workarounds": ["leak-cleanup"],
             "playgroundId": "#22MFU2#77",
             "referenceImage": "draco.png"
         },
         {
             "title": "Draco Mesh Compression (decodeMeshToGeometryAsync, numWorkers = 0)",
-            "workarounds": ["leak-cleanup"],
             "playgroundId": "#22MFU2#78",
             "referenceImage": "draco.png"
         },
         {
             "title": "Draco Mesh Compression (decodeMeshToGeometryAsync, numWorkers = 1)",
-            "workarounds": ["leak-cleanup"],
             "playgroundId": "#22MFU2#78",
             "replace": "numWorkers = 0, numWorkers = 1",
             "referenceImage": "draco.png"
@@ -1521,12 +1517,10 @@
             "title": "Draco Mesh Compression (fallback)",
             "playgroundId": "#22MFU2#75",
             "replace": "numWorkers = 0, numWorkers = 1",
-            "referenceImage": "draco.png",
-            "workarounds": ["leak-cleanup"]
+            "referenceImage": "draco.png"
         },
         {
             "title": "Draco Decoder",
-            "workarounds": ["leak-cleanup"],
             "playgroundId": "#22MFU2#82",
             "referenceImage": "draco.png"
         },
@@ -1599,8 +1593,7 @@
         {
             "title": "GLTF Serializer KHR gpu instancing",
             "playgroundId": "#1Q2BWN#10",
-            "referenceImage": "glTFSerializerKhrGpuInstancing.png",
-            "workarounds": ["leak-cleanup"]
+            "referenceImage": "glTFSerializerKhrGpuInstancing.png"
         },
         {
             "title": "GLTF Serializer KHR punctual light, left-handed",
@@ -2187,7 +2180,9 @@
             "title": "Prepass SSAO + shadow only",
             "playgroundId": "#1KF7V1#55",
             "renderCount": 10,
-            "referenceImage": "prepass-ssao-shadow-only.png"
+            "referenceImage": "prepass-ssao-shadow-only.png",
+            "excludedValidationProfiles": ["linux-vulkan-lavapipe"],
+            "reason": "Vulkan: Mesa 26.2.4 lavapipe renders black pixels and exceeds the threshold; passes on Mesa 25.2.8 lavapipe and NVIDIA Vulkan: https://github.com/BabylonJS/BabylonNative/issues/2213"
         },
         {
             "title": "Prepass SSAO + highlight layer",
@@ -3017,7 +3012,8 @@
             "renderCount": 15,
             "referenceImage": "voxelShadowsRightHanded.png",
             "excludedGraphicsApis": ["D3D11"],
-            "reason": "D3D11: removes the device (DXGI_ERROR_DEVICE_REMOVED) on the WARP software rasterizer of GPU-less CI runners, which strands every later test in the process; passes on hardware D3D11."
+            "excludedValidationProfiles": ["linux-vulkan-lavapipe"],
+            "reason": "D3D11: removes the device (DXGI_ERROR_DEVICE_REMOVED) on the WARP software rasterizer of GPU-less CI runners, which strands every later test in the process; passes on hardware D3D11. Vulkan: Linux lavapipe omits the expected voxel/contact shadows; passes on NVIDIA Vulkan: https://github.com/BabylonJS/BabylonNative/issues/2205"
         },
         {
             "title": "IBL Voxel Shadowing Left-Handed",
@@ -3025,7 +3021,8 @@
             "renderCount": 15,
             "referenceImage": "voxelShadowsLeftHanded.png",
             "excludedGraphicsApis": ["D3D11"],
-            "reason": "D3D11: removes the device (DXGI_ERROR_DEVICE_REMOVED) on the WARP software rasterizer of GPU-less CI runners, which strands every later test in the process; passes on hardware D3D11."
+            "excludedValidationProfiles": ["linux-vulkan-lavapipe"],
+            "reason": "D3D11: removes the device (DXGI_ERROR_DEVICE_REMOVED) on the WARP software rasterizer of GPU-less CI runners, which strands every later test in the process; passes on hardware D3D11. Vulkan: Linux lavapipe omits the expected voxel/contact shadows; passes on NVIDIA Vulkan: https://github.com/BabylonJS/BabylonNative/issues/2205"
         },
         {
             "title": "IBL Screen-space Shadowing Left-Handed",
@@ -3307,6 +3304,8 @@
             "playgroundId": "#Z6QI9V#2",
             "errorRatio": 0.5,
             "referenceImage": "framegraph-geometry-renderers-normals.png",
+            "excludedValidationProfiles": ["linux-vulkan-lavapipe"],
+            "reason": "Vulkan: Linux lavapipe produces sparse striped normal corruption; passes on NVIDIA Vulkan: https://github.com/BabylonJS/BabylonNative/issues/2206",
             "requiredNativeCaps": ["CAPS_INTEGER_COLOR_ATTACHMENTS", "COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {

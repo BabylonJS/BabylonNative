@@ -15,6 +15,7 @@ set(TEST_ASSETS
     "tests.externalTexture.layerCount.js"
     "tests.externalTexture.msaa.js"
     "tests.externalTexture.render.js"
+    "tests.javaScript.repeatedSceneLoadUnload.js"
     "tests.javaScript.all.js"
     "tests.shaderCache.basicScene.js"
     "tests.shaderCompilation.comprehensiveGLSL.js")
@@ -33,10 +34,9 @@ set(PACKAGED_TEST_ASSETS
 file(GLOB TEST_SCRIPTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/JavaScript/src/*.ts")
 set_source_files_properties(${TEST_SCRIPTS} PROPERTIES HEADER_FILE_ONLY TRUE)
 
-find_program(BABYLON_NATIVE_TESTS_NPM_EXECUTABLE NAMES npm.cmd npm REQUIRED)
 add_custom_command(
     OUTPUT ${TEST_ASSETS}
-    COMMAND "${BABYLON_NATIVE_TESTS_NPM_EXECUTABLE}" run build -- --output-path "${TEST_ASSET_DIRECTORY}" --no-output-compare-before-emit
+    COMMAND "${NPM_EXECUTABLE}" run build -- --output-path "${TEST_ASSET_DIRECTORY}" --no-output-compare-before-emit
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/JavaScript"
     MAIN_DEPENDENCY "${CMAKE_CURRENT_SOURCE_DIR}/JavaScript/src/tests.javaScript.all.ts"
     DEPENDS ${TEST_SCRIPTS}
@@ -63,6 +63,7 @@ set(SOURCES
     "Source/Tests.ExternalTexture.Msaa.cpp"
     "Source/Tests.ExternalTexture.Render.cpp"
     "Source/Tests.JavaScript.cpp"
+    "Source/Tests.JavaScript.ResourceLeaks.cpp"
     "Source/Tests.NativeEngine.InstanceData.cpp"
     "Source/Tests.NativeEngine.ImageFormats.cpp"
     "Source/Tests.NativeEngine.IntegerClear.cpp"
@@ -84,6 +85,7 @@ set(SOURCES
     "Source/Tests.ShaderCache.TransformFeedback.cpp"
     "Source/Tests.ShaderCompilation.cpp"
     "Source/Tests.ShaderCompilation.FragCoord.cpp"
+    "Source/Tests.Shutdown.cpp"
     "Source/Tests.UniformPadding.cpp"
     "Source/Helpers.h"
     "Source/DeviceImplTestAccess.h"
@@ -109,6 +111,7 @@ endif()
 
 if(GRAPHICS_API STREQUAL "Metal")
     set(SOURCES ${SOURCES}
+        "Source/Tests.Device.Metal.mm"
         "Source/Tests.ExternalTexture.Metal.cpp")
 endif()
 
@@ -118,6 +121,10 @@ if(APPLE)
         set(ADDITIONAL_COMPILE_DEFINITIONS
             PRIVATE USE_NOOP_METAL_DEVICE
             PRIVATE SKIP_EXTERNAL_TEXTURE_TESTS)
+    elseif(BABYLON_NATIVE_TESTS_RUN_METAL_EXTERNAL_TEXTURE_ARRAYS)
+        set(ADDITIONAL_COMPILE_DEFINITIONS
+            PRIVATE SKIP_EXTERNAL_TEXTURE_TESTS
+            PRIVATE RUN_EXTERNAL_TEXTURE_ARRAY_TESTS)
     endif()
     find_library(JAVASCRIPTCORE_LIBRARY JavaScriptCore)
     set(ADDITIONAL_LIBRARIES PRIVATE ${JAVASCRIPTCORE_LIBRARY})
@@ -233,17 +240,24 @@ if(GRAPHICS_API STREQUAL "OpenGL")
     # pins bgfx to ES 3.0 (BGFX_CONFIG_RENDERER_OPENGLES=30).
     # See https://github.com/BabylonJS/BabylonNative/issues/1809.
     #
-    # Device loss: the test creates textures on a device handle while bgfx is torn down. On
-    # OpenGL the "device" is a context bgfx created, and a bare context carries no display or
-    # surface, so Helpers::CreateDevice cannot make one current to allocate against.
-    # See https://github.com/BabylonJS/BabylonNative/issues/1810.
-    #
     # Flipped sampling: the sampler and texture row flips these tests cover only run on
     # top-left-origin backends; GLSL samples in GL's native bottom-left orientation.
+    #
+    # Layer views: sampling one layer of an imported array through a sampler2D needs a texture
+    # view, which bgfx does not create for imported textures on the ES 3.0 renderer, so the
+    # layer renders black.
+    # See https://github.com/BabylonJS/BabylonNative/issues/2187.
     target_compile_definitions(UnitTests PRIVATE
+        BABYLON_NATIVE_GRAPHICS_API_OPENGL
         SKIP_MULTISAMPLE_TESTS
-        SKIP_DEVICE_LOSS_TESTS
-        SKIP_FLIPPED_SAMPLING_TESTS)
+        SKIP_FLIPPED_SAMPLING_TESTS
+        SKIP_EXTERNAL_TEXTURE_LAYER_VIEW_TESTS)
+endif()
+
+if(GRAPHICS_API STREQUAL "Metal")
+    # Device loss: the test needs Helpers::CreateDevice and Helpers::DestroyDevice, which do not
+    # have Metal implementations. See https://github.com/BabylonJS/BabylonNative/issues/2225.
+    target_compile_definitions(UnitTests PRIVATE SKIP_DEVICE_LOSS_TESTS)
 endif()
 
 add_test(NAME UnitTests COMMAND UnitTests)

@@ -52,9 +52,11 @@ namespace bgfx
 #include <vector>
 
 #ifdef BABYLON_NATIVE_NATIVEENGINE_TEST_HOOKS
-#include <atomic>
 #include <chrono>
-#include <thread>
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <mutex>
 #endif
 namespace Babylon
 {
@@ -537,6 +539,12 @@ namespace Babylon
                 throw std::runtime_error{"Failed to parse image."};
             }
 
+            image = Graphics::Require2DImage(image);
+            if (image == nullptr)
+            {
+                throw std::runtime_error{"Image is not a single 2D image."};
+            }
+
             image = Graphics::NormalizePngImage(allocator, image);
             if (image == nullptr)
             {
@@ -544,11 +552,6 @@ namespace Babylon
             }
 
             assert(image->m_offset == 0);
-            // bimg encodes "not a volume texture" as zero depth, so a 2D image reports
-            // m_depth == 0 rather than 1. Use isVolume rather than comparing m_depth.
-            assert(!bimg::isVolume(*image));
-            assert(image->m_numLayers == 1);
-            assert(!image->m_cubeMap);
 
             if (authoredMipCount != nullptr)
             {
@@ -1680,6 +1683,47 @@ namespace Babylon
         }
     }
 
+#ifdef BABYLON_NATIVE_NATIVEENGINE_TEST_HOOKS
+    // Test-only state for _disposeDrainTestSchedule. The scheduled task stays in flight until the
+    // test releases it, and Dispose on the scheduling engine records when its drain starts and returns.
+    struct DisposeDrainTestState
+    {
+        std::mutex Mutex{};
+        std::condition_variable Condition{};
+        const NativeEngine* Engine{};
+        bool TaskStarted{};
+        bool TaskReleased{};
+        bool TaskFinished{};
+        bool DisposeStarted{};
+        bool DisposeReturned{};
+        bool TaskFinishedBeforeDisposeReturned{};
+    };
+
+    static DisposeDrainTestState& GetDisposeDrainTestState()
+    {
+        static DisposeDrainTestState state{};
+        return state;
+    }
+
+    template<typename PredicateT>
+    static bool WaitForDisposeDrainTestState(uint32_t timeoutMilliseconds, PredicateT predicate)
+    {
+        auto& state = GetDisposeDrainTestState();
+        std::unique_lock lock{state.Mutex};
+        return state.Condition.wait_for(lock, std::chrono::milliseconds{timeoutMilliseconds}, [&state, &predicate]() { return predicate(state); });
+    }
+
+    static void UpdateDisposeDrainTestState(const std::function<void(DisposeDrainTestState&)>& update)
+    {
+        auto& state = GetDisposeDrainTestState();
+        {
+            std::scoped_lock lock{state.Mutex};
+            update(state);
+        }
+        state.Condition.notify_all();
+    }
+#endif
+
     NativeEngine::~NativeEngine()
     {
         Dispose();
@@ -1691,9 +1735,27 @@ namespace Babylon
 
         m_cancellationSource->cancel();
 
+#ifdef BABYLON_NATIVE_NATIVEENGINE_TEST_HOOKS
+        bool disposeDrainTestEngine{};
+        UpdateDisposeDrainTestState([this, &disposeDrainTestEngine](DisposeDrainTestState& state) {
+            disposeDrainTestEngine = state.Engine == this;
+            state.DisposeStarted = state.DisposeStarted || disposeDrainTestEngine;
+        });
+#endif
+
         // Cancellation doesn't stop work already running on a threadpool thread, so wait for
         // any in-flight graphics tasks to finish before teardown frees the resources they use.
         m_asyncTaskTracker->Wait();
+
+#ifdef BABYLON_NATIVE_NATIVEENGINE_TEST_HOOKS
+        if (disposeDrainTestEngine)
+        {
+            UpdateDisposeDrainTestState([](DisposeDrainTestState& state) {
+                state.Engine = nullptr;
+                state.DisposeReturned = true;
+            });
+        }
+#endif
     }
 
     NativeEngine::AsyncTaskTracker::Scope::Scope(std::shared_ptr<AsyncTaskTracker> tracker)
@@ -5041,19 +5103,28 @@ void main() {
     }
 
 #ifdef BABYLON_NATIVE_NATIVEENGINE_TEST_HOOKS
-    static std::atomic<bool> s_disposeDrainTestTaskStarted{false};
-    static std::atomic<bool> s_disposeDrainTestTaskFinished{false};
-
     void NativeEngine::DisposeDrainTestSchedule(const Napi::CallbackInfo&)
     {
-        static constexpr auto TEST_TASK_DELAY = std::chrono::milliseconds{500};
-        s_disposeDrainTestTaskStarted = false;
-        s_disposeDrainTestTaskFinished = false;
+        // Bounds the gate so a failed test can't leave the task, and the drain waiting on it, stuck.
+        static constexpr uint32_t MAX_GATE_MILLISECONDS{30000};
+
+        UpdateDisposeDrainTestState([this](DisposeDrainTestState& state) {
+            state.Engine = this;
+            state.TaskStarted = false;
+            state.TaskReleased = false;
+            state.TaskFinished = false;
+            state.DisposeStarted = false;
+            state.DisposeReturned = false;
+            state.TaskFinishedBeforeDisposeReturned = false;
+        });
         arcana::make_task(arcana::threadpool_scheduler, *m_cancellationSource,
             [asyncTaskScope{TrackAsyncTask()}]() {
-                s_disposeDrainTestTaskStarted = true;
-                std::this_thread::sleep_for(TEST_TASK_DELAY);
-                s_disposeDrainTestTaskFinished = true;
+                UpdateDisposeDrainTestState([](DisposeDrainTestState& state) { state.TaskStarted = true; });
+                WaitForDisposeDrainTestState(MAX_GATE_MILLISECONDS, [](const DisposeDrainTestState& state) { return state.TaskReleased; });
+                UpdateDisposeDrainTestState([](DisposeDrainTestState& state) {
+                    state.TaskFinished = true;
+                    state.TaskFinishedBeforeDisposeReturned = !state.DisposeReturned;
+                });
             });
     }
 #endif
@@ -5062,14 +5133,34 @@ void main() {
 #ifdef BABYLON_NATIVE_NATIVEENGINE_TEST_HOOKS
 namespace Babylon::Plugins
 {
-    bool NativeEngineDisposeDrainTestTaskStarted()
+    bool NativeEngineDisposeDrainTestWaitForTaskStarted(uint32_t timeoutMilliseconds)
     {
-        return ::Babylon::s_disposeDrainTestTaskStarted.load();
+        return ::Babylon::WaitForDisposeDrainTestState(timeoutMilliseconds, [](const auto& state) { return state.TaskStarted; });
+    }
+
+    bool NativeEngineDisposeDrainTestWaitForDisposeStarted(uint32_t timeoutMilliseconds)
+    {
+        return ::Babylon::WaitForDisposeDrainTestState(timeoutMilliseconds, [](const auto& state) { return state.DisposeStarted; });
+    }
+
+    bool NativeEngineDisposeDrainTestWaitForDisposeReturned(uint32_t timeoutMilliseconds)
+    {
+        return ::Babylon::WaitForDisposeDrainTestState(timeoutMilliseconds, [](const auto& state) { return state.DisposeReturned; });
+    }
+
+    void NativeEngineDisposeDrainTestReleaseTask()
+    {
+        ::Babylon::UpdateDisposeDrainTestState([](auto& state) { state.TaskReleased = true; });
     }
 
     bool NativeEngineDisposeDrainTestTaskFinished()
     {
-        return ::Babylon::s_disposeDrainTestTaskFinished.load();
+        return ::Babylon::WaitForDisposeDrainTestState(0, [](const auto& state) { return state.TaskFinished; });
+    }
+
+    bool NativeEngineDisposeDrainTestTaskFinishedBeforeDisposeReturned()
+    {
+        return ::Babylon::WaitForDisposeDrainTestState(0, [](const auto& state) { return state.TaskFinishedBeforeDisposeReturned; });
     }
 }
 #endif

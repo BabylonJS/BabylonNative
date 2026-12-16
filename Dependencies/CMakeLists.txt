@@ -89,6 +89,10 @@ if(NOT BGFX_CONFIG_MAX_FRAME_BUFFERS)
 endif()
 
 # These formats have neither browser image support nor Babylon.js texture loaders.
+set(BIMG_CONFIG_PARSE_3DL OFF)
+set(BIMG_CONFIG_PARSE_CLF OFF)
+set(BIMG_CONFIG_PARSE_CSP OFF)
+set(BIMG_CONFIG_PARSE_CUBE OFF)
 set(BIMG_CONFIG_PARSE_PIC OFF)
 set(BIMG_CONFIG_PARSE_PNM OFF)
 set(BIMG_CONFIG_PARSE_PSD OFF)

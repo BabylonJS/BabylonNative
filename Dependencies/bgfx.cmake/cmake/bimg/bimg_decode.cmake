@@ -19,6 +19,8 @@ file(
 	BIMG_DECODE_SOURCES #
 	${BIMG_DIR}/include/* #
 	${BIMG_DIR}/src/image_decode*.* #
+	${BIMG_DIR}/3rdparty/simple-svg/include/*.h #
+	${BIMG_DIR}/3rdparty/simple-svg/src/*.cpp #
 	#
 	${LOADPNG_SOURCES} #
 )
@@ -39,7 +41,8 @@ set_target_properties(bimg_decode PROPERTIES FOLDER "bgfx")
 target_include_directories(
 	bimg_decode
 	PUBLIC $<BUILD_INTERFACE:${BIMG_DIR}/include> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
-	PRIVATE ${LOADPNG_INCLUDE_DIR} #
+	PRIVATE ${BIMG_DIR}/3rdparty/simple-svg/include #
+			${LOADPNG_INCLUDE_DIR} #
 			${MINIZ_INCLUDE_DIR} #
 			${TINYEXR_INCLUDE_DIR} #
 )
