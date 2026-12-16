@@ -17,9 +17,11 @@
 #include <future>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -462,10 +464,43 @@ TEST(ShaderCompilation, UniformsAsLoopAndSwitchChildrenCompile)
 
 TEST(ShaderCompilation, CompileComprehensiveGLSL)
 {
-#if defined(BABYLON_NATIVE_GRAPHICS_API_VULKAN)
-    GTEST_SKIP() << "The shader declares 22 samplers across both stages, but bgfx's Vulkan backend shares 16 texture stages between them: "
-                    "https://github.com/BabylonJS/BabylonNative/issues/1877";
-#else
+    struct CompletionState
+    {
+        std::promise<void> ScriptIsDone;
+        std::promise<void> LoaderIsDrained;
+        std::promise<std::string> SceneIsReady;
+        bool SceneReported{};
+    };
+
+    struct CleanupWatchdog
+    {
+        explicit CleanupWatchdog(std::chrono::steady_clock::duration timeout)
+        {
+            auto completed = Completed.get_future();
+            Worker = std::thread{[completed = std::move(completed), timeout]() mutable {
+                if (completed.wait_for(timeout) == std::future_status::timeout)
+                {
+                    ADD_FAILURE() << "Timed out while disposing the comprehensive GLSL test";
+                    std::cout.flush();
+                    std::cerr.flush();
+                    std::quick_exit(EXIT_FAILURE);
+                }
+            }};
+        }
+
+        ~CleanupWatchdog()
+        {
+            Completed.set_value();
+            Worker.join();
+        }
+
+        CleanupWatchdog(const CleanupWatchdog&) = delete;
+        CleanupWatchdog& operator=(const CleanupWatchdog&) = delete;
+
+        std::promise<void> Completed;
+        std::thread Worker;
+    };
+
     Babylon::Graphics::Device device{g_deviceConfig};
 
     device.StartRenderingCurrentFrame();
@@ -473,17 +508,16 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
     Babylon::AppRuntime::Options options{};
 
     options.UnhandledExceptionHandler = [](const Napi::Error& error) {
-        std::cerr << "[Uncaught Error] " << Napi::GetErrorString(error) << std::endl;
+        std::cerr << "[Uncaught Error] " << error.Message() << std::endl
+                  << Napi::GetErrorString(error) << std::endl;
         std::quick_exit(1);
     };
 
     Babylon::AppRuntime runtime{options};
 
-    std::promise<void> scriptIsDone{};
-    std::promise<std::string> sceneIsReady{};
-    bool sceneReported{false};
+    auto completion = std::make_shared<CompletionState>();
 
-    runtime.Dispatch([&device, &sceneIsReady, &sceneReported](Napi::Env env) {
+    runtime.Dispatch([&device, completion](Napi::Env env) {
         device.AddToJavaScript(env);
 
         Babylon::Polyfills::Console::Initialize(env, [](const char* message, auto) {
@@ -492,14 +526,25 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
         Babylon::Polyfills::Window::Initialize(env);
         Babylon::Plugins::NativeEngine::Initialize(env);
 
+        env.Global().Set("setSceneDisposer",
+            Napi::Function::New(
+                env, [](const Napi::CallbackInfo& info) {
+                    if (info.Length() != 1 || !info[0].IsFunction())
+                    {
+                        throw Napi::TypeError::New(info.Env(), "setSceneDisposer expects exactly one function.");
+                    }
+                    info.Env().Global().Set("disposeComprehensiveGLSL", info[0]);
+                },
+                "setSceneDisposer"));
+
         // Called with no argument once the scene is ready, or with the errors if the shader fails to compile.
         env.Global().Set("setSceneReady",
             Napi::Function::New(
-                env, [&sceneIsReady, &sceneReported](const Napi::CallbackInfo& info) {
-                    if (!std::exchange(sceneReported, true))
+                env, [completion](const Napi::CallbackInfo& info) {
+                    if (!std::exchange(completion->SceneReported, true))
                     {
                         const bool hasError = info.Length() > 0 && !info[0].IsUndefined() && !info[0].IsNull();
-                        sceneIsReady.set_value(hasError ? info[0].ToString().Utf8Value() : std::string{});
+                        completion->SceneIsReady.set_value(hasError ? info[0].ToString().Utf8Value() : std::string{});
                     }
                 },
                 "setSceneReady"));
@@ -508,14 +553,69 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
     Babylon::ScriptLoader loader{runtime};
     loader.LoadScript("app:///Assets/babylon.es5.js");
     loader.LoadScript("app:///Assets/tests.shaderCompilation.comprehensiveGLSL.js");
-    loader.Dispatch([&scriptIsDone](Napi::Env) {
-        scriptIsDone.set_value();
+    loader.Dispatch([completion](Napi::Env) {
+        completion->ScriptIsDone.set_value();
     });
 
-    scriptIsDone.get_future().get();
+    // ScriptLoader continuations borrow runtime, so do not time out this wait. The final dispatch
+    // is ordered after both loads; a following runtime turn ensures its callback wrapper completed.
+    completion->ScriptIsDone.get_future().get();
+    runtime.Dispatch([completion](Napi::Env) {
+        completion->LoaderIsDrained.set_value();
+    });
+    completion->LoaderIsDrained.get_future().get();
 
-    auto sceneIsReadyFuture = sceneIsReady.get_future();
-    while (sceneIsReadyFuture.wait_for(16ms) != std::future_status::ready)
+    auto sceneIsReadyFuture = completion->SceneIsReady.get_future();
+    struct DisposalState
+    {
+        std::promise<std::string> Finished;
+    };
+
+    auto disposeScene = [&device, &runtime]() {
+        auto disposal = std::make_shared<DisposalState>();
+        auto finishedFuture = disposal->Finished.get_future();
+        CleanupWatchdog watchdog{30s};
+        runtime.Dispatch([disposal](Napi::Env env) {
+            try
+            {
+                auto global = env.Global();
+                auto disposer = global.Get("disposeComprehensiveGLSL");
+                if (!disposer.IsFunction())
+                {
+                    disposal->Finished.set_value("disposeComprehensiveGLSL was not set to a function");
+                    return;
+                }
+                disposer.As<Napi::Function>().Call(global, {});
+                disposal->Finished.set_value({});
+            }
+            catch (const Napi::Error& error)
+            {
+                disposal->Finished.set_value(Napi::GetErrorString(error));
+            }
+            catch (const std::exception& error)
+            {
+                disposal->Finished.set_value(error.what());
+            }
+            catch (...)
+            {
+                disposal->Finished.set_value("Unknown cleanup error");
+            }
+        });
+
+        while (finishedFuture.wait_for(0s) != std::future_status::ready)
+        {
+            // Scene rendering has stopped; pump host frames immediately so earlier runtime work
+            // and synchronous engine disposal can both drain before the callback completes. The
+            // watchdog remains active if either frame call blocks on an in-flight shader compile.
+            device.StartRenderingCurrentFrame();
+            device.FinishRenderingCurrentFrame();
+            finishedFuture.wait_for(1ms);
+        }
+        return finishedFuture.get();
+    };
+
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
+    while (sceneIsReadyFuture.wait_for(16ms) != std::future_status::ready && std::chrono::steady_clock::now() < deadline)
     {
         device.FinishRenderingCurrentFrame();
         device.StartRenderingCurrentFrame();
@@ -523,9 +623,15 @@ TEST(ShaderCompilation, CompileComprehensiveGLSL)
 
     device.FinishRenderingCurrentFrame();
 
+    const auto sceneIsReadyStatus = sceneIsReadyFuture.wait_for(0s);
+    const auto disposalError = disposeScene();
+
+    ASSERT_EQ(sceneIsReadyStatus, std::future_status::ready)
+        << "Timed out while compiling the comprehensive GLSL shaders"
+        << (disposalError.empty() ? "" : "\nCleanup error: " + disposalError);
+    EXPECT_TRUE(disposalError.empty()) << "Failed to dispose the comprehensive GLSL test: " << disposalError;
     const std::string compilationError = sceneIsReadyFuture.get();
     EXPECT_TRUE(compilationError.empty()) << compilationError;
-#endif
 }
 
 TEST(ShaderCompilation, ExistingVec4UniformArrayIsNotReshaped)
