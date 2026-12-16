@@ -79,6 +79,7 @@ jobs:
 
       - name: Initialize build metrics
         shell: pwsh
+        continue-on-error: true
         env:
           METRICS_JOB_NAME: ${{ steps.vars.outputs.solution_name }}-${{ inputs.graphics-api }}
         run: ./.github/scripts/build-metrics.ps1 Initialize -JobName "$env:METRICS_JOB_NAME"
@@ -116,10 +117,15 @@ jobs:
       #   The linker still produces PDBs.
       # - Precompiled headers (only used by the DirectXTK and glslang dependencies) are disabled;
       #   ccache can't cache them, and they don't speed up these single-config builds.
+      - name: Start configure metrics
+        id: configure-metrics-start
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Start -Phase Configure
+
       - name: Generate solution
         shell: cmd
         run: |
-          pwsh -NoProfile -File "%GITHUB_WORKSPACE%\.github\scripts\build-metrics.ps1" Start -Phase Configure
           cmake -G "Visual Studio 17 2022" ^
             -B build/${{ steps.vars.outputs.solution_name }} ^
             -A ${{ inputs.platform }} ^
@@ -137,23 +143,33 @@ jobs:
             -D BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON ^
             -D JSRUNTIMEHOST_NODE_API_TESTS=ON ^
             -D ENABLE_SANITIZERS=${{ steps.vars.outputs.sanitizer_flag }}
-          set "build_exit_code=%ERRORLEVEL%"
-          pwsh -NoProfile -File "%GITHUB_WORKSPACE%\.github\scripts\build-metrics.ps1" Stop -Phase Configure
-          set "metrics_exit_code=%ERRORLEVEL%"
-          if not "%build_exit_code%"=="0" exit /b %build_exit_code%
-          exit /b %metrics_exit_code%
+
+      - name: Stop configure metrics
+        if: ${{ always() && steps.configure-metrics-start.outcome == 'success' }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Stop -Phase Configure
+
+      - name: Reset compiler cache metrics
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 ResetCache
+
+      - name: Start build metrics
+        id: build-metrics-start
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Start -Phase Build
 
       - name: Build
         shell: cmd
-        run: |
-          ccache --zero-stats
-          pwsh -NoProfile -File "%GITHUB_WORKSPACE%\.github\scripts\build-metrics.ps1" Start -Phase Build
-          cmake --build build/${{ steps.vars.outputs.solution_name }} --config RelWithDebInfo ${{ steps.vars.outputs.build_target }} -- /m
-          set "build_exit_code=%ERRORLEVEL%"
-          pwsh -NoProfile -File "%GITHUB_WORKSPACE%\.github\scripts\build-metrics.ps1" Stop -Phase Build
-          set "metrics_exit_code=%ERRORLEVEL%"
-          if not "%build_exit_code%"=="0" exit /b %build_exit_code%
-          exit /b %metrics_exit_code%
+        run: cmake --build build/${{ steps.vars.outputs.solution_name }} --config RelWithDebInfo ${{ steps.vars.outputs.build_target }} -- /m
+
+      - name: Stop build metrics
+        if: ${{ always() && steps.build-metrics-start.outcome == 'success' }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Stop -Phase Build
 
       - name: Save ccache
         if: ${{ github.event_name == 'push' && success() }}
@@ -194,6 +210,7 @@ jobs:
       - name: Start test metrics
         id: test-metrics-start
         shell: pwsh
+        continue-on-error: true
         run: ./.github/scripts/build-metrics.ps1 Start -Phase Test
 
       # Visual validation runs only on V8 so results don't depend on engine-specific
@@ -226,6 +243,7 @@ jobs:
       - name: Pause test metrics
         if: ${{ always() && steps.test-metrics-start.outcome == 'success' }}
         shell: pwsh
+        continue-on-error: true
         run: ./.github/scripts/build-metrics.ps1 Stop -Phase Test
 
       - name: Upload Rendered Pictures (NativeWebGPU)
@@ -270,6 +288,7 @@ jobs:
       - name: Continue test metrics
         id: test-metrics-continue
         shell: pwsh
+        continue-on-error: true
         run: ./.github/scripts/build-metrics.ps1 Start -Phase Test
 
       - name: Unit Tests
@@ -308,15 +327,18 @@ jobs:
       - name: Stop test metrics
         if: ${{ always() && steps.test-metrics-continue.outcome == 'success' }}
         shell: pwsh
+        continue-on-error: true
         run: ./.github/scripts/build-metrics.ps1 Stop -Phase Test
 
       - name: Report build metrics
         if: ${{ always() }}
         shell: pwsh
+        continue-on-error: true
         run: ./.github/scripts/build-metrics.ps1 Finalize -BuildDirectory "build/${{ steps.vars.outputs.solution_name }}"
 
       - name: Upload build metrics
-        if: ${{ always() }}
+        if: ${{ always() && hashFiles('build-metrics.json') != '' }}
+        continue-on-error: true
         uses: actions/upload-artifact@v6
         with:
           name: build-metrics-${{ steps.vars.outputs.solution_name }}-${{ inputs.graphics-api }}-${{ inputs.nativewebgpu && 'NativeWebGPU' || 'NativeEngine' }}

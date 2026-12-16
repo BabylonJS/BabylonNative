@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Initialize', 'Start', 'Stop', 'Finalize')][string] $Action,
+    [Parameter(Mandatory)][ValidateSet('Initialize', 'ResetCache', 'Start', 'Stop', 'Finalize')][string] $Action,
     [string] $StateFile = $(Join-Path ($env:RUNNER_TEMP ?? (Get-Location)) 'build-metrics-state.json'),
     [string] $Phase,
     [string] $JobName,
@@ -73,32 +73,37 @@ function Get-BuildUsage($Path, $InitializedAt) {
     foreach ($entry in $stamps.GetEnumerator()) {
         if ($entry.Value.Contains('mkdir') -and $entry.Value.Contains('download') -and
             $entry.Value.download -ge $initialized) {
-            $fetch += @{
-                kind = 'fetchcontent'
-                start = $entry.Value.mkdir.ToUnixTimeMilliseconds()
-                end = $entry.Value.download.ToUnixTimeMilliseconds()
+            $start = [Math]::Max($entry.Value.mkdir.ToUnixTimeMilliseconds(), $initialized.ToUnixTimeMilliseconds())
+            $end = $entry.Value.download.ToUnixTimeMilliseconds()
+            if ($end -ge $start) {
+                $fetch += @{ kind = 'fetchcontent'; start = $start; end = $end }
             }
         }
     }
     @{ path = $path; bytes = $bytes; dependencyBytes = $dependencyBytes; fetch = $fetch }
 }
 
-function Get-CcacheStats {
+function Get-CcacheStats($CountersAvailable) {
     $ccache = Get-Command ccache -ErrorAction SilentlyContinue
-    if (!$ccache) { return @{ tool = $null; hits = $null; misses = $null; hitRatePercent = $null; sizeBytes = $null } }
+    if (!$ccache) {
+        return @{ tool = $null; countersAvailable = $false; hits = $null; misses = $null; hitRatePercent = $null; sizeBytes = $null }
+    }
     $raw = @{}
     foreach ($line in @(& $ccache.Source --print-stats 2>$null)) {
         if ($line -match '^(\S+)\s+(-?\d+)$') { $raw[$Matches[1]] = [long]$Matches[2] }
     }
-    if ($LASTEXITCODE -ne 0) { return @{ tool = 'ccache'; hits = $null; misses = $null; hitRatePercent = $null; sizeBytes = $null } }
+    if ($LASTEXITCODE -ne 0) {
+        return @{ tool = 'ccache'; countersAvailable = $false; hits = $null; misses = $null; hitRatePercent = $null; sizeBytes = $null }
+    }
     $hits = [long]($raw['direct_cache_hit'] ?? 0) + [long]($raw['preprocessed_cache_hit'] ?? 0)
     $misses = [long]($raw['cache_miss'] ?? 0)
     $requests = $hits + $misses
     @{
         tool = 'ccache'
-        hits = $hits
-        misses = $misses
-        hitRatePercent = if ($requests) { [Math]::Round(100.0 * $hits / $requests, 2) } else { $null }
+        countersAvailable = [bool]$CountersAvailable
+        hits = if ($CountersAvailable) { $hits } else { $null }
+        misses = if ($CountersAvailable) { $misses } else { $null }
+        hitRatePercent = if ($CountersAvailable -and $requests) { [Math]::Round(100.0 * $hits / $requests, 2) } else { $null }
         sizeBytes = if ($raw.Contains('cache_size_kibibyte')) { [long]$raw['cache_size_kibibyte'] * 1024L } else { $null }
     }
 }
@@ -133,6 +138,7 @@ if ($Action -eq 'Initialize') {
         initializedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
         dependencyLog = $dependencyLog
         npmLogs = if ($npmCache) { Join-Path $npmCache '_logs' } else { $null }
+        cacheStatsResetAtUtc = $null
         phases = @{}
     }
     if ($env:GITHUB_ENV) {
@@ -181,6 +187,16 @@ if (path) {
 }
 
 $state = Read-State
+if ($Action -eq 'ResetCache') {
+    $ccache = Get-Command ccache -ErrorAction SilentlyContinue
+    if (!$ccache) { throw 'ccache is unavailable; compiler cache counters were not reset.' }
+    & $ccache.Source --zero-stats
+    if ($LASTEXITCODE -ne 0) { throw "ccache --zero-stats failed with exit code $LASTEXITCODE." }
+    $state.cacheStatsResetAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+    Save-State $state
+    return
+}
+
 $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
 if ($Action -eq 'Start') {
     if (!$Phase) { throw '-Phase is required for Start.' }
@@ -277,7 +293,9 @@ foreach ($kind in @('fetchcontent', 'npm', 'gradle')) {
     else { $null }
 }
 
-$cache = Get-CcacheStats
+$cacheStatsResetAtUtc = if ($state.Contains('cacheStatsResetAtUtc')) { $state.cacheStatsResetAtUtc } else { $null }
+$cache = Get-CcacheStats ($null -ne $cacheStatsResetAtUtc)
+$cache['countersResetAtUtc'] = $cacheStatsResetAtUtc
 $phaseLabels = if ($PhaseProfile -eq 'Android') {
     [ordered]@{
         configure = 'Gradle project configuration (included in invocation timings)'
@@ -345,7 +363,7 @@ $artifactRow| $($phaseLabels.test) | $(Format-Duration $phases.test) |
 | Build directory | $(Format-Size $disk.bytes) |
 | Build directory _deps | $(Format-Size $disk.dependencyBytes) |
 
-FetchContent download time comes from CMake population stamps. Gradle measures dependency graph resolution; artifact download time is unavailable. Build-directory usage includes intermediates and is not a produced-binary size measurement.
+FetchContent download time comes from CMake population stamps. Gradle measures dependency graph resolution; artifact download time is unavailable. Compiler cache counters require a successful reset recorded by this job; cache size is independent. Build-directory usage includes intermediates and is not a produced-binary size measurement.
 
 "@
 if ($env:GITHUB_STEP_SUMMARY) { Write-Text $env:GITHUB_STEP_SUMMARY $summary -Append }

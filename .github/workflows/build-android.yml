@@ -88,6 +88,13 @@ jobs:
           restore-keys: |
             gradle-android-${{ runner.os }}-
 
+      - name: Reset compiler cache metrics
+        shell: pwsh
+        continue-on-error: true
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+        run: ./.github/scripts/build-metrics.ps1 ResetCache
+
       - name: Start build metrics
         id: build-metrics-start
         shell: pwsh
@@ -106,7 +113,6 @@ jobs:
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: |
-          ccache --zero-stats
           chmod +x gradlew
           ./gradlew assembleRelease \
             -PjsEngine=${{ inputs.js-engine }} \
@@ -131,7 +137,6 @@ jobs:
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: |
-          ccache --zero-stats
           chmod +x gradlew
           ./gradlew :BabylonNative:externalNativeBuildRelease \
             -PJSEngine=${{ inputs.js-engine }} \

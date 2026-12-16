@@ -48,6 +48,7 @@ jobs:
 
       - name: Initialize build metrics
         shell: pwsh
+        continue-on-error: true
         env:
           METRICS_JOB_NAME: ${{ inputs.cc }}-${{ inputs.js-engine }}-${{ inputs.graphics-api }}
         run: ./.github/scripts/build-metrics.ps1 Initialize -JobName "$env:METRICS_JOB_NAME"
@@ -83,6 +84,21 @@ jobs:
           restore-keys: |
             ccache-${{ inputs.cc }}-${{ inputs.js-engine }}-${{ inputs.graphics-api }}-${{ inputs.enable-sanitizers }}-
 
+      - name: Reset X11 compiler cache metrics
+        if: ${{ !inputs.nativewebgpu }}
+        shell: pwsh
+        continue-on-error: true
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+        run: ./.github/scripts/build-metrics.ps1 ResetCache
+
+      - name: Start X11 configure metrics
+        id: x11-configure-metrics-start
+        if: ${{ !inputs.nativewebgpu }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Start -Phase Configure
+
       - name: Configure X11
         if: ${{ !inputs.nativewebgpu }}
         env:
@@ -90,8 +106,6 @@ jobs:
           CCACHE_BASEDIR: ${{ github.workspace }}
           CCACHE_MAXSIZE: 500M
         run: |
-          pwsh -NoProfile -File "$GITHUB_WORKSPACE/.github/scripts/build-metrics.ps1" Start -Phase Configure
-          set +e
           cmake -G Ninja -B build/Linux \
             -D CMAKE_C_COMPILER_LAUNCHER=ccache \
             -D CMAKE_CXX_COMPILER_LAUNCHER=ccache \
@@ -108,10 +122,19 @@ jobs:
             -D JSRUNTIMEHOST_NODE_API_TESTS=ON \
             ${{ inputs.js-engine == 'Hermes' && '-D HERMES_UNICODE_LITE=ON -D HERMES_ALLOW_BOOST_CONTEXT=0' || '' }} \
             -D ENABLE_SANITIZERS=${{ inputs.enable-sanitizers && 'ON' || 'OFF' }} .
-          build_exit_code=$?
-          set -e
-          pwsh -NoProfile -File "$GITHUB_WORKSPACE/.github/scripts/build-metrics.ps1" Stop -Phase Configure
-          exit "$build_exit_code"
+
+      - name: Stop X11 configure metrics
+        if: ${{ always() && steps.x11-configure-metrics-start.outcome == 'success' }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Stop -Phase Configure
+
+      - name: Start X11 build metrics
+        id: x11-build-metrics-start
+        if: ${{ !inputs.nativewebgpu }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Start -Phase Build
 
       - name: Build X11
         if: ${{ !inputs.nativewebgpu }}
@@ -119,15 +142,13 @@ jobs:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
           CCACHE_BASEDIR: ${{ github.workspace }}
           CCACHE_MAXSIZE: 500M
-        run: |
-          ccache --zero-stats
-          pwsh -NoProfile -File "$GITHUB_WORKSPACE/.github/scripts/build-metrics.ps1" Start -Phase Build
-          set +e
-          ninja -C build/Linux
-          build_exit_code=$?
-          set -e
-          pwsh -NoProfile -File "$GITHUB_WORKSPACE/.github/scripts/build-metrics.ps1" Stop -Phase Build
-          exit "$build_exit_code"
+        run: ninja -C build/Linux
+
+      - name: Stop X11 build metrics
+        if: ${{ always() && steps.x11-build-metrics-start.outcome == 'success' }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Stop -Phase Build
 
       - name: Save ccache
         if: ${{ github.event_name == 'push' && success() }}
@@ -138,6 +159,21 @@ jobs:
 
       # The Linux Playground host has no Dawn code path, so compile and link
       # the plugin target directly.
+      - name: Reset NativeWebGPU compiler cache metrics
+        if: ${{ inputs.nativewebgpu }}
+        shell: pwsh
+        continue-on-error: true
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+        run: ./.github/scripts/build-metrics.ps1 ResetCache
+
+      - name: Start NativeWebGPU configure metrics
+        id: nativewebgpu-configure-metrics-start
+        if: ${{ inputs.nativewebgpu }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Start -Phase Configure
+
       - name: Configure NativeWebGPU
         if: ${{ inputs.nativewebgpu }}
         env:
@@ -145,9 +181,6 @@ jobs:
           CCACHE_BASEDIR: ${{ github.workspace }}
           CCACHE_MAXSIZE: 500M
         run: |
-          ccache --zero-stats
-          pwsh -NoProfile -File "$GITHUB_WORKSPACE/.github/scripts/build-metrics.ps1" Start -Phase Configure
-          set +e
           cmake -G Ninja -B build/Linux \
             -D JAVASCRIPTCORE_LIBRARY=/usr/lib/x86_64-linux-gnu/libjavascriptcoregtk-4.1.so \
             -D NAPI_JAVASCRIPT_ENGINE=${{ inputs.js-engine }} \
@@ -156,10 +189,19 @@ jobs:
             -D OpenGL_GL_PREFERENCE=GLVND \
             -D BABYLON_DEBUG_TRACE=ON \
             -D BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU=ON .
-          build_exit_code=$?
-          set -e
-          pwsh -NoProfile -File "$GITHUB_WORKSPACE/.github/scripts/build-metrics.ps1" Stop -Phase Configure
-          exit "$build_exit_code"
+
+      - name: Stop NativeWebGPU configure metrics
+        if: ${{ always() && steps.nativewebgpu-configure-metrics-start.outcome == 'success' }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Stop -Phase Configure
+
+      - name: Start NativeWebGPU build metrics
+        id: nativewebgpu-build-metrics-start
+        if: ${{ inputs.nativewebgpu }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Start -Phase Build
 
       - name: Build NativeWebGPU
         if: ${{ inputs.nativewebgpu }}
@@ -167,14 +209,13 @@ jobs:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
           CCACHE_BASEDIR: ${{ github.workspace }}
           CCACHE_MAXSIZE: 500M
-        run: |
-          pwsh -NoProfile -File "$GITHUB_WORKSPACE/.github/scripts/build-metrics.ps1" Start -Phase Build
-          set +e
-          ninja -C build/Linux NativeWebGPU JsRuntimeHostUnitTests UrlLibTests
-          build_exit_code=$?
-          set -e
-          pwsh -NoProfile -File "$GITHUB_WORKSPACE/.github/scripts/build-metrics.ps1" Stop -Phase Build
-          exit "$build_exit_code"
+        run: ninja -C build/Linux NativeWebGPU JsRuntimeHostUnitTests UrlLibTests
+
+      - name: Stop NativeWebGPU build metrics
+        if: ${{ always() && steps.nativewebgpu-build-metrics-start.outcome == 'success' }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Stop -Phase Build
 
       - name: Enable Core Dump
         if: ${{ !inputs.nativewebgpu }}
@@ -197,6 +238,7 @@ jobs:
       - name: Start test metrics
         id: test-metrics-start
         shell: pwsh
+        continue-on-error: true
         run: ./.github/scripts/build-metrics.ps1 Start -Phase Test
 
       - name: Validation Tests
@@ -279,17 +321,20 @@ jobs:
       - name: Stop test metrics
         if: ${{ always() && steps.test-metrics-start.outcome == 'success' }}
         shell: pwsh
+        continue-on-error: true
         run: ./.github/scripts/build-metrics.ps1 Stop -Phase Test
 
       - name: Report build metrics
         if: ${{ always() }}
         shell: pwsh
+        continue-on-error: true
         env:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
         run: ./.github/scripts/build-metrics.ps1 Finalize -BuildDirectory build/Linux
 
       - name: Upload build metrics
-        if: ${{ always() }}
+        if: ${{ always() && hashFiles('build-metrics.json') != '' }}
+        continue-on-error: true
         uses: actions/upload-artifact@v6
         with:
           name: build-metrics-${{ inputs.cc }}-${{ inputs.js-engine }}-${{ inputs.graphics-api }}-${{ inputs.nativewebgpu && 'NativeWebGPU' || 'NativeEngine' }}${{ inputs.enable-sanitizers && '-sanitizer' || '' }}
