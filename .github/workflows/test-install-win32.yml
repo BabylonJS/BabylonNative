@@ -31,3 +31,16 @@ jobs:
         run: |
           cmake Install/Test -B build/TestInstall -D INSTALL_DIR=%GITHUB_WORKSPACE%\build\Win32\Install
           cmake --build build/TestInstall --config RelWithDebInfo
+
+      # Run the consumer binaries so a mismatch between the installed headers and
+      # libraries fails here, not only in a downstream app.
+      - name: Run Test Install
+        shell: cmd
+        timeout-minutes: 5
+        working-directory: build/TestInstall/RelWithDebInfo
+        run: |
+          .\TestInstallEmbedding.exe || exit /b 1
+          rem JavaScript.All and ShaderCache.SaveAndLoad load Babylon.js bundles and test scripts
+          rem that the install doesn't ship. Remove the filter once this lane installs the npm
+          rem packages and Install/Test stages those scripts: https://github.com/BabylonJS/BabylonNative/issues/2172
+          .\TestInstall.exe --gtest_filter=-JavaScript.All:ShaderCache.SaveAndLoad || exit /b 1

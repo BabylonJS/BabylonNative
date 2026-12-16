@@ -855,6 +855,13 @@ void napi_env__::init_function_prototype_call() {
   JSValueProtect(context, function_prototype_call);
 }
 
+// Unary plus is ECMAScript ToNumber, for the values JSValueToNumber gets wrong (see napi_coerce_to_number).
+void napi_env__::init_to_number_function() {
+  JSValueRef function = JSEvaluateScript(context, JSString("(function (value) { return +value; })"), nullptr, nullptr, 0, nullptr);
+  to_number_function = JSValueToObject(context, function, nullptr);
+  JSValueProtect(context, to_number_function);
+}
+
 // Warning: Keep in-sync with napi_status enum
 static const char* error_messages[] = {
   nullptr,
@@ -1982,8 +1989,26 @@ napi_status napi_coerce_to_number(napi_env env,
   CHECK_ARG(env, value);
   CHECK_ARG(env, result);
 
+  JSValueRef jsValue{ToJSValue(value)};
+  const JSType type{JSValueGetType(env->context, jsValue)};
+  if (type == kJSTypeNumber) {
+    *result = value;
+    return napi_ok;
+  }
+
+  // ECMAScript ToNumber (ECMA-262 7.1.4) throws a TypeError for a BigInt, including one an object's valueOf
+  // returns, but JSValueToNumber converts it. So objects and BigInts take unary plus instead.
+  // kJSTypeBigInt (macOS 15, iOS 18) follows kJSTypeSymbol and is missing from older headers; older
+  // engines report a BigInt as an object.
   JSValueRef exception{};
-  double number{JSValueToNumber(env->context, ToJSValue(value), &exception)};
+  if (type == kJSTypeObject || type == static_cast<JSType>(kJSTypeSymbol + 1)) {
+    JSValueRef number{JSObjectCallAsFunction(env->context, env->to_number_function, nullptr, 1, &jsValue, &exception)};
+    CHECK_JSC(env, exception);
+    *result = ToNapi(number);
+    return napi_ok;
+  }
+
+  double number{JSValueToNumber(env->context, jsValue, &exception)};
   CHECK_JSC(env, exception);
 
   *result = ToNapi(JSValueMakeNumber(env->context, number));
