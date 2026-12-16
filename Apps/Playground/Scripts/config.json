@@ -59,7 +59,7 @@
             "errorRatio": 3,
             "referenceImage": "gltfExtensionKhrMaterialsVolumeAttenuation.png",
             "renderCount": 10,
-            "workarounds": ["wait-for-readiness"]
+            "workarounds": ["wait-for-readiness", "wait-for-transmission-helper"]
         },
         {
             "title": "GLTF ClearCoat",
@@ -967,7 +967,8 @@
         {
             "title": "PBR in mirror",
             "playgroundId": "#Q7DP2M",
-            "referenceImage": "pbr-mirror.png"
+            "referenceImage": "pbr-mirror.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Base Weight",
@@ -1130,8 +1131,7 @@
             "playgroundId": "#UNQ5CK#0",
             "renderCount": 2,
             "referenceImage": "bbhelper.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the helper requires compute shaders or transform feedback."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "NMEGLTF",
@@ -1174,7 +1174,6 @@
         },
         {
             "title": "Node Geometry - Building generator",
-            "workarounds": ["leak-cleanup"],
             "playgroundId": "#7RWIUU#29",
             "referenceImage": "nodeGeometryBuildingGenerator.png"
         },
@@ -1500,19 +1499,16 @@
         },
         {
             "title": "Draco Mesh Compression (decodeMeshAsync, numWorkers = 1)",
-            "workarounds": ["leak-cleanup"],
             "playgroundId": "#22MFU2#77",
             "referenceImage": "draco.png"
         },
         {
             "title": "Draco Mesh Compression (decodeMeshToGeometryAsync, numWorkers = 0)",
-            "workarounds": ["leak-cleanup"],
             "playgroundId": "#22MFU2#78",
             "referenceImage": "draco.png"
         },
         {
             "title": "Draco Mesh Compression (decodeMeshToGeometryAsync, numWorkers = 1)",
-            "workarounds": ["leak-cleanup"],
             "playgroundId": "#22MFU2#78",
             "replace": "numWorkers = 0, numWorkers = 1",
             "referenceImage": "draco.png"
@@ -1521,12 +1517,10 @@
             "title": "Draco Mesh Compression (fallback)",
             "playgroundId": "#22MFU2#75",
             "replace": "numWorkers = 0, numWorkers = 1",
-            "referenceImage": "draco.png",
-            "workarounds": ["leak-cleanup"]
+            "referenceImage": "draco.png"
         },
         {
             "title": "Draco Decoder",
-            "workarounds": ["leak-cleanup"],
             "playgroundId": "#22MFU2#82",
             "referenceImage": "draco.png"
         },
@@ -1599,8 +1593,7 @@
         {
             "title": "GLTF Serializer KHR gpu instancing",
             "playgroundId": "#1Q2BWN#10",
-            "referenceImage": "glTFSerializerKhrGpuInstancing.png",
-            "workarounds": ["leak-cleanup"]
+            "referenceImage": "glTFSerializerKhrGpuInstancing.png"
         },
         {
             "title": "GLTF Serializer KHR punctual light, left-handed",
@@ -1692,13 +1685,15 @@
             "title": "GLTF Extension KHR_materials_volume",
             "playgroundId": "#YG3BBF#16",
             "renderCount": 5,
-            "referenceImage": "gltfExtensionKhrMaterialsVolume.png"
+            "referenceImage": "gltfExtensionKhrMaterialsVolume.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "GLTF Extension KHR_materials_volume with analytic light",
             "playgroundId": "#YG3BBF#48",
             "renderCount": 5,
-            "referenceImage": "gltfExtensionKhrMaterialsVolumeHemiLight.png"
+            "referenceImage": "gltfExtensionKhrMaterialsVolumeHemiLight.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "GLTF Node visibility test",
@@ -1981,7 +1976,7 @@
             "requiredNativeCaps": ["CAPS_INTEGER_COLOR_ATTACHMENTS"],
             "excludedPlatforms": ["Android/JavaScriptCore"],
             "excludedGraphicsApis": ["WebGPU"],
-            "reason": "Android JavaScriptCore: SyntaxError (jsc-android does not parse the playground's modern JavaScript syntax). Passes on Linux OpenGL. Skipped on D3D11, where Babylon Native does not report CAPS_INTEGER_COLOR_ATTACHMENTS. WebGPU (Dawn): createScene does not resolve within 120s."
+            "reason": "Android JavaScriptCore: SyntaxError (jsc-android does not parse the playground's modern JavaScript syntax). Passes on D3D11, D3D12 and Linux OpenGL. WebGPU (Dawn): createScene does not resolve within 120s."
         },
         {
             "title": "Mesh blending - FrameGraph alpha cutoff coverage",
@@ -2185,7 +2180,9 @@
             "title": "Prepass SSAO + shadow only",
             "playgroundId": "#1KF7V1#55",
             "renderCount": 10,
-            "referenceImage": "prepass-ssao-shadow-only.png"
+            "referenceImage": "prepass-ssao-shadow-only.png",
+            "excludedValidationProfiles": ["linux-vulkan-lavapipe"],
+            "reason": "Vulkan: Mesa 26.2.4 lavapipe renders black pixels and exceeds the threshold; passes on Mesa 25.2.8 lavapipe and NVIDIA Vulkan: https://github.com/BabylonJS/BabylonNative/issues/2213"
         },
         {
             "title": "Prepass SSAO + highlight layer",
@@ -2511,8 +2508,7 @@
             "playgroundId": "#M9FSIH#5",
             "renderCount": 60,
             "referenceImage": "fluidGpuParticleSystemPerParticleSize.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "Fluid rendering GPU particle system uniform size",
@@ -2520,16 +2516,14 @@
             "renderCount": 60,
             "replace": "UsePerParticleSizeAttribute = true;, UsePerParticleSizeAttribute = false;",
             "referenceImage": "fluidGpuParticleSystemUniformSize.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "Fluid rendering GPU particle system per-particle size with asymmetric scale",
             "playgroundId": "#M9FSIH#6",
             "renderCount": 60,
             "referenceImage": "fluidGpuParticleSystemPerParticleSizeAsymmetricScale.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "Fluid rendering GPU particle system uniform size with asymmetric scale",
@@ -2537,25 +2531,22 @@
             "renderCount": 60,
             "replace": "UsePerParticleSizeAttribute = true;, UsePerParticleSizeAttribute = false;",
             "referenceImage": "fluidGpuParticleSystemUniformSizeAsymmetricScale.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "Fluid rendering GPU particle system without diffuse texture",
-            "playgroundId": "#NAW8JS#0",
+            "playgroundId": "#NAW8JS#2",
             "renderCount": 60,
             "referenceImage": "fluidGpuParticleSystemWithoutDiffuseTexture.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "Fluid rendering GPU particle system with diffuse texture",
-            "playgroundId": "#NAW8JS#0",
+            "playgroundId": "#NAW8JS#2",
             "renderCount": 60,
             "replace": "var generateDiffuseTexture = false;, var generateDiffuseTexture = true;",
             "referenceImage": "fluidGpuParticleSystemWithDiffuseTexture.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "Export GLTF Extension KHR_texture_transform",
@@ -3021,7 +3012,8 @@
             "renderCount": 15,
             "referenceImage": "voxelShadowsRightHanded.png",
             "excludedGraphicsApis": ["D3D11"],
-            "reason": "D3D11: removes the device (DXGI_ERROR_DEVICE_REMOVED) on the WARP software rasterizer of GPU-less CI runners, which strands every later test in the process; passes on hardware D3D11."
+            "excludedValidationProfiles": ["linux-vulkan-lavapipe"],
+            "reason": "D3D11: removes the device (DXGI_ERROR_DEVICE_REMOVED) on the WARP software rasterizer of GPU-less CI runners, which strands every later test in the process; passes on hardware D3D11. Vulkan: Linux lavapipe omits the expected voxel/contact shadows; passes on NVIDIA Vulkan: https://github.com/BabylonJS/BabylonNative/issues/2205"
         },
         {
             "title": "IBL Voxel Shadowing Left-Handed",
@@ -3029,7 +3021,8 @@
             "renderCount": 15,
             "referenceImage": "voxelShadowsLeftHanded.png",
             "excludedGraphicsApis": ["D3D11"],
-            "reason": "D3D11: removes the device (DXGI_ERROR_DEVICE_REMOVED) on the WARP software rasterizer of GPU-less CI runners, which strands every later test in the process; passes on hardware D3D11."
+            "excludedValidationProfiles": ["linux-vulkan-lavapipe"],
+            "reason": "D3D11: removes the device (DXGI_ERROR_DEVICE_REMOVED) on the WARP software rasterizer of GPU-less CI runners, which strands every later test in the process; passes on hardware D3D11. Vulkan: Linux lavapipe omits the expected voxel/contact shadows; passes on NVIDIA Vulkan: https://github.com/BabylonJS/BabylonNative/issues/2205"
         },
         {
             "title": "IBL Screen-space Shadowing Left-Handed",
@@ -3251,7 +3244,8 @@
         {
             "title": "FrameGraph convolution post process",
             "playgroundId": "#SYQW69#1365",
-            "referenceImage": "FrameGraph-convolution-post-process.png"
+            "referenceImage": "FrameGraph-convolution-post-process.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "FrameGraph screen space curvature post process",
@@ -3296,44 +3290,37 @@
             "playgroundId": "#PVK3RV#2",
             "errorRatio": 0.5,
             "referenceImage": "framegraph-geometry-renderers-beauty.png",
-            "requiredNativeCaps": ["CAPS_INTEGER_COLOR_ATTACHMENTS"],
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "On OpenGL the GPU particle update effect fails to compile"
+            "requiredNativeCaps": ["CAPS_INTEGER_COLOR_ATTACHMENTS", "COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "FrameGraph object renderer - Beauty reference",
             "playgroundId": "#1OC90Y#1",
             "errorRatio": 0.5,
             "referenceImage": "framegraph-geometry-renderers-beauty.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "Linux OpenGL: the particle effect (POINTEMITTER, BILLBOARD) fails to compile; passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "FrameGraph geometry renderer - Normals",
             "playgroundId": "#Z6QI9V#2",
             "errorRatio": 0.5,
             "referenceImage": "framegraph-geometry-renderers-normals.png",
-            "requiredNativeCaps": ["CAPS_INTEGER_COLOR_ATTACHMENTS"],
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "On OpenGL the GPU particle update effect fails to compile"
+            "excludedValidationProfiles": ["linux-vulkan-lavapipe"],
+            "reason": "Vulkan: Linux lavapipe produces sparse striped normal corruption; passes on NVIDIA Vulkan: https://github.com/BabylonJS/BabylonNative/issues/2206",
+            "requiredNativeCaps": ["CAPS_INTEGER_COLOR_ATTACHMENTS", "COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "FrameGraph geometry renderer - Geometry only",
             "playgroundId": "#RT0TA2#2",
             "errorRatio": 0.5,
             "referenceImage": "framegraph-geometry-renderers-geometry-only.png",
-            "requiredNativeCaps": ["CAPS_INTEGER_COLOR_ATTACHMENTS"],
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "On OpenGL the GPU particle update effect fails to compile"
+            "requiredNativeCaps": ["CAPS_INTEGER_COLOR_ATTACHMENTS", "COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "FrameGraph geometry renderer - NRGE",
             "playgroundId": "#NIXFAQ#2",
             "errorRatio": 0.5,
             "referenceImage": "framegraph-geometry-renderers-nrge.png",
-            "requiredNativeCaps": ["CAPS_INTEGER_COLOR_ATTACHMENTS"],
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "On OpenGL the GPU particle update effect fails to compile"
+            "requiredNativeCaps": ["CAPS_INTEGER_COLOR_ATTACHMENTS", "COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "FrameGraph geometry renderer - Gaussian mesh",
@@ -3343,7 +3330,7 @@
             "workarounds": ["es-module-import"],
             "requiredNativeCaps": ["CAPS_INTEGER_COLOR_ATTACHMENTS"],
             "excludedPlatforms": ["Android/JavaScriptCore"],
-            "reason": "Android JavaScriptCore: jsc-android is built without WebAssembly, and the SPZ fallback needs ReadableStream, which Babylon Native does not provide. Passes on Apple and Linux JavaScriptCore. Skipped on D3D11, where Babylon Native does not report CAPS_INTEGER_COLOR_ATTACHMENTS."
+            "reason": "Android JavaScriptCore: jsc-android is built without WebAssembly, and the SPZ fallback needs ReadableStream, which Babylon Native does not provide. Passes on D3D11, D3D12, and Apple and Linux JavaScriptCore."
         },
         {
             "title": "FrameGraph object renderer - Gaussian mesh reference",
@@ -3395,7 +3382,8 @@
         {
             "title": "KHR diffuse transmission",
             "playgroundId": "#RX52XX#1",
-            "referenceImage": "KHR-diffuse-transmission.png"
+            "referenceImage": "KHR-diffuse-transmission.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "SubSurface Scattering",
@@ -3468,7 +3456,8 @@
         {
             "title": "Test code inlining",
             "playgroundId": "#YG3BBF#51",
-            "referenceImage": "Test-code-inlining.png"
+            "referenceImage": "Test-code-inlining.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "Sponza Clustered Lighting (node material std)",
@@ -3544,56 +3533,63 @@
         {
             "title": "Atmosphere Day",
             "excludedGraphicsApis": ["WebGPU"],
-            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene never becomes ready and the D3D12 device is lost (DXGI_ERROR_DEVICE_REMOVED), after which later scenes stall until the readiness timeout. It renders in seconds on a hardware GPU.",
+            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene never becomes ready and the D3D12 device is lost (DXGI_ERROR_DEVICE_REMOVED), after which later scenes stall until the readiness timeout. It renders in seconds on a hardware GPU. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2136",
             "playgroundId": "#VO1Z0C#39",
             "referenceImage": "atmosphere-day.png"
         },
         {
             "title": "Atmosphere Day (Planet Origin)",
             "excludedGraphicsApis": ["WebGPU"],
-            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene never becomes ready and the D3D12 device is lost (DXGI_ERROR_DEVICE_REMOVED), after which later scenes stall until the readiness timeout. It renders in seconds on a hardware GPU.",
+            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene never becomes ready and the D3D12 device is lost (DXGI_ERROR_DEVICE_REMOVED), after which later scenes stall until the readiness timeout. It renders in seconds on a hardware GPU. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2136",
             "playgroundId": "#VO1Z0C#40",
             "referenceImage": "atmosphere-day.png"
         },
         {
             "title": "Atmosphere Day (Ray Marching)",
             "excludedGraphicsApis": ["WebGPU"],
-            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene never becomes ready and the D3D12 device is lost (DXGI_ERROR_DEVICE_REMOVED), after which later scenes stall until the readiness timeout. It renders in seconds on a hardware GPU.",
+            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene never becomes ready and the D3D12 device is lost (DXGI_ERROR_DEVICE_REMOVED), after which later scenes stall until the readiness timeout. It renders in seconds on a hardware GPU. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2136",
             "playgroundId": "#VO1Z0C#41",
             "referenceImage": "atmosphere-day-ray-marching.png"
         },
         {
+            "title": "Atmosphere Day (Reverse Depth)",
+            "excludedGraphicsApis": ["WebGPU"],
+            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene never becomes ready and the D3D12 device is lost (DXGI_ERROR_DEVICE_REMOVED), after which later scenes stall until the readiness timeout. It renders in seconds on a hardware GPU. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2136",
+            "playgroundId": "#VO1Z0C#48",
+            "referenceImage": "atmosphere-day.png"
+        },
+        {
             "title": "Atmosphere Sunset",
             "excludedGraphicsApis": ["WebGPU"],
-            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene never becomes ready and the D3D12 device is lost (DXGI_ERROR_DEVICE_REMOVED), after which later scenes stall until the readiness timeout. It renders in seconds on a hardware GPU.",
+            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene never becomes ready and the D3D12 device is lost (DXGI_ERROR_DEVICE_REMOVED), after which later scenes stall until the readiness timeout. It renders in seconds on a hardware GPU. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2136",
             "playgroundId": "#VO1Z0C#42",
             "referenceImage": "atmosphere-sunset.png"
         },
         {
             "title": "Atmosphere Sunset (Planet Origin)",
             "excludedGraphicsApis": ["WebGPU"],
-            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene never becomes ready and the D3D12 device is lost (DXGI_ERROR_DEVICE_REMOVED), after which later scenes stall until the readiness timeout. It renders in seconds on a hardware GPU.",
+            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene never becomes ready and the D3D12 device is lost (DXGI_ERROR_DEVICE_REMOVED), after which later scenes stall until the readiness timeout. It renders in seconds on a hardware GPU. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2136",
             "playgroundId": "#VO1Z0C#43",
             "referenceImage": "atmosphere-sunset.png"
         },
         {
             "title": "Atmosphere Night",
             "excludedGraphicsApis": ["WebGPU"],
-            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene never becomes ready and the D3D12 device is lost (DXGI_ERROR_DEVICE_REMOVED), after which later scenes stall until the readiness timeout. It renders in seconds on a hardware GPU.",
+            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene never becomes ready and the D3D12 device is lost (DXGI_ERROR_DEVICE_REMOVED), after which later scenes stall until the readiness timeout. It renders in seconds on a hardware GPU. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2136",
             "playgroundId": "#VO1Z0C#45",
             "referenceImage": "atmosphere-night.png"
         },
         {
             "title": "Atmosphere Night (Planet Origin)",
             "excludedGraphicsApis": ["WebGPU"],
-            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene never becomes ready and the D3D12 device is lost (DXGI_ERROR_DEVICE_REMOVED), after which later scenes stall until the readiness timeout. It renders in seconds on a hardware GPU.",
+            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene never becomes ready and the D3D12 device is lost (DXGI_ERROR_DEVICE_REMOVED), after which later scenes stall until the readiness timeout. It renders in seconds on a hardware GPU. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2136",
             "playgroundId": "#VO1Z0C#46",
             "referenceImage": "atmosphere-night.png"
         },
         {
             "title": "Atmosphere Space View",
             "excludedGraphicsApis": ["WebGPU"],
-            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene never becomes ready and the D3D12 device is lost (DXGI_ERROR_DEVICE_REMOVED), after which later scenes stall until the readiness timeout. It renders in seconds on a hardware GPU.",
+            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene never becomes ready and the D3D12 device is lost (DXGI_ERROR_DEVICE_REMOVED), after which later scenes stall until the readiness timeout. It renders in seconds on a hardware GPU. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2136",
             "playgroundId": "#VO1Z0C#47",
             "referenceImage": "atmosphere-space-view.png"
         },
@@ -3638,7 +3634,8 @@
         {
             "title": "OpenPBR IBL Furnace Test for Thin Film Transparency",
             "playgroundId": "#GRQHVV#320",
-            "referenceImage": "OpenPBR-IBL-Furnace-Test-for-Thin-Film-Transparency.png"
+            "referenceImage": "OpenPBR-IBL-Furnace-Test-for-Thin-Film-Transparency.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR IBL Specular IOR vs Coat IOR",
@@ -3912,7 +3909,8 @@
         {
             "title": "OpenPBR Transmission Color glTF - IBL",
             "playgroundId": "#GRQHVV#120",
-            "referenceImage": "OpenPBR-Transmission-Color-glTF---IBL.png"
+            "referenceImage": "OpenPBR-Transmission-Color-glTF---IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Transmission Color glTF - Analytic Lights",
@@ -3920,22 +3918,25 @@
             "reason": "WebGPU pixel comparison fails on the CI software adapter (WARP) only; passes on a real GPU",
             "playgroundId": "#GRQHVV#122",
             "referenceImage": "OpenPBR-Transmission-Color-glTF---Analytic-Lights.png",
-            "workarounds": ["wait-for-import"]
+            "workarounds": ["wait-for-import", "wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Transmission Roughness glTF - IBL",
             "playgroundId": "#GRQHVV#123",
-            "referenceImage": "OpenPBR-Transmission-Roughness-glTF---IBL.png"
+            "referenceImage": "OpenPBR-Transmission-Roughness-glTF---IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Transmission Roughness glTF - Analytic Lights",
             "playgroundId": "#GRQHVV#124",
-            "referenceImage": "OpenPBR-Transmission-Roughness-glTF---Analytic-Lights.png"
+            "referenceImage": "OpenPBR-Transmission-Roughness-glTF---Analytic-Lights.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Transmission Roughness glTF - Combination Lights",
             "playgroundId": "#GRQHVV#314",
-            "referenceImage": "OpenPBR-Transmission-Roughness-glTF---Combination-Lights.png"
+            "referenceImage": "OpenPBR-Transmission-Roughness-glTF---Combination-Lights.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Transmission Roughness vs IOR - Analytic Lights",
@@ -3971,7 +3972,8 @@
         {
             "title": "OpenPBR Transmission Dispersion glTF - IBL",
             "playgroundId": "#GRQHVV#140",
-            "referenceImage": "OpenPBR-Transmission-Dispersion-glTF---IBL.png"
+            "referenceImage": "OpenPBR-Transmission-Dispersion-glTF---IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Transmission Dispersion VS IOR - Analytic Lights",
@@ -4043,13 +4045,15 @@
             "title": "OpenPBR Subsurface Transmission Blending - IBL",
             "playgroundId": "#SXXR4T#0",
             "renderCount": 5,
-            "referenceImage": "OpenPBR-Subsurface-Transmission-Blending---IBL.png"
+            "referenceImage": "OpenPBR-Subsurface-Transmission-Blending---IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Transmission Blending - Analytic Lights",
             "playgroundId": "#T69TFO#0",
             "renderCount": 2,
-            "referenceImage": "OpenPBR-Subsurface-Transmission-Blending---Analytic-Lights.png"
+            "referenceImage": "OpenPBR-Subsurface-Transmission-Blending---Analytic-Lights.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Transmission Blending Zero Depth - IBL",
@@ -4061,78 +4065,90 @@
             "title": "OpenPBR Transmission Dense Scattering - IBL",
             "playgroundId": "#Q3QF1V#0",
             "renderCount": 10,
-            "referenceImage": "OpenPBR-Transmission-Dense-Scattering---IBL.png"
+            "referenceImage": "OpenPBR-Transmission-Dense-Scattering---IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Transmission Dense Scattering - SH",
             "playgroundId": "#GRQHVV#293",
             "renderCount": 10,
-            "referenceImage": "OpenPBR-Transmission-Dense-Scattering---SH.png"
+            "referenceImage": "OpenPBR-Transmission-Dense-Scattering---SH.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Dense Scattering - IBL",
             "playgroundId": "#Z8RCM0#0",
             "renderCount": 10,
-            "referenceImage": "OpenPBR-Subsurface-Dense-Scattering---IBL.png"
+            "referenceImage": "OpenPBR-Subsurface-Dense-Scattering---IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Dense Scattering - Analytic Lights",
             "playgroundId": "#GRQHVV#306",
             "renderCount": 10,
-            "referenceImage": "OpenPBR-Subsurface-Dense-Scattering---Analytic-Lights.png"
+            "referenceImage": "OpenPBR-Subsurface-Dense-Scattering---Analytic-Lights.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Dense Scattering - Realtime IBL",
             "playgroundId": "#5A4TWS#0",
             "renderCount": 5,
-            "referenceImage": "OpenPBR-Subsurface-Dense-Scattering---Realtime-IBL.png"
+            "referenceImage": "OpenPBR-Subsurface-Dense-Scattering---Realtime-IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Color Scaling - IBL",
             "playgroundId": "#YWXM7Z#0",
             "renderCount": 5,
-            "referenceImage": "OpenPBR-Subsurface-Color-Scaling---IBL.png"
+            "referenceImage": "OpenPBR-Subsurface-Color-Scaling---IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Scatter Anisotropy - glTF",
             "excludedGraphicsApis": ["WebGPU"],
             "reason": "WebGPU pixel comparison is intermittent on the CI software adapter (WARP): passed in one CI run, failed in the next; passes on a real GPU",
             "playgroundId": "#GRQHVV#333",
-            "referenceImage": "OpenPBR-Subsurface-Scatter-Anisotropy---glTF.png"
+            "referenceImage": "OpenPBR-Subsurface-Scatter-Anisotropy---glTF.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Scatter Color Density - glTF",
             "excludedGraphicsApis": ["WebGPU"],
             "reason": "WebGPU pixel comparison is intermittent on the CI software adapter (WARP), like the other glTF scatter scenes; passes on a real GPU",
             "playgroundId": "#GRQHVV#332",
-            "referenceImage": "OpenPBR-Subsurface-Scatter-Color-Density---glTF.png"
+            "referenceImage": "OpenPBR-Subsurface-Scatter-Color-Density---glTF.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Scatter Strength Thin-Walled - glTF",
             "excludedGraphicsApis": ["WebGPU"],
             "reason": "WebGPU pixel comparison fails on the CI software adapter (WARP) only; passes on a real GPU",
             "playgroundId": "#GRQHVV#343",
-            "referenceImage": "OpenPBR-Subsurface-Scatter-Strength-Thin-Walled---glTF.png"
+            "referenceImage": "OpenPBR-Subsurface-Scatter-Strength-Thin-Walled---glTF.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Scatter Strength - glTF",
             "excludedGraphicsApis": ["WebGPU"],
             "reason": "WebGPU pixel comparison fails on the CI software adapter (WARP) only; passes on a real GPU",
             "playgroundId": "#GRQHVV#344",
-            "referenceImage": "OpenPBR-Subsurface-Scatter-Strength---glTF.png"
+            "referenceImage": "OpenPBR-Subsurface-Scatter-Strength---glTF.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Thin Walled Transmission IOR vs Roughness - IBL",
             "playgroundId": "#BY1IOY#0",
             "renderCount": 5,
-            "referenceImage": "OpenPBR-Thin-Walled-Transmission-IOR-vs-Roughness---IBL.png"
+            "referenceImage": "OpenPBR-Thin-Walled-Transmission-IOR-vs-Roughness---IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Thin Walled Transmission IOR vs Roughness - Analytic Lights",
             "excludedGraphicsApis": ["WebGPU"],
             "reason": "WebGPU pixel comparison is intermittent on the CI software adapter (WARP): passed in one CI run, failed in the next; passes on a real GPU",
             "playgroundId": "#GRQHVV#312",
-            "referenceImage": "OpenPBR-Thin-Walled-Transmission-IOR-vs-Roughness---Analytic-Lights.png"
+            "referenceImage": "OpenPBR-Thin-Walled-Transmission-IOR-vs-Roughness---Analytic-Lights.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Thin Walled Anisotropic Transmission - IBL",
@@ -4150,12 +4166,14 @@
             "title": "OpenPBR Thin Walled Subsurface Anisotropy - IBL",
             "playgroundId": "#GT3JYS#1",
             "renderCount": 5,
-            "referenceImage": "OpenPBR-Thin-Walled-Subsurface-Anisotropy---IBL.png"
+            "referenceImage": "OpenPBR-Thin-Walled-Subsurface-Anisotropy---IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Thin Walled Subsurface Anisotropy - Realtime IBL",
             "playgroundId": "#MB4ZGH#0",
-            "referenceImage": "OpenPBR-Thin-Walled-Subsurface-Anisotropy---Realtime-IBL.png"
+            "referenceImage": "OpenPBR-Thin-Walled-Subsurface-Anisotropy---Realtime-IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Thin Walled Subsurface Anisotropy - Analytic Lights",
@@ -4167,44 +4185,52 @@
             "title": "OpenPBR Thin Walled Subsurface Transmission Blending - IBL",
             "playgroundId": "#URIA5X#0",
             "renderCount": 5,
-            "referenceImage": "OpenPBR-Thin-Walled-Subsurface-Transmission-Blending---IBL.png"
+            "referenceImage": "OpenPBR-Thin-Walled-Subsurface-Transmission-Blending---IBL.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Transmission Volume Blending with Textures",
             "playgroundId": "#SXXR4T#3",
-            "referenceImage": "OpenPBR-Subsurface-Transmission-Volume-Blending-with-Textures.png"
+            "referenceImage": "OpenPBR-Subsurface-Transmission-Volume-Blending-with-Textures.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Transmission Thin-walled Blending with Textures",
             "playgroundId": "#SXXR4T#4",
-            "referenceImage": "OpenPBR-Subsurface-Transmission-Thin-walled-Blending-with-Textures.png"
+            "referenceImage": "OpenPBR-Subsurface-Transmission-Thin-walled-Blending-with-Textures.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface SSS Frame Graph - Shadows - IBL",
             "playgroundId": "#PJ5JXH#120",
             "referenceImage": "OpenPBR-Subsurface-SSS-Frame-Graph---Shadows---IBL.png",
             "excludedPlatforms": ["Android/JavaScriptCore"],
-            "reason": "Android JavaScriptCore: SyntaxError (jsc-android does not parse class field syntax used by the playground). Passes on Win32 D3D11 and Linux OpenGL."
+            "reason": "Android JavaScriptCore: SyntaxError (jsc-android does not parse class field syntax used by the playground). Passes on Win32 D3D11 and Linux OpenGL.",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface SSS Frame Graph - Analytic Lights",
             "playgroundId": "#PJ5JXH#121",
-            "referenceImage": "OpenPBR-Subsurface-SSS-Frame-Graph---Analytic-Lights.png"
+            "referenceImage": "OpenPBR-Subsurface-SSS-Frame-Graph---Analytic-Lights.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface SSS Frame Graph - Shadows - Combination Lights",
             "playgroundId": "#PJ5JXH#122",
-            "referenceImage": "OpenPBR-Subsurface-SSS-Frame-Graph---Shadows---Combination-Lights.png"
+            "referenceImage": "OpenPBR-Subsurface-SSS-Frame-Graph---Shadows---Combination-Lights.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR glTF Surface Tinting",
             "playgroundId": "#GRQHVV#325",
-            "referenceImage": "OpenPBR-glTF-Surface-Tinting.png"
+            "referenceImage": "OpenPBR-glTF-Surface-Tinting.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Geometry Opacity",
             "playgroundId": "#GRQHVV#327",
-            "referenceImage": "OpenPBR-Geometry-Opacity.png"
+            "referenceImage": "OpenPBR-Geometry-Opacity.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "Background material blur",
@@ -4448,8 +4474,7 @@
             "playgroundId": "#WLX2I2#14",
             "renderCount": 120,
             "referenceImage": "particles-emitters-directed-cylinder.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "Particles - Emitters - Cone",
@@ -4622,405 +4647,348 @@
             "title": "GPU Particles - Basic Properties - Size",
             "playgroundId": "#3HLS3D#2",
             "referenceImage": "gpu-particles-basic-size.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Scale",
             "playgroundId": "#52KBLI#0",
             "referenceImage": "gpu-particles-basic-scale.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Color",
             "playgroundId": "#30PAK9#0",
             "referenceImage": "gpu-particles-basic-color.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Speed",
             "playgroundId": "#KU4I4J#0",
             "referenceImage": "gpu-particles-basic-speed.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Angular Speed",
             "playgroundId": "#9MOFU4#0",
             "referenceImage": "gpu-particles-basic-angular-speed.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Rotation",
             "playgroundId": "#DEVC42#0",
             "referenceImage": "gpu-particles-basic-rotation.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Translation Pivot",
             "playgroundId": "#QC8XA2#0",
             "referenceImage": "gpu-particles-basic-translation-pivot.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Direction",
             "playgroundId": "#M6QEUB#0",
             "referenceImage": "gpu-particles-basic-direction.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Gravity",
             "playgroundId": "#9AGK0W#0",
             "referenceImage": "gpu-particles-basic-gravity.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Emit Rate",
             "playgroundId": "#IBWI36#0",
             "referenceImage": "gpu-particles-basic-emit-rate.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Lifetime",
             "playgroundId": "#RL6BAK#0",
             "referenceImage": "gpu-particles-basic-lifetime.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Basic Properties - Target Stop Duration",
             "playgroundId": "#4AJC72#0",
             "referenceImage": "gpu-particles-basic-target-stop.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Size",
             "playgroundId": "#KF9X69#0",
             "referenceImage": "gpu-particles-change-size.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Color",
             "playgroundId": "#UWRCY4#0",
             "referenceImage": "gpu-particles-change-color.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Speed",
             "playgroundId": "#KBHNCB#0",
             "referenceImage": "gpu-particles-change-speed.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Speed Limit",
             "playgroundId": "#CTNM3R#0",
             "referenceImage": "gpu-particles-change-speed-limit.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Angular Speed",
             "playgroundId": "#1NLEIC#0",
             "referenceImage": "gpu-particles-change-angular-speed.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Drag",
             "playgroundId": "#02KAQL#0",
             "referenceImage": "gpu-particles-change-drag.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Size Range",
             "playgroundId": "#HWD2PR#0",
             "referenceImage": "gpu-particles-change-size-range.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Color Range",
             "playgroundId": "#3M1JEJ#0",
             "referenceImage": "gpu-particles-change-color-range.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Color Gradient With Color2",
             "playgroundId": "#3PCCJ0#0",
             "referenceImage": "gpu-particles-change-color-gradient-with-color2.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Speed Range",
             "playgroundId": "#JPPZGY#0",
             "referenceImage": "gpu-particles-change-speed-range.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Speed Limit Range",
             "playgroundId": "#UQ1RMS#0",
             "referenceImage": "gpu-particles-change-speed-limit-range.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Angular Speed Range",
             "playgroundId": "#MSX6FE#0",
             "referenceImage": "gpu-particles-change-angular-speed-range.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Drag Range",
             "playgroundId": "#Q1JW04#0",
             "referenceImage": "gpu-particles-change-drag-range.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Emit Rate Gradient",
             "playgroundId": "#SV62YO#1",
             "referenceImage": "gpu-particles-change-emit-rate-gradient.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Emit Rate Gradient 2",
             "playgroundId": "#RBK6TJ#1",
             "referenceImage": "gpu-particles-change-emit-rate-gradient-2.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Emit Rate Gradient Range",
             "playgroundId": "#9KLZH0#1",
             "referenceImage": "gpu-particles-change-emit-rate-gradient-range.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Start Size Gradient",
             "playgroundId": "#HF5UQ7#0",
             "referenceImage": "gpu-particles-change-start-size-gradient.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Start Size Gradient Range",
             "playgroundId": "#9QAHDL#0",
             "referenceImage": "gpu-particles-change-start-size-gradient-range.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Lifetime Gradient",
             "playgroundId": "#ZEQD5L#0",
             "referenceImage": "gpu-particles-change-lifetime-gradient.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Lifetime Gradient 2",
             "playgroundId": "#E980M9#0",
             "referenceImage": "gpu-particles-change-lifetime-gradient-2.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Change - Lifetime Gradient Range",
             "playgroundId": "#716Y0L#0",
             "referenceImage": "gpu-particles-change-lifetime-gradient-range.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Emitters - Point",
             "playgroundId": "#PS8GQ3#0",
             "referenceImage": "gpu-particles-emitters-point.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Emitters - Box",
             "playgroundId": "#2XD9BC#0",
             "referenceImage": "gpu-particles-emitters-box.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Emitters - Sphere",
             "playgroundId": "#H7XR87#0",
             "referenceImage": "gpu-particles-emitters-sphere.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Emitters - Directed Sphere",
             "playgroundId": "#0H1ATM#0",
             "referenceImage": "gpu-particles-emitters-directed-sphere.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Emitters - Hemisphere",
             "playgroundId": "#MRQTX7#0",
             "referenceImage": "gpu-particles-emitters-hemisphere.png",
             "errorRatio": 4,
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Emitters - Cylinder",
             "playgroundId": "#FGRJM1#0",
             "referenceImage": "gpu-particles-emitters-cylinder.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Emitters - Directed Cylinder",
             "playgroundId": "#40T8G0#0",
             "referenceImage": "gpu-particles-emitters-directed-cylinder.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Emitters - Cone",
             "playgroundId": "#W73H92#0",
             "referenceImage": "gpu-particles-emitters-cone.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Emitters - Directed Cone",
             "playgroundId": "#GSYICK#0",
             "referenceImage": "gpu-particles-emitters-directed-cone.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Emitters - Mesh",
             "playgroundId": "#7XBJVF#0",
             "referenceImage": "gpu-particles-emitters-mesh.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Billboard Y",
             "playgroundId": "#8QHGVT#0",
             "referenceImage": "gpu-particles-billboard-y.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Billboard Stretched",
             "playgroundId": "#0612KX#0",
             "referenceImage": "gpu-particles-billboard-stretched.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Billboard Stretched Local",
             "playgroundId": "#HLL4B1#0",
             "referenceImage": "gpu-particles-billboard-stretched-local.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Multiply Blend",
             "playgroundId": "#D7LQAZ#0",
             "referenceImage": "gpu-particles-multiply-blend.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Animations",
             "playgroundId": "#B0EJQY#0",
             "referenceImage": "gpu-particles-animations.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Noise",
             "playgroundId": "#P6JQIP#0",
             "referenceImage": "gpu-particles-noise.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Flowmaps",
             "playgroundId": "#SGAEHS#0",
             "referenceImage": "gpu-particles-flowmaps.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Local Space",
             "playgroundId": "#NK19TU#0",
             "referenceImage": "gpu-particles-local-space.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Attractors Single",
             "playgroundId": "#2GCFP9#0",
             "errorRatio": 2.5,
             "referenceImage": "gpu-particles-attractors-single.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Attractors Multiple",
             "playgroundId": "#S02QKE#0",
             "errorRatio": 2.5,
             "referenceImage": "gpu-particles-attractors-multiple.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Attractors Ring",
             "playgroundId": "#D08NSG#0",
             "errorRatio": 2.5,
             "referenceImage": "gpu-particles-attractors-ring.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - Attractors Local",
             "playgroundId": "#UK6P4V#0",
             "errorRatio": 2.5,
             "referenceImage": "gpu-particles-attractors-local.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - From Particle System",
             "playgroundId": "#7JQ28N#0",
             "referenceImage": "gpu-particles-from-particle-system.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "GPU Particles - From Particle System - Flow Map",
             "playgroundId": "#9H7NNG#0",
             "referenceImage": "gpu-particles-from-particle-system-flow-map.png",
-            "excludedGraphicsApis": ["OpenGL"],
-            "reason": "OpenGL: the GPU particle effect fails to compile on Linux CI (Error compiling effect, thrown before pixel comparison); passes on Win32 D3D11."
+            "requiredNativeCaps": ["COMMAND_DRAWTRANSFORMFEEDBACK"]
         },
         {
             "title": "ArcRotate legacy inertia comparison",
@@ -5206,14 +5174,16 @@
             "excludedGraphicsApis": ["WebGPU"],
             "reason": "WebGPU pixel comparison fails on the CI software adapter (WARP) only; passes on a real GPU",
             "playgroundId": "#GRQHVV#338",
-            "referenceImage": "glTF-Loader---PBRMaterial-Scatter-Color-Density.png"
+            "referenceImage": "glTF-Loader---PBRMaterial-Scatter-Color-Density.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "glTF Loader - PBRMaterial Scatter Strength Thin-Walled",
             "excludedGraphicsApis": ["WebGPU"],
             "reason": "WebGPU pixel comparison is intermittent on the CI software adapter (WARP), like the other glTF scatter scenes; passes on a real GPU",
             "playgroundId": "#GRQHVV#341",
-            "referenceImage": "glTF-Loader---PBRMaterial-Scatter-Strength-Thin-Walled.png"
+            "referenceImage": "glTF-Loader---PBRMaterial-Scatter-Strength-Thin-Walled.png",
+            "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "Node material PBR Pure WebGPU",
@@ -5645,6 +5615,139 @@
             "renderCount": 40,
             "excludeFromAutomaticTesting": true,
             "reason": "no reference image upstream"
+        },
+        {
+            "title": "MSAA manual resolve of an offscreen target while the canvas is bound",
+            "playgroundId": "#46KKRB#0",
+            "excludedGraphicsApis": ["WebGPU"],
+            "referenceImage": "msaa-manual-resolve-canvas-bound.png"
+        },
+        {
+            "title": "MSAA manual resolve on the bound render target",
+            "playgroundId": "#009WF3#0",
+            "excludedGraphicsApis": ["WebGPU"],
+            "referenceImage": "msaa-manual-resolve-bound-target.png"
+        },
+        {
+            "title": "WebGPU snapshot rendering with clustered lights enabled after the recording",
+            "playgroundId": "#C31BQF#0",
+            "excludedGraphicsApis": ["D3D11", "D3D12", "OpenGL", "Vulkan", "Metal"],
+            "referenceImage": "webgpu-snapshot-clustered-lights-enabled.png"
+        },
+        {
+            "title": "WebGPU snapshot rendering with a clustered light disabled after the recording",
+            "playgroundId": "#C31BQF#0",
+            "replace": "const recordWithRedLightOn = false;, const recordWithRedLightOn = true;",
+            "excludedGraphicsApis": ["D3D11", "D3D12", "OpenGL", "Vulkan", "Metal"],
+            "referenceImage": "webgpu-snapshot-clustered-light-disabled.png"
+        },
+        {
+            "title": "WebGL2 half-range depth - fluid particle occlusion",
+            "playgroundId": "#7U2BZN#0",
+            "renderCount": 32,
+            "excludeFromAutomaticTesting": true,
+            "reason": "Needs an engine created with useNDCHalfZRange (WebGL clip control), which Native does not support. Without it the scene renders the standard depth range and passes without testing half-range depth. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2134",
+            "referenceImage": "webgl2-half-range-depth-fluid.png"
+        },
+        {
+            "title": "WebGL2 half-range depth - volumetric lighting occlusion",
+            "playgroundId": "#YAZ8XO#0",
+            "excludeFromAutomaticTesting": true,
+            "reason": "Needs an engine created with useNDCHalfZRange (WebGL clip control), which Native does not support. Without it the scene renders the standard depth range and passes without testing half-range depth. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2134",
+            "referenceImage": "webgl2-half-range-depth-volumetric.png"
+        },
+        {
+            "title": "WebGL2 half-range depth - right-handed fluid particle occlusion",
+            "playgroundId": "#7U2BZN#0",
+            "renderCount": 32,
+            "replace": "const scene = new BABYLON.Scene(engine);, const scene = new BABYLON.Scene(engine); scene.useRightHandedSystem = true;",
+            "excludeFromAutomaticTesting": true,
+            "reason": "Needs an engine created with useNDCHalfZRange (WebGL clip control), which Native does not support. Without it the scene renders the standard depth range and passes without testing half-range depth. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2134",
+            "referenceImage": "webgl2-half-range-depth-fluid-rhs.png"
+        },
+        {
+            "title": "WebGL2 - right-handed orthographic fluid particle occlusion",
+            "playgroundId": "#7U2BZN#0",
+            "renderCount": 32,
+            "replace": "const scene = new BABYLON.Scene(engine);, const scene = new BABYLON.Scene(engine); scene.useRightHandedSystem = true;, camera.fov = 0.9;, camera.mode = BABYLON.Camera.ORTHOGRAPHIC_CAMERA; camera.orthoLeft = -2.4; camera.orthoRight = 2.4; camera.orthoBottom = -1.35; camera.orthoTop = 1.35;, globalThis.location.search, \"\"",
+            "excludedGraphicsApis": ["WebGPU"],
+            "referenceImage": "webgl2-orthographic-fluid-occlusion.png"
+        },
+        {
+            "title": "WebGPU depth - right-handed fluid particle occlusion",
+            "playgroundId": "#7U2BZN#0",
+            "renderCount": 32,
+            "replace": "const scene = new BABYLON.Scene(engine);, const scene = new BABYLON.Scene(engine); scene.useRightHandedSystem = true;, engine.webGLVersion !== 2 || engine.isNDCHalfZRange !== requestedHalfRange, !engine.isWebGPU || !engine.isNDCHalfZRange",
+            "excludedGraphicsApis": ["D3D11", "D3D12", "OpenGL", "Vulkan", "Metal"],
+            "referenceImage": "webgl2-half-range-depth-fluid-rhs.png"
+        },
+        {
+            "title": "WebGL2 half-range depth - right-handed fluid particle occlusion with reversed Z",
+            "playgroundId": "#7U2BZN#0",
+            "renderCount": 32,
+            "replace": "const scene = new BABYLON.Scene(engine);, const scene = new BABYLON.Scene(engine); scene.useRightHandedSystem = true;",
+            "useReverseDepthBuffer": "true",
+            "excludeFromAutomaticTesting": true,
+            "reason": "Needs an engine created with useNDCHalfZRange (WebGL clip control), which Native does not support. Without it the scene renders the standard depth range and passes without testing half-range depth. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2134",
+            "referenceImage": "webgl2-half-range-depth-fluid-rhs.png"
+        },
+        {
+            "title": "WebGPU depth - right-handed fluid particle occlusion with reversed Z",
+            "playgroundId": "#7U2BZN#0",
+            "renderCount": 32,
+            "replace": "const scene = new BABYLON.Scene(engine);, const scene = new BABYLON.Scene(engine); scene.useRightHandedSystem = true;, engine.webGLVersion !== 2 || engine.isNDCHalfZRange !== requestedHalfRange, !engine.isWebGPU || !engine.isNDCHalfZRange",
+            "useReverseDepthBuffer": "true",
+            "excludedGraphicsApis": ["D3D11", "D3D12", "OpenGL", "Vulkan", "Metal"],
+            "referenceImage": "webgl2-half-range-depth-fluid-rhs.png"
+        },
+        {
+            "title": "WebGL2 half-range depth - volumetric lighting occlusion with reversed Z",
+            "playgroundId": "#YAZ8XO#0",
+            "replace": "output.sourceTexture = volume.outputTexture;, output.sourceTexture = volume.outputTexture; output.depthTest = false;",
+            "useReverseDepthBuffer": "true",
+            "excludeFromAutomaticTesting": true,
+            "reason": "Needs an engine created with useNDCHalfZRange (WebGL clip control), which Native does not support. Without it the scene renders the standard depth range and passes without testing half-range depth. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2134",
+            "referenceImage": "webgl2-half-range-depth-volumetric.png"
+        },
+        {
+            "title": "WebGL2 half-range depth - infinite-far fluid rendering with fixed thickness",
+            "playgroundId": "#7U2BZN#0",
+            "renderCount": 32,
+            "replace": "camera.maxZ = 20;, camera.maxZ = 0;",
+            "useReverseDepthBuffer": "true",
+            "excludeFromAutomaticTesting": true,
+            "reason": "Needs an engine created with useNDCHalfZRange (WebGL clip control), which Native does not support. Without it the scene renders the standard depth range and passes without testing half-range depth. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2134",
+            "referenceImage": "webgl2-half-range-depth-fluid.png"
+        },
+        {
+            "title": "WebGL2 half-range depth - infinite-far fluid rendering with variable thickness",
+            "playgroundId": "#7U2BZN#0",
+            "renderCount": 32,
+            "replace": "camera.maxZ = 20;, camera.maxZ = 0;, fluid.targetRenderer.useFixedThickness = true;, fluid.targetRenderer.useFixedThickness = false;, fluid.targetRenderer.minimumThickness = 0.35;, fluid.targetRenderer.minimumThickness = 0;",
+            "useReverseDepthBuffer": "true",
+            "excludeFromAutomaticTesting": true,
+            "reason": "Needs an engine created with useNDCHalfZRange (WebGL clip control), which Native does not support. Without it the scene renders the standard depth range and passes without testing half-range depth. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2134",
+            "referenceImage": "webgl2-half-range-depth-fluid-variable-thickness.png"
+        },
+        {
+            "title": "WebGPU fast snapshot rendering - rendering groups on the canvas and in a render target",
+            "playgroundId": "#PQTZNT#0",
+            "excludedGraphicsApis": ["D3D11", "D3D12", "OpenGL", "Vulkan", "Metal"],
+            "referenceImage": "webgpu-fast-snapshot-rendering-groups.png"
+        },
+        {
+            "title": "WebGPU fast snapshot rendering - rendering groups on the canvas and in a render target - non compatibility mode",
+            "playgroundId": "#PQTZNT#0",
+            "useNonCompatibilityMode": "true",
+            "excludedGraphicsApis": ["D3D11", "D3D12", "OpenGL", "Vulkan", "Metal"],
+            "referenceImage": "webgpu-fast-snapshot-rendering-groups.png"
+        },
+        {
+            "title": "WebGPU fast snapshot rendering - rendering groups on the canvas and in a render target - without snapshot rendering",
+            "playgroundId": "#PQTZNT#0",
+            "replace": "const snapshotRendering = true;, const snapshotRendering = false;",
+            "excludedGraphicsApis": ["D3D11", "D3D12", "OpenGL", "Vulkan", "Metal"],
+            "referenceImage": "webgpu-fast-snapshot-rendering-groups.png"
         }
     ]
 }

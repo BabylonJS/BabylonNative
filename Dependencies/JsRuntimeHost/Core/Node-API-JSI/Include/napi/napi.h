@@ -61,7 +61,15 @@ struct napi_env__ {
         rt.global().getPropertyAsFunction(rt, "Float32Array"),
         rt.global().getPropertyAsFunction(rt, "Float64Array")}
     , boolean_func{rt.global().getPropertyAsFunction(rt, "Boolean")}
-    , number_func{rt.global().getPropertyAsFunction(rt, "Number")} {
+    // Unary plus is ECMAScript ToNumber; Number() is not, as it converts a BigInt. The function returns
+    // what the conversion throws inside an object, because a JSI runtime may report an exception from a
+    // function it calls as a new Error.
+    , to_number_func{rt.evaluateJavaScript(
+                         std::make_shared<facebook::jsi::StringBuffer>(
+                             "(function (value) { try { return +value; } catch (error) { return {error}; } })"),
+                         "napi-to-number.js")
+                         .asObject(rt)
+                         .asFunction(rt)} {
   }
 
   facebook::jsi::Runtime& rt;
@@ -71,7 +79,7 @@ struct napi_env__ {
   facebook::jsi::Function promise_ctor;
   facebook::jsi::Function typed_array_ctor[9];
   facebook::jsi::Function boolean_func;
-  facebook::jsi::Function number_func;
+  facebook::jsi::Function to_number_func;
 
   facebook::jsi::Value last_exception;
 };

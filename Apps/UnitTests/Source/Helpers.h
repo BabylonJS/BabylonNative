@@ -20,6 +20,9 @@ namespace Helpers
     // bgfx framebuffer via wrapNativeTexture. samples > 1 requires renderTarget = true.
     // Implemented for D3D11, Metal and OpenGL; D3D12 throws. OpenGL throws for samples > 1.
     Babylon::Graphics::TextureT CreateTexture(Babylon::Graphics::DeviceT device, uint32_t width, uint32_t height, uint32_t arraySize = 1, bool renderTarget = false, uint32_t samples = 1);
+    // Creates a texture with render-target access and no shader-resource access where the API
+    // supports that distinction. Used to verify render-target-only ExternalTexture imports.
+    Babylon::Graphics::TextureT CreateOutputOnlyTexture(Babylon::Graphics::DeviceT device, uint32_t width, uint32_t height);
     void DestroyTexture(Babylon::Graphics::TextureT texture);
 
     // Creates a 2D texture array initialized to one solid color per slice. Used by

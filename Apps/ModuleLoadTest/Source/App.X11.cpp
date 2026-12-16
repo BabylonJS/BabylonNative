@@ -113,11 +113,14 @@ namespace ModuleLoadTest
             // Vulkan loader and implicit/explicit layers
             "libvulkan",
             "libvklayer_",
-            // Mesa shared renderer shim (libgallium-<mesa>-<ubuntu>.so) and
-            // the LLVM library it uses for shader compilation — both carry a
-            // version suffix that drifts with Ubuntu image updates.
+            // Mesa shared renderer shim (libgallium-<mesa>-<ubuntu>.so), the
+            // LLVM library it uses for shader compilation, and the Z3 solver
+            // that newer Ubuntu LLVM builds link against (pulled in by Mesa
+            // 26.2) — all carry a version suffix that drifts with Ubuntu
+            // image updates.
             "libgallium-",
             "libllvm.so.",
+            "libz3.so.",
             // GLVND variants
             "libgl.",
             "libglx",

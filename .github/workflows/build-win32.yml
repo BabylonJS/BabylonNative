@@ -128,6 +128,7 @@ jobs:
             -D BABYLON_DEBUG_TRACE=ON ^
             -D BABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON ^
             -D BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON ^
+            -D JSRUNTIMEHOST_NODE_API_TESTS=ON ^
             -D ENABLE_SANITIZERS=${{ steps.vars.outputs.sanitizer_flag }}
 
       - name: Build
@@ -264,6 +265,13 @@ jobs:
         run: |
           cd build\${{ steps.vars.outputs.solution_name }}\Dependencies\UrlLib\Tests\RelWithDebInfo
           UrlLibTests
+
+      - name: Node-API Conformance Tests
+        if: ${{ inputs.napi-type != 'jsi' && !inputs.nativewebgpu }}
+        shell: cmd
+        run: |
+          cd build\${{ steps.vars.outputs.solution_name }}\Dependencies\JsRuntimeHost\Tests\NodeApi\RelWithDebInfo
+          NodeApiTests
 
       - name: Stage UnitTests Crash Dump
         if: failure()

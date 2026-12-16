@@ -9,8 +9,41 @@
 #include <string_view>
 #include <utility>
 
+#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
+#include <functional>
+#include <mutex>
+#endif
+
 namespace Babylon::Polyfills::Internal
 {
+#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
+    namespace
+    {
+        std::mutex g_anchorReleaseTestHookMutex{};
+        std::function<void(bool)> g_anchorReleaseTestHook{};
+    }
+
+    void SetXMLHttpRequestAnchorReleaseTestHook(std::function<void(bool)> hook)
+    {
+        std::scoped_lock lock{g_anchorReleaseTestHookMutex};
+        g_anchorReleaseTestHook = std::move(hook);
+    }
+
+    void InvokeXMLHttpRequestAnchorReleaseTestHook(bool referenceEmpty)
+    {
+        std::function<void(bool)> hook{};
+        {
+            std::scoped_lock lock{g_anchorReleaseTestHookMutex};
+            hook = g_anchorReleaseTestHook;
+        }
+
+        if (hook)
+        {
+            hook(referenceEmpty);
+        }
+    }
+#endif
+
     namespace
     {
         namespace ResponseType
@@ -79,7 +112,7 @@ namespace Babylon::Polyfills::Internal
         {
             const auto hasScheme = [url](std::string_view scheme) {
                 return url.size() > scheme.size() && url[scheme.size()] == ':' &&
-                    std::equal(scheme.begin(), scheme.end(), url.begin(), [](char l, char r) { return ToUpper(l) == ToUpper(r); });
+                       std::equal(scheme.begin(), scheme.end(), url.begin(), [](char l, char r) { return ToUpper(l) == ToUpper(r); });
             };
             return hasScheme("http") || hasScheme("https");
         }
@@ -410,8 +443,8 @@ namespace Babylon::Polyfills::Internal
     bool XMLHttpRequest::IsInFlight() const
     {
         return (m_readyState == ReadyState::Opened && m_sendFlag) ||
-            m_readyState == ReadyState::HeadersReceived ||
-            m_readyState == ReadyState::Loading;
+               m_readyState == ReadyState::HeadersReceived ||
+               m_readyState == ReadyState::Loading;
     }
 
     void XMLHttpRequest::Supersede()
@@ -537,9 +570,33 @@ namespace Babylon::Polyfills::Internal
         // (e.g. once the requesting script drops its reference) and the
         // continuation would then run on a freed `this`. The anchor lives in a
         // shared_ptr owned by the continuation lambda, so it is released
-        // automatically once the request settles and the lambda is destroyed --
-        // no member self-reference to clear. (Mirrors FileReader's anchor.)
-        auto anchor = std::make_shared<Napi::ObjectReference>(Napi::Persistent(self));
+        // automatically once the request settles -- no member self-reference to
+        // clear. (Mirrors FileReader's anchor.)
+        //
+        // The continuation releases the reference on the JavaScript thread. If the
+        // runtime shuts down first, the continuation is dropped without running,
+        // possibly on another thread after the environment is gone, so the
+        // reference must not be released then. SuppressDestruct() is not enough:
+        // it is a no-op on JSI, where the destructor releases an engine handle.
+        // Free the storage without running the destructor instead. On Node-API
+        // engines the suppressed destructor would do nothing more; on JSI the
+        // engine handle is leaked rather than released into a destroyed runtime.
+        std::shared_ptr<Napi::ObjectReference> anchor{
+            new Napi::ObjectReference{Napi::Persistent(self)},
+            [](Napi::ObjectReference* reference) {
+                const bool referenceEmpty = reference->IsEmpty();
+#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
+                InvokeXMLHttpRequestAnchorReleaseTestHook(referenceEmpty);
+#endif
+                if (referenceEmpty)
+                {
+                    delete reference;
+                    return;
+                }
+
+                reference->SuppressDestruct();
+                ::operator delete(reference);
+            }};
 
         m_requestSent = true;
         StartTimeout(self);
@@ -550,20 +607,35 @@ namespace Babylon::Polyfills::Internal
                 .then(arcana::inline_scheduler, arcana::cancellation::none(), [sendRegion{std::move(sendRegion)}]() mutable {
                     sendRegion.reset();
                 })
-                .then(m_runtimeScheduler, arcana::cancellation::none(), [this, anchor{std::move(anchor)}, generation, request{m_request}](const arcana::expected<void, std::exception_ptr>& result) {
-                    // `request` is the UrlRequest this transfer was started on. Holding it here keeps
-                    // it alive until the platform is done with it, also when abort() or open() has
-                    // moved m_request on to a new one in the meantime.
-                    static_cast<void>(request);
+                // If the environment shuts down first, this object is destroyed while the request is in flight.
+                // arcana keeps a reference to the scheduler passed to then(), so dispatch through a copy of
+                // m_runtimeScheduler, and keep the shared request state alive until the continuation runs or is dropped.
+                .then(arcana::inline_scheduler, arcana::cancellation::none(), [runtimeScheduler{m_runtimeScheduler}, request{m_request}, this, anchor{std::move(anchor)}, generation](const arcana::expected<void, std::exception_ptr>& result) mutable {
+                    runtimeScheduler([request{std::move(request)}, this, anchor{std::move(anchor)}, generation, result]() {
+                        const Napi::ObjectReference selfRef{std::move(*anchor)};
+                        // Node-API-JSI's ObjectReference move constructor copies its
+                        // source, so explicitly clear the anchor on the JavaScript
+                        // thread. Other engines already leave it empty.
+                        anchor->Reset();
 
-                    // Run on every outcome -- a transport exception as well as a completed transfer --
-                    // so the request always reaches DONE and loadend.
-                    OnSettled(anchor->Value(), generation, result.has_error());
+                        // `request` is the UrlRequest this transfer was started on. Holding it here keeps
+                        // it alive until the platform is done with it, also when abort() or open() has
+                        // moved m_request on to a new one in the meantime.
+                        static_cast<void>(request);
+
+                        // Run on every outcome -- a transport exception as well as a completed transfer --
+                        // so the request always reaches DONE and loadend.
+                        OnSettled(selfRef.Value(), generation, result.has_error());
+                    });
                 });
         }
         catch (...)
         {
             // The transfer could not be started, so there is nothing to wait for.
+            if (anchor)
+            {
+                anchor->Reset();
+            }
             m_sendFlag = false;
             CancelTimeout();
             throw;

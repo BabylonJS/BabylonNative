@@ -4,6 +4,7 @@
 #include <Babylon/Api.h>
 
 #include <functional>
+#include <memory>
 #include <mutex>
 
 namespace Babylon
@@ -45,9 +46,15 @@ namespace Babylon
         JsRuntime& operator=(const JsRuntime&) = delete;
 
     private:
-        JsRuntime(Napi::Env, DispatchFunctionT);
+        friend class JsRuntimeScheduler;
 
-        DispatchFunctionT m_dispatchFunction{};
-        std::mutex m_mutex{};
+        JsRuntime(Napi::Env, DispatchFunctionT);
+        ~JsRuntime();
+
+        // Returns a dispatch function that can outlive this JsRuntime. Calls made after
+        // the JsRuntime is destroyed are dropped.
+        DispatchFunctionT CreateSafeDispatchFunction() const;
+
+        std::shared_ptr<InternalState> m_state{};
     };
 }

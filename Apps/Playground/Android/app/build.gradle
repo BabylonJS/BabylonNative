@@ -81,7 +81,28 @@ tasks.configureEach { task ->
 tasks.named('preBuild').configure { dependsOn ':BabylonNative:assembleRelease' }
 
 tasks.register('copyFiles') {
+    // Apps/CMakeLists.txt runs `npm install` while configuring the native build, so on a
+    // clean checkout node_modules only exists once :BabylonNative:assembleRelease has run.
+    dependsOn ':BabylonNative:assembleRelease'
     doLast {
+        // copy silently skips missing sources, which would package an APK without Babylon.js.
+        def nodeModules = file('../../../node_modules')
+        def missing = [
+            'babylonjs/babylon.es5.js',
+            'babylonjs-addons/babylonjs.addons.es5.js',
+            'babylonjs-loaders/babylonjs.loaders.es5.js',
+            'babylonjs-materials/babylonjs.materials.es5.js',
+            'babylonjs-gui/babylon.gui.es5.js',
+            'babylonjs-serializers/babylonjs.serializers.es5.js',
+            'babylonjs-procedural-textures/babylonjs.proceduralTextures.es5.js',
+            'earcut/dist/earcut.min.js',
+            '@babylonjs/havok/lib/umd/HavokPhysics_umd.js',
+            '@babylonjs/havok/lib/umd/HavokPhysics.wasm',
+        ].findAll { !new File(nodeModules, it).exists() }
+        if (!missing.isEmpty()) {
+            throw new GradleException("Missing ${missing.join(', ')} under ${nodeModules}; run `npm install` in Apps.")
+        }
+
         copy {
             from '../../../node_modules/babylonjs'
             include "babylon.es5.js"

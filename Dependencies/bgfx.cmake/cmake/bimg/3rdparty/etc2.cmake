@@ -15,11 +15,12 @@ if(NOT IS_DIRECTORY ${BIMG_DIR})
 endif()
 
 if(NOT ETC2_LIBRARIES)
-	file(
-		GLOB_RECURSE #
-		ETC2_SOURCES #
-		${BIMG_DIR}/3rdparty/etcpak/**.cpp #
-		${BIMG_DIR}/3rdparty/etcpak/**.hpp #
-	)
-	set(ETC2_INCLUDE_DIR ${BIMG_DIR}/3rdparty)
+    set(ETC2_SOURCES ${BIMG_DIR}/3rdparty/etcpak/etcpak-amalgamated.cpp)
+    file(
+        GLOB_RECURSE #
+        ETC2_HEADERS #
+        ${BIMG_DIR}/3rdparty/etcpak/**.hpp #
+    )
+    list(APPEND ETC2_SOURCES ${ETC2_HEADERS})
+    set(ETC2_INCLUDE_DIR ${BIMG_DIR}/3rdparty)
 endif()

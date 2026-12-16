@@ -6,6 +6,7 @@
 #include <napi/napi.h>
 #include <gsl/util>
 
+#include <chrono>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -57,6 +58,21 @@ namespace Babylon::Embedding
             }
             return Babylon::Graphics::GetDevicePixelRatio(window);
         }
+
+#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+        // Longest RenderFrame waits for the previous NativeWebGPU frame before
+        // returning to the host without dispatching a new one.
+        constexpr std::chrono::milliseconds DawnFrameWaitTimeout{16};
+
+        void EndDawnFrame(RuntimeImpl& impl)
+        {
+            {
+                std::lock_guard lock{impl.m_dawnFrameMutex};
+                impl.m_dawnFrameInFlight = false;
+            }
+            impl.m_dawnFrameDone.notify_all();
+        }
+#endif
     }
 
     View::View(Runtime& runtime, Babylon::Graphics::WindowT nativeWindow)
@@ -89,7 +105,7 @@ namespace Babylon::Embedding
         if (m_initialized &&
             m_runtime.m_suspendCount.load(std::memory_order_relaxed) == 0)
         {
-            m_runtime.m_device->FinishRenderingCurrentFrame();
+            FinishFrame();
         }
 #endif
 
@@ -108,9 +124,17 @@ namespace Babylon::Embedding
             return;
         }
 #if !BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
-        m_runtime.m_device->FinishRenderingCurrentFrame();
+        FinishFrame();
 #endif
     }
+
+#if !BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+    void ViewImpl::FinishFrame()
+    {
+        m_runtime.m_device->FinishRenderingCurrentFrame();
+        m_runtime.m_replacedDeviceWindows.clear();
+    }
+#endif
 
     void ViewImpl::Resume()
     {
@@ -165,6 +189,12 @@ namespace Babylon::Embedding
             m_runtime.RunFirstAttachInit(m_window, lw, lh);
         }
 #else
+        // The Device holds the windows until it's done with them, but the
+        // host may release a window once its View is destroyed, so the
+        // Runtime keeps them alive too.
+        m_runtime.m_replacedDeviceWindows.push_back(std::move(m_runtime.m_deviceWindow));
+        m_runtime.m_deviceWindow = WindowReference{m_window};
+
         const bool firstAttachEver = !m_runtime.m_device;
         if (firstAttachEver)
         {
@@ -220,27 +250,35 @@ namespace Babylon::Embedding
 
 #if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
         // Dispatch one frame at a time so the host cannot flood the JS queue.
-        if (!impl.m_dawnFrameInFlight.exchange(true))
+        // Like FinishRenderingCurrentFrame on the bgfx path, wait for the
+        // previous frame first so a host that calls RenderFrame in a loop does
+        // not spin a core. The wait is bounded so the host can still pump its
+        // events while the JS thread runs a long task.
         {
-            bool dispatched = false;
-            const auto resetOnDispatchFailure = gsl::finally([&] {
-                if (!dispatched)
-                {
-                    impl.m_dawnFrameInFlight.store(false, std::memory_order_relaxed);
-                }
-            });
-            impl.m_appRuntime->Dispatch([implPtr = &impl](Napi::Env env) {
-                const auto resetInFlight = gsl::finally([implPtr] {
-                    implPtr->m_dawnFrameInFlight.store(false, std::memory_order_relaxed);
-                });
-                Babylon::Plugins::NativeWebGPU::Tick(env);
-            });
-            dispatched = true;
+            std::unique_lock lock{impl.m_dawnFrameMutex};
+            if (!impl.m_dawnFrameDone.wait_for(lock, DawnFrameWaitTimeout, [&impl] { return !impl.m_dawnFrameInFlight; }))
+            {
+                return;
+            }
+            impl.m_dawnFrameInFlight = true;
         }
+
+        bool dispatched = false;
+        const auto endFrameOnDispatchFailure = gsl::finally([&] {
+            if (!dispatched)
+            {
+                EndDawnFrame(impl);
+            }
+        });
+        impl.m_appRuntime->Dispatch([implPtr = &impl](Napi::Env env) {
+            const auto endFrame = gsl::finally([implPtr] { EndDawnFrame(*implPtr); });
+            Babylon::Plugins::NativeWebGPU::Tick(env);
+        });
+        dispatched = true;
 #else
         // Babylon's JS render loop runs between Start and Finish, scheduled
         // via DeviceUpdate's SafeTimespanGuarantor onto the JS thread.
-        impl.m_device->FinishRenderingCurrentFrame();
+        m_impl->FinishFrame();
         impl.m_device->StartRenderingCurrentFrame();
 #endif
     }

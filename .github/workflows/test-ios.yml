@@ -48,8 +48,32 @@ jobs:
           echo "Simulator launch exit status: $status"
           cat "test-results/$name.stdout.log"
           cat "test-results/$name.stderr.log" >&2
-          test "$status" -eq 0
-          tail -n 1 "test-results/$name.stderr.log" | tr -d '\r ' | grep -x 0
+          if [[ "$status" -ne 0 ]]; then
+            echo "::error::simctl launch failed (exit status: $status)"
+            exit 1
+          fi
+          container_status=0
+          data_container="$(gtimeout 120s xcrun simctl get_app_container "$SIMULATOR" "$application" data)" \
+            || container_status=$?
+          if [[ "$container_status" -ne 0 ]]; then
+            echo "::error::Failed to locate the iOS test app data container (exit status: $container_status)"
+            exit 1
+          fi
+          # Must match ResultFileName and NSCachesDirectory in the iOS test app.
+          result_relative_path=Library/Caches/test-result.txt
+          result_file="$data_container/$result_relative_path"
+          if [[ ! -f "$result_file" ]]; then
+            echo "::error::The iOS test app exited without writing its result"
+            exit 1
+          fi
+          cp "$result_file" "test-results/$name.result.txt"
+          result="$(tr -d '\r\n ' < "$result_file")"
+          if [[ ! "$result" =~ ^-?[0-9]+$ ]]; then
+            echo "::error::The iOS test app exited before finishing (result: $result)"
+            exit 1
+          fi
+          echo "iOS test result: $result"
+          test "$result" -eq 0
       - name: Collect iOS failure diagnostics
         if: ${{ failure() && steps.simulator.outputs.udid != '' }}
         env:

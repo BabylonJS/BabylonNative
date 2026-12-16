@@ -107,10 +107,11 @@ endif()
 
 # Manually install the JSI headers
 if(NAPI_JAVASCRIPT_ENGINE STREQUAL "JSI")
-    set(V8JSI_VERSION "0.64.33")
+    set(V8JSI_VERSION "0.79.53")
+    set(V8JSI_UWP_VERSION "0.64.33")
     set(NUGET_PATH "${CMAKE_BINARY_DIR}/NuGet")
     if (WINDOWS_STORE)
-        set(V8JSI_PACKAGE_PATH "${NUGET_PATH}/packages/ReactNative.V8Jsi.Windows.UWP.${V8JSI_VERSION}")
+        set(V8JSI_PACKAGE_PATH "${NUGET_PATH}/packages/ReactNative.V8Jsi.Windows.UWP.${V8JSI_UWP_VERSION}")
     else()
         set(V8JSI_PACKAGE_PATH "${NUGET_PATH}/packages/ReactNative.V8Jsi.Windows.${V8JSI_VERSION}")
     endif()

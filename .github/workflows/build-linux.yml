@@ -27,14 +27,17 @@ on:
 
 env:
   UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1:symbolize=1
-  ASAN_OPTIONS: abort_on_error=1
+  # On 64-bit Linux ASan sets RLIMIT_CORE to 0 unless disable_coredump=0, which would leave the
+  # core-dump upload below empty after an ASan abort. use_madv_dontdump (on by default) keeps the
+  # shadow memory out of the dump.
+  ASAN_OPTIONS: abort_on_error=1:disable_coredump=0
   # Absorb transient npm registry / CDN flakes during `npm install` in Apps/CMakeLists.txt.
   # npm's default fetch-retries is 2; bump to 5 (npm's own exponential backoff handles spacing).
   npm_config_fetch_retries: '5'
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Ubuntu_Clang_JSC (build + full validation run) takes ~28-29 minutes, so 30 caused spurious cancellations.
     timeout-minutes: 180
     env:
@@ -58,6 +61,10 @@ jobs:
           if [ "${{ inputs.nativewebgpu }}" = "true" ]; then
             sudo apt-get install -y libx11-xcb-dev
           fi
+
+      - name: Node-API-JSI configure test
+        if: ${{ !inputs.nativewebgpu && inputs.graphics-api == 'OpenGL' && inputs.js-engine == 'JavaScriptCore' && inputs.cc == 'clang' }}
+        run: cmake -G Ninja -S Dependencies/JsRuntimeHost/Tests/NodeApiJsiConfigure -B build/NodeApiJsiConfigure
 
       # Compiler cache. PRs only restore (they can read the cache saved by master pushes);
       # only master pushes save, so PR runs don't churn the repository cache quota.
@@ -91,6 +98,7 @@ jobs:
             -D BABYLON_DEBUG_TRACE=ON \
             -D BABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON \
             -D BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON \
+            -D JSRUNTIMEHOST_NODE_API_TESTS=ON \
             ${{ inputs.js-engine == 'Hermes' && '-D HERMES_UNICODE_LITE=ON -D HERMES_ALLOW_BOOST_CONTEXT=0' || '' }} \
             -D ENABLE_SANITIZERS=${{ inputs.enable-sanitizers && 'ON' || 'OFF' }} .
           ninja -C build/Linux
@@ -137,31 +145,24 @@ jobs:
       # minutes instead of letting it run into the job timeout. Sanitizer builds
       # keep the default timeouts since instrumented decodes run much slower.
       - name: Validation Tests
-        if: ${{ !inputs.nativewebgpu && inputs.graphics-api != 'Vulkan' && inputs.js-engine == 'JavaScriptCore' && inputs.cc == 'clang' }}
+        if: ${{ !inputs.nativewebgpu && inputs.js-engine == 'JavaScriptCore' && inputs.cc == 'clang' }}
+        timeout-minutes: 60
+        env:
+          GRAPHICS_API: ${{ inputs.graphics-api }}
         run: |
           cd build/Linux/Apps/Playground
           ulimit -c unlimited
-          xvfb-run ./Playground ${{ !inputs.enable-sanitizers && '--test-timeout=120' || '' }} app:///Scripts/validation_native.js
-
-      # The full Vulkan suite currently has broad reference-image differences and
-      # crashes in Glow layer and LODs: https://github.com/BabylonJS/BabylonNative/issues/1878
-      - name: Vulkan Validation Tests
-        if: ${{ !inputs.nativewebgpu && inputs.graphics-api == 'Vulkan' && inputs.js-engine == 'JavaScriptCore' }}
-        timeout-minutes: 5
-        run: |
-          cd build/Linux/Apps/Playground
-          ulimit -c unlimited
-          printf '%s\n' \
-            'globalThis._playgroundOptions = { saveResults: false, testIndices: [48, 53] };' \
-            > Scripts/vulkan_ci_options.js
-          set -o pipefail
+          validation_options=()
+          if [ "$GRAPHICS_API" = "Vulkan" ]; then
+            printf '%s\n' \
+              'globalThis._playgroundOptions = { validationProfile: "linux-vulkan-lavapipe" };' \
+              > Scripts/vulkan_ci_options.js
+            validation_options+=(app:///Scripts/vulkan_ci_options.js)
+          fi
           xvfb-run --auto-servernum ./Playground \
-            app:///Scripts/vulkan_ci_options.js \
-            app:///Scripts/validation_native.js | tee vulkan-validation.log
-          test "$(grep -c '^Running ' vulkan-validation.log)" -eq 2
-          grep -Fx 'Running Capsule' vulkan-validation.log
-          grep -Fx 'Running Multi camera rendering' vulkan-validation.log
-          grep -Fx 'Run complete. ran=2 passed=2 failed=0 missingRef=0 skipped=0' vulkan-validation.log
+            ${{ !inputs.enable-sanitizers && '--test-timeout=120' || '' }} \
+            "${validation_options[@]}" \
+            app:///Scripts/validation_native.js
 
       - name: Unit Tests
         if: ${{ !inputs.nativewebgpu }}
@@ -215,13 +216,17 @@ jobs:
         working-directory: build/Linux/Dependencies/UrlLib/Tests
         run: ./UrlLibTests
 
+      - name: Node-API Conformance Tests
+        if: ${{ !inputs.nativewebgpu }}
+        working-directory: build/Linux/Dependencies/JsRuntimeHost/Tests/NodeApi
+        run: ./NodeApiTests
+
       - name: Upload Vulkan Test Results
         if: ${{ always() && !inputs.nativewebgpu && inputs.graphics-api == 'Vulkan' }}
         uses: actions/upload-artifact@v6
         with:
           name: ${{ inputs.cc }}-${{ inputs.js-engine }}-${{ inputs.graphics-api }}${{ inputs.enable-sanitizers && '-sanitizer' || '' }}-test-results
           path: |
-            build/Linux/Apps/Playground/vulkan-validation.log
             build/Linux/Apps/UnitTests/vulkan-unit-test-results.xml
 
       - name: Upload Rendered Pictures

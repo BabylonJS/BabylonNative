@@ -2,6 +2,7 @@ import Mocha from "mocha";
 import { expect } from "chai";
 import { registerTriangleStripDepthTests } from "./tests.nativeEngine.triangleStripDepth";
 import { registerDefaultCullingTests } from "./tests.nativeEngine.defaultCulling";
+import { registerIntegerClearTests } from "./tests.nativeEngine.integerClear";
 import { registerIblCdfTests } from "./tests.nativeEngine.iblCdf";
 import { registerPngTests } from "./tests.nativeEngine.png";
 import { registerCanvasImageTests } from "./tests.nativeEngine.canvasImage";
@@ -50,6 +51,7 @@ declare const _native: any;
 
 registerTriangleStripDepthTests(describe, it, skipCanvasGpuTests);
 registerDefaultCullingTests(describe, it, hasGpuRendering);
+registerIntegerClearTests(describe, it, hasGpuRendering && !!_native.Engine.CAPS_INTEGER_COLOR_ATTACHMENTS);
 registerIblCdfTests(describe, it, skipCanvasGpuTests);
 registerPngTests(describe, it, hasGpuRendering && hasNativeImageLoading);
 registerAttributeLessInstancingTests(describe, it, hasAttributeLessInstancing);
@@ -717,12 +719,8 @@ describe("Canvas2D", function () {
         if (!(pixels instanceof Uint8Array)) {
           throw new Error("Expected RGBA8 GPU readback for curved clips");
         }
-        // Native readback is bottom-up; assertions below use Canvas coordinates.
-        const topDown = new Uint8Array(pixels.length);
-        for (let y = 0; y < 64; ++y) {
-          topDown.set(pixels.subarray(y * 64 * 4, (y + 1) * 64 * 4), (63 - y) * 64 * 4);
-        }
-        return topDown;
+        // update(invertY = false) uploads Canvas rows top-down, so readback rows are already in Canvas coordinates.
+        return pixels;
       };
       for (const mode of ["text", "fill", "stroke", "image", "clear", "blur(1px)", "blur(3px)"]) {
         ctx.fillStyle = "white";
@@ -2344,6 +2342,20 @@ describe("NativeTextureFormats", function () {
     const texture = engine.createTexture();
     try {
       expect(() => engine.initializeTexture(texture, 16, 16, false, 0xffffffff, true, false, 1)).to.throw("Invalid texture format");
+    } finally {
+      engine.deleteTexture(texture);
+      engine.dispose();
+    }
+  });
+
+  it("reports bgfx's reason when frame buffer validation fails", function () {
+    const engine = new _native.Engine();
+    const texture = engine.createTexture();
+    try {
+      engine.initializeTexture(texture, 4, 4, false, _native.Engine.TEXTURE_FORMAT_RGBA8, true, false, 1);
+      // The texture has a single level, so attaching mip 3 must be rejected before bgfx::createFrameBuffer.
+      expect(() => engine.createFrameBuffer(texture, 1, 1, false, false, 1, 0, 3, false))
+        .to.throw(/^Failed to create frame buffer: .*Invalid texture mip level/);
     } finally {
       engine.deleteTexture(texture);
       engine.dispose();
