@@ -69,10 +69,25 @@ Screenshot export consumes the native adapter's last requested frame, preserves 
 
 The controller binds to loopback with a random endpoint. BrowserStack Local must register the exact cloud identifier before allocation. Credentials never enter app arguments or scripts. Traces, video, network capture and Appium debug screenshots are disabled. Private tunnel logs remain outside result artifacts and are deleted on cleanup. Device diagnostics and saved metadata are credential-redacted.
 
+## Changing the Babylon.js pin
+
+`babylonjs-ref.txt` pins the shared suite as `repository@full-commit-SHA`. The scene list depends only on that commit, so it changes only when a pull request changes this file. CI doesn't compare scene lists; the author of that pull request does:
+
+1. Prepare a Babylon.js checkout at the old pin and one at the new pin, as described in [Run the shared suite](#run-the-shared-suite). From this directory, list and compare their scenes. Listing needs no device or credentials, and both platforms select the same scenes.
+
+   ```powershell
+   $env:MOBILE_PLATFORM = 'android'
+   $env:BABYLON_JS_ROOT = '<old checkout>'; $env:PLAYWRIGHT_JSON_OUTPUT_NAME = "$PWD\mobile-results\scenes-old.json"; node run.cjs --list --reporter=json > $null
+   $env:BABYLON_JS_ROOT = '<new checkout>'; $env:PLAYWRIGHT_JSON_OUTPUT_NAME = "$PWD\mobile-results\scenes-new.json"; node run.cjs --list --reporter=json > $null
+   node compare-scenes.cjs mobile-results\scenes-old.json mobile-results\scenes-new.json <old-repository> <old-sha> <new-repository> <new-sha>
+   ```
+
+2. Paste the output into the pull request description. For each removed scene, give the Babylon.js reason (removed, renamed or newly excluded) and say whether losing that coverage on Native is acceptable.
+3. Run the added scenes on Android and iOS with the manual workflow's `test-grep` input, report the results, and link an issue for each failure.
+4. Check that the automatic smoke set still selects exactly the nine qualified scenes: with the new checkout, set `MOBILE_TEST_GREP` to the value in `.github/workflows/mobile-visual-tests-browserstack.yml` and run `node run.cjs --list`. It must report `Total: 9 tests`. If a scene was renamed or removed, or a new title matches, update that expression.
+
 ## Continuous integration
 
 Pull requests and pushes to `master` build the opt-in Android APK and unsigned iOS IPA without BrowserStack credentials, run portable controls, and upload the packages as short-lived artifacts. A separate `workflow_run` workflow, defined on the default branch, downloads pull-request packages and runs the trusted Native test runner against BrowserStack; successful pushes to `master` also run the device tests. Automatic checks run a fixed nine-scene smoke set qualified on both platforms; the manual workflow can select individual tests or run the full eligible suite. The trusted workflow does not check out or execute pull-request scripts while credentials are available. The upstream `browserstack-mobile` environment holds the BrowserStack credentials and is limited to `master`.
-
-The selected Babylon.js suite is pinned as `repository@full-commit-SHA` in `babylonjs-ref.txt`. If a pull request changes either part of the pin, CI runs the same native Playwright listing against both sources and reports added and removed scene titles in the job summary. Reviewers can see the exact coverage change before the pin is merged.
 
 The manual workflow remains available for running only a selected platform, choosing devices, and testing a trusted commit from `BabylonJS/Babylon.js` or `bghgary/Babylon.js`. Keep its credentials on the `browserstack-mobile` environment, never in workflow inputs, repository files, recovery scripts, URLs or artifacts. Cloud jobs use one device per selected platform, at most two simultaneously. Extra device/operating-system combinations require measured qualification; one device does not establish platform-wide coverage. This workflow does not authorize production rollout or a purchase.
