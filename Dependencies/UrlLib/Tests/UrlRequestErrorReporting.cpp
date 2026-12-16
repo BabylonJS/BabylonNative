@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -338,6 +339,7 @@ namespace
 
         ~RespondingServer()
         {
+            m_stopRequested.store(true, std::memory_order_relaxed);
             if (m_thread.joinable())
             {
                 m_thread.join();
@@ -359,31 +361,46 @@ namespace
         }
 
     private:
-        static bool WaitForReadable(NativeSocket socket, std::chrono::steady_clock::time_point deadline)
+        bool WaitForReadable(NativeSocket socket, std::chrono::steady_clock::time_point deadline) const
         {
-            const auto now = std::chrono::steady_clock::now();
-            if (now >= deadline)
+            while (!m_stopRequested.load(std::memory_order_relaxed))
             {
-                return false;
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= deadline)
+                {
+                    return false;
+                }
+
+                const auto pollDeadline = now + PollInterval;
+                const auto waitUntil = pollDeadline < deadline ? pollDeadline : deadline;
+                const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(waitUntil - now);
+                timeval timeout{};
+                timeout.tv_sec = static_cast<decltype(timeout.tv_sec)>(remaining.count() / 1'000'000);
+                timeout.tv_usec = static_cast<decltype(timeout.tv_usec)>(remaining.count() % 1'000'000);
+                fd_set readSet;
+                FD_ZERO(&readSet);
+                FD_SET(socket, &readSet);
+
+                const int result = ::select(SelectDescriptorCount(socket), &readSet, nullptr, nullptr, &timeout);
+                if (result > 0)
+                {
+                    return FD_ISSET(socket, &readSet);
+                }
+                if (result < 0)
+                {
+                    return false;
+                }
             }
-
-            const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - now);
-            timeval timeout{
-                static_cast<long>(remaining.count() / 1'000'000),
-                static_cast<long>(remaining.count() % 1'000'000)};
-            fd_set readSet;
-            FD_ZERO(&readSet);
-            FD_SET(socket, &readSet);
-
-            const int result = ::select(SelectDescriptorCount(socket), &readSet, nullptr, nullptr, &timeout);
-            return result > 0 && FD_ISSET(socket, &readSet);
+            return false;
         }
 
         static constexpr auto SocketTimeout = std::chrono::seconds{5};
+        static constexpr auto PollInterval = std::chrono::milliseconds{50};
         static constexpr std::size_t MaxRequestHeaderSize = 16 * 1024;
 
         NativeSocket m_listener{InvalidSocket};
         uint16_t m_port{0};
+        std::atomic_bool m_stopRequested{false};
         std::thread m_thread{};
     };
 
