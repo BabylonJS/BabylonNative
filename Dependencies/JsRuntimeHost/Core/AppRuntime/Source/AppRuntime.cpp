@@ -51,6 +51,39 @@ namespace Babylon
         std::thread m_thread;
     };
 
+#ifdef JSRUNTIMEHOST_APPRUNTIME_TEST_HOOKS
+    namespace
+    {
+        std::mutex g_teardownTestHookMutex{};
+        std::function<void()> g_teardownTestHook{};
+
+        // Test-only: runs on the destroying thread after ~AppRuntime has cancelled the dispatch
+        // loop and before it joins the JavaScript thread.
+        void InvokeTeardownTestHook()
+        {
+            std::function<void()> hook{};
+            {
+                std::scoped_lock lock{g_teardownTestHookMutex};
+                hook = g_teardownTestHook;
+            }
+
+            if (hook)
+            {
+                hook();
+            }
+        }
+    }
+
+    namespace Internal
+    {
+        void SetAppRuntimeTeardownTestHook(std::function<void()> hook)
+        {
+            std::scoped_lock lock{g_teardownTestHookMutex};
+            g_teardownTestHook = std::move(hook);
+        }
+    }
+#endif
+
     void AppRuntime::RunDispatcher()
     {
         while (!m_impl->m_cancelSource.cancelled())
@@ -111,6 +144,10 @@ namespace Babylon
         // consumers can finish cleanup work before the runtime is destroyed.
         m_impl->m_cancelSource.cancel();
         m_impl->Append([](Napi::Env) {});
+
+#ifdef JSRUNTIMEHOST_APPRUNTIME_TEST_HOOKS
+        InvokeTeardownTestHook();
+#endif
 
         m_impl->m_thread.join();
     }

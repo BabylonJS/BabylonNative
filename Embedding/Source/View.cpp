@@ -105,7 +105,7 @@ namespace Babylon::Embedding
         if (m_initialized &&
             m_runtime.m_suspendCount.load(std::memory_order_relaxed) == 0)
         {
-            m_runtime.m_device->FinishRenderingCurrentFrame();
+            FinishFrame();
         }
 #endif
 
@@ -124,9 +124,17 @@ namespace Babylon::Embedding
             return;
         }
 #if !BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
-        m_runtime.m_device->FinishRenderingCurrentFrame();
+        FinishFrame();
 #endif
     }
+
+#if !BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+    void ViewImpl::FinishFrame()
+    {
+        m_runtime.m_device->FinishRenderingCurrentFrame();
+        m_runtime.m_replacedDeviceWindows.clear();
+    }
+#endif
 
     void ViewImpl::Resume()
     {
@@ -181,6 +189,12 @@ namespace Babylon::Embedding
             m_runtime.RunFirstAttachInit(m_window, lw, lh);
         }
 #else
+        // The Device holds the windows until it's done with them, but the
+        // host may release a window once its View is destroyed, so the
+        // Runtime keeps them alive too.
+        m_runtime.m_replacedDeviceWindows.push_back(std::move(m_runtime.m_deviceWindow));
+        m_runtime.m_deviceWindow = WindowReference{m_window};
+
         const bool firstAttachEver = !m_runtime.m_device;
         if (firstAttachEver)
         {
@@ -264,7 +278,7 @@ namespace Babylon::Embedding
 #else
         // Babylon's JS render loop runs between Start and Finish, scheduled
         // via DeviceUpdate's SafeTimespanGuarantor onto the JS thread.
-        impl.m_device->FinishRenderingCurrentFrame();
+        m_impl->FinishFrame();
         impl.m_device->StartRenderingCurrentFrame();
 #endif
     }

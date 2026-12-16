@@ -15,6 +15,7 @@ set(TEST_ASSETS
     "tests.externalTexture.layerCount.js"
     "tests.externalTexture.msaa.js"
     "tests.externalTexture.render.js"
+    "tests.javaScript.repeatedSceneLoadUnload.js"
     "tests.javaScript.all.js"
     "tests.shaderCache.basicScene.js"
     "tests.shaderCompilation.comprehensiveGLSL.js")
@@ -63,6 +64,7 @@ set(SOURCES
     "Source/Tests.ExternalTexture.Msaa.cpp"
     "Source/Tests.ExternalTexture.Render.cpp"
     "Source/Tests.JavaScript.cpp"
+    "Source/Tests.JavaScript.ResourceLeaks.cpp"
     "Source/Tests.NativeXr.RigidTransform.cpp"
     "Source/Tests.NativeEngine.InstanceData.cpp"
     "Source/Tests.NativeEngine.ImageFormats.cpp"
@@ -84,6 +86,7 @@ set(SOURCES
     "Source/Tests.ShaderCache.TransformFeedback.cpp"
     "Source/Tests.ShaderCompilation.cpp"
     "Source/Tests.ShaderCompilation.FragCoord.cpp"
+    "Source/Tests.Shutdown.cpp"
     "Source/Tests.UniformPadding.cpp"
     "Source/Helpers.h"
     "Source/DeviceImplTestAccess.h"
@@ -109,6 +112,7 @@ endif()
 
 if(GRAPHICS_API STREQUAL "Metal")
     set(SOURCES ${SOURCES}
+        "Source/Tests.Device.Metal.mm"
         "Source/Tests.ExternalTexture.Metal.cpp")
 endif()
 
@@ -118,6 +122,10 @@ if(APPLE)
         set(ADDITIONAL_COMPILE_DEFINITIONS
             PRIVATE USE_NOOP_METAL_DEVICE
             PRIVATE SKIP_EXTERNAL_TEXTURE_TESTS)
+    elseif(BABYLON_NATIVE_TESTS_RUN_METAL_EXTERNAL_TEXTURE_ARRAYS)
+        set(ADDITIONAL_COMPILE_DEFINITIONS
+            PRIVATE SKIP_EXTERNAL_TEXTURE_TESTS
+            PRIVATE RUN_EXTERNAL_TEXTURE_ARRAY_TESTS)
     endif()
     find_library(JAVASCRIPTCORE_LIBRARY JavaScriptCore)
     set(ADDITIONAL_LIBRARIES PRIVATE ${JAVASCRIPTCORE_LIBRARY})
@@ -241,10 +249,16 @@ if(GRAPHICS_API STREQUAL "OpenGL")
     #
     # Flipped sampling: the sampler and texture row flips these tests cover only run on
     # top-left-origin backends; GLSL samples in GL's native bottom-left orientation.
+    #
+    # Layer views: sampling one layer of an imported array through a sampler2D needs a texture
+    # view, which bgfx does not create for imported textures on the ES 3.0 renderer, so the
+    # layer renders black.
+    # See https://github.com/BabylonJS/BabylonNative/issues/2187.
     target_compile_definitions(UnitTests PRIVATE
         SKIP_MULTISAMPLE_TESTS
         SKIP_DEVICE_LOSS_TESTS
-        SKIP_FLIPPED_SAMPLING_TESTS)
+        SKIP_FLIPPED_SAMPLING_TESTS
+        SKIP_EXTERNAL_TEXTURE_LAYER_VIEW_TESTS)
 endif()
 
 add_test(NAME UnitTests COMMAND UnitTests)

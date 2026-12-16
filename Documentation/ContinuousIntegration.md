@@ -16,6 +16,37 @@ with `UseMultiToolTask=true`. Debug info uses `/Z7` (embedded in each object fil
 and precompiled headers are disabled, because ccache can't cache `/Zi` or PCH compiles.
 The Hermes and Android jobs in `nightly.yml` also use ccache, kept with the Azure
 `Cache@2` task and restored from the job's previous run.
+The Android jobs in `ci.yml` also cache Gradle's downloaded dependencies
+(`~/.gradle/caches/modules-2`) with the same policy. The cache reduces how often the jobs
+download from Maven Central and hit its rate limit, but doesn't prevent it: the first run
+after the key changes, an evicted cache, or dependencies missing from a fallback cache still
+download from Maven. The JavaScript engines share one cache, keyed on the Playground and
+JsRuntimeHost test Gradle files and Gradle wrapper properties; the NativeWebGPU job only
+restores it.
+
+`.github/workflows/binary-size.yml` reports how a PR changes two Playground binaries:
+the Win32 x64 D3D11 (Chakra) `RelWithDebInfo` executable and the Android arm64-v8a
+(V8) `libBabylonNativeEmbedding.so` from the release APK. Each job builds the PR's
+merge base and then its head. The Win32 build is configured like `Win32_x64_D3D11`
+plus `/MAP`; the Android build uses the same arguments as `Android_Ubuntu_V8` and
+measures the stripped library from the release APK. Both jobs restore their matching
+CI ccache, and Android also restores the shared Gradle dependency cache, so keep their
+build settings and cache keys in sync with the regular CI jobs. The Android job clears
+the native CMake state before each side so cached option values from the base cannot
+affect the head; compiler outputs still reuse ccache.
+
+`.github/scripts/binary-size.ps1` compares PE or ELF file and section sizes. Win32
+linker maps attribute changes to static libraries and symbols; Android keeps an
+unstripped copy outside the report and uses the NDK's `llvm-nm` to attribute symbol
+changes while reporting the stripped size that apps ship. Reports go to each job
+summary and to the `binary-size` and `binary-size-android-arm64` artifacts. A change
+of 1% or 64 KiB gets a notice; growth or shrinkage of 5% or 1 MiB gets a warning. The
+check is advisory and never fails because of a size change. The Win32 CI configuration
+turns on `BX_CONFIG_DEBUG` and `BABYLON_DEBUG_TRACE`, so read its deltas rather than
+its absolute sizes. Run the workflow manually (`workflow_dispatch`) to compare any
+two commits. `.github/scripts/test-binary-size-elf.ps1` builds a tiny changed-symbol
+fixture with the NDK compiler and verifies that case-distinct ELF symbol labels remain
+separate in the rendered report.
 
 Hermes jobs free disk space before building by removing unused hosted-runner
 toolchains through `.github/scripts/free-disk-space.ps1`. This applies to
@@ -41,7 +72,7 @@ successful run's packages. The packaged nightly job uploads error pictures on
 failure; all Win32 jobs upload crash dumps and associated binaries on failure.
 Other configurations retain their pipeline logs without artifact uploads.
 
-Sanitizer builds (Win32 x64 V8 D3D11 and macOS) run only in the Azure Pipelines
+Sanitizer builds (Win32 x64 V8 D3D11, macOS and Linux) run only in the Azure Pipelines
 `nightly-extended.yml` pipeline, scheduled at 01:00 UTC Tuesday through Saturday
 (after `nightly.yml`), or when that pipeline is run manually. Nothing consumes its
 artifacts, so sanitizer failures don't block the Babylon.js nightly packages.
@@ -52,6 +83,22 @@ the visual validation tests then run in parallel jobs (4 by default, set by the
 rendered pictures on success or failure, and error pictures, crash dumps and
 associated binaries on failure, with the job number appended to the artifact name.
 The macOS sanitizer job retains its UnitTests core-dump upload on failure.
+On Linux, `Linux_UnitTests_Sanitizers` runs UnitTests under AddressSanitizer and
+UndefinedBehaviorSanitizer with JavaScriptCore, and `Linux_UnitTests_ThreadSanitizer`
+runs them under ThreadSanitizer with QuickJS, both with OpenGL on Mesa's software
+renderer. The `ENABLE_THREAD_SANITIZER` CMake option (default `OFF`, Clang and GCC
+only) builds Babylon Native and its JsRuntimeHost dependency with `-fsanitize=thread`;
+it can't be combined with `ENABLE_SANITIZERS`. The TSan job uses QuickJS because the system
+JavaScriptCore is not instrumented, and its signal-based thread suspension during
+garbage collection deadlocks intermittently under TSan.
+
+`JavaScript.RepeatedSceneLoadUnloadReleasesGraphicsResources` complements the exit-time
+LeakSanitizer check by creating, rendering and disposing the same representative scene
+repeatedly in one process on a shared engine. After warm-up, every cycle must return bgfx's
+live buffer, framebuffer, program, shader, texture, uniform and vertex-layout counts, plus
+bgfx's texture and render-target memory estimates, to the same baseline. These counters cover
+resources tracked by bgfx; they do not measure the JavaScript heap, general native heap
+allocations or allocations retained internally by a graphics driver.
 
 CI validation is composed of 3 main parts:
 - The test datas
@@ -105,7 +152,11 @@ These features are multiplatform and the code can be found here : `Apps\Validati
 
 ## The test script
 
-The native runner reuses its engine between scenes. Cleanup disables reverse depth
+The native runner reuses its engine between scenes, while the browser harness keeps one page
+and creates and disposes an engine for every test; page globals such as the Draco defaults
+persist in both. After every test, cleanup disposes every scene left on the engine,
+releases every texture still in the engine's texture cache (except the engine's own
+placeholder textures), and restores the Draco decoder and encoder defaults. It also disables reverse depth
 and explicitly restores the native `LEQUAL` depth comparison with
 `engine.setDepthFunctionToLessOrEqual()`, along with resetting stencil and scissor state.
 
@@ -150,6 +201,12 @@ Almost the same as win32 but the headles  display has to be configured:
     ./ValidationTests
 ```
 The `sleep 3` command lets Xvfb finish initializing before running the command. 3 seconds is an arbitraty value.
+
+The Clang/JavaScriptCore OpenGL and Vulkan jobs run the full set of automatically selected
+Playground validation tests under Xvfb. The Vulkan job selects Mesa lavapipe through
+`VK_ICD_FILENAMES` and activates the `linux-vulkan-lavapipe` validation profile;
+tests with a documented profile exclusion in `config.json` are skipped, while the
+rest use the shared reference images and thresholds.
 
 ## Android (WIP)
 

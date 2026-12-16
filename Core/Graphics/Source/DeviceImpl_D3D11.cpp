@@ -506,6 +506,21 @@ namespace Babylon::Graphics
         return {static_cast<DeviceT>(bgfx::getInternalData()->context)};
     }
 
+    void DeviceImpl::RetainDevice(DeviceT device)
+    {
+        if (device != nullptr)
+        {
+            device->AddRef();
+        }
+    }
+
+    bool DeviceImpl::ReleaseDevice(DeviceT device)
+    {
+        // COM counts only overcount (child objects and shared devices hold references), so 0
+        // means the device's reference was the last one.
+        return device != nullptr && device->Release() == 0;
+    }
+
     void DeviceImpl::ResizeRenderSurface(WindowT /*window*/, uint32_t /*width*/, uint32_t /*height*/)
     {
         // No-op: the swap chain size is managed elsewhere on this platform.
@@ -544,6 +559,7 @@ namespace Babylon::Graphics
         if (depth != nullptr)
         {
             m_externalBackBuffer.Depth.copy_from(depth);
+            m_externalBackBuffer.DepthFromCaller = true;
             depthInfo = GetDepthInfo(depth);
             ValidateDevice(*depthInfo, bgfxDevice);
             if (color == nullptr && descriptor.nwh != nullptr)
@@ -726,6 +742,11 @@ namespace Babylon::Graphics
         {
             bgfx::destroy(m_externalBackBuffer.DepthHandle);
             m_externalBackBuffer.DepthHandle = BGFX_INVALID_HANDLE;
+        }
+        ReleaseCallerView(m_externalBackBuffer.Color, CallerObject::BackBufferColor);
+        if (m_externalBackBuffer.DepthFromCaller)
+        {
+            ReleaseCallerView(m_externalBackBuffer.Depth, CallerObject::BackBufferDepthStencil);
         }
         m_externalBackBuffer = {};
     }
