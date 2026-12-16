@@ -180,4 +180,184 @@ namespace UrlLib::Http
             it->second.append(value);
         }
     }
+
+    // Maximum number of redirects followed per request, matching the Fetch standard.
+    inline constexpr int MaxRedirects = 20;
+
+    // Whether `statusCode` is a redirect status defined by the Fetch standard.
+    inline bool IsRedirectStatus(int statusCode)
+    {
+        return statusCode == 301 || statusCode == 302 || statusCode == 303 || statusCode == 307 || statusCode == 308;
+    }
+
+    // Returns the lower-cased RFC 3986 scheme of `url`, or "" when `url` is relative or has no
+    // valid scheme. (Characters like '/' or '?' before ':' mean there is no scheme, e.g.
+    // "redirect.py?location=http://example.com".)
+    inline std::string SchemeOf(std::string_view url)
+    {
+        if (url.empty())
+        {
+            return {};
+        }
+
+        const auto isAlpha = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+        const auto isSchemeChar = [isAlpha](char c) {
+            return isAlpha(c) || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.';
+        };
+
+        if (!isAlpha(url[0]))
+        {
+            return {};
+        }
+
+        for (size_t i = 1; i < url.size(); ++i)
+        {
+            if (url[i] == ':')
+            {
+                return ToLower(url.substr(0, i));
+            }
+            if (!isSchemeChar(url[i]))
+            {
+                return {};
+            }
+        }
+        return {};
+    }
+
+    // Whether two absolute HTTP(S) URLs share the same origin (scheme, host, and effective port).
+    inline bool SameOrigin(std::string_view a, std::string_view b)
+    {
+        struct Origin
+        {
+            std::string scheme{};
+            std::string host{};
+            int port{-1};
+            bool valid{false};
+        };
+
+        const auto parseOrigin = [](std::string_view url) -> Origin {
+            Origin origin{};
+            origin.scheme = SchemeOf(url);
+            if (origin.scheme != "http" && origin.scheme != "https")
+            {
+                return origin;
+            }
+
+            const size_t authorityStart = origin.scheme.size() + 1;
+            if (url.substr(authorityStart, 2) != "//")
+            {
+                return origin;
+            }
+
+            const size_t hostStart = authorityStart + 2;
+            size_t authorityEnd = url.find_first_of("/?#", hostStart);
+            if (authorityEnd == std::string_view::npos)
+            {
+                authorityEnd = url.size();
+            }
+
+            std::string_view authority = url.substr(hostStart, authorityEnd - hostStart);
+            const size_t at = authority.rfind('@');
+            if (at != std::string_view::npos)
+            {
+                authority = authority.substr(at + 1);
+            }
+            if (authority.empty())
+            {
+                return origin;
+            }
+
+            std::string_view hostPart{};
+            std::string_view portPart{};
+            if (authority.front() == '[')
+            {
+                const size_t closeBracket = authority.find(']');
+                if (closeBracket == std::string_view::npos)
+                {
+                    return origin;
+                }
+                hostPart = authority.substr(0, closeBracket + 1);
+                if (closeBracket + 1 < authority.size())
+                {
+                    if (authority[closeBracket + 1] != ':')
+                    {
+                        return origin;
+                    }
+                    portPart = authority.substr(closeBracket + 2);
+                }
+            }
+            else
+            {
+                const size_t colon = authority.rfind(':');
+                if (colon != std::string_view::npos)
+                {
+                    hostPart = authority.substr(0, colon);
+                    portPart = authority.substr(colon + 1);
+                }
+                else
+                {
+                    hostPart = authority;
+                }
+            }
+
+            if (hostPart.empty())
+            {
+                return origin;
+            }
+
+            origin.host = ToLower(hostPart);
+            if (portPart.empty())
+            {
+                origin.port = origin.scheme == "https" ? 443 : 80;
+            }
+            else
+            {
+                int port = 0;
+                for (const char c : portPart)
+                {
+                    if (c < '0' || c > '9')
+                    {
+                        return origin;
+                    }
+                    port = port * 10 + (c - '0');
+                    if (port > 65535)
+                    {
+                        return origin;
+                    }
+                }
+                origin.port = port;
+            }
+
+            origin.valid = true;
+            return origin;
+        };
+
+        const Origin oa = parseOrigin(a);
+        const Origin ob = parseOrigin(b);
+        return oa.valid && ob.valid && oa.scheme == ob.scheme && oa.host == ob.host && oa.port == ob.port;
+    }
+
+    // Erases all entries in `headers` matching `lowerCaseName` case-insensitively.
+    inline void EraseHeaderCaseInsensitive(std::unordered_map<std::string, std::string>& headers, std::string_view lowerCaseName)
+    {
+        for (auto it = headers.begin(); it != headers.end();)
+        {
+            if (ToLower(it->first) == lowerCaseName)
+            {
+                it = headers.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+    }
+
+    // Strips credential headers before following a cross-origin redirect.
+    inline void StripCrossOriginRequestHeaders(std::unordered_map<std::string, std::string>& headers)
+    {
+        EraseHeaderCaseInsensitive(headers, "authorization");
+        EraseHeaderCaseInsensitive(headers, "cookie");
+        EraseHeaderCaseInsensitive(headers, "proxy-authorization");
+    }
 }

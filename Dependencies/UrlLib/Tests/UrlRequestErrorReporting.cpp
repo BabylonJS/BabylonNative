@@ -602,7 +602,9 @@ TEST(UrlRequestErrorReporting, ReopenClearsPriorError)
 TEST(UrlRequestErrorReporting, AbortInterruptsInFlightRequest)
 {
 #if defined(__ANDROID__)
-    GTEST_SKIP() << "the Android backend does not observe Abort() during a transfer yet";
+    // Remove this #if defined(__ANDROID__) skip once Android observes UrlRequest::Abort() during
+    // an in-flight transfer (https://github.com/BabylonJS/BabylonNative/issues/2235).
+    GTEST_SKIP() << "Android UrlRequest does not observe Abort() during an in-flight transfer (BabylonJS/BabylonNative#2235)";
 #endif
 
     HangingServer server{};

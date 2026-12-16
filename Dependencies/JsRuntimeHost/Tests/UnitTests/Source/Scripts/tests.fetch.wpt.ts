@@ -116,6 +116,19 @@ describe("fetch (web-platform-tests)", function () {
         });
     }
 
+    // Not from WPT: A -> B -> A redirect cycle returns to the original URL, so Response.redirected
+    // must track actual redirects rather than comparing the final URL to the requested one.
+    for (const status of [302, 307]) {
+        it(`Response.redirected is true for a ${status} A -> B -> A redirect cycle`, async function () {
+            const urlA = loopbackHttpOrigin + `/redirect-cycle/a?id=fetch-cycle-${status}&code=${status}`;
+            const response = await fetch(urlA);
+            expect(response.status).to.equal(200);
+            expect(response.url).to.equal(urlA);
+            expect(response.redirected).to.equal(true);
+            expect(await response.text()).to.equal("CYCLE_COMPLETE");
+        });
+    }
+
     // Not from WPT (the Fetch standard, "fetch response handover"): an HTTP error status is a
     // response like any other, so the promise resolves.
     it("resolves for an HTTP error status", async function () {

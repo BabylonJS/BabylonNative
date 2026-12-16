@@ -630,6 +630,263 @@ describe("XMLHttpRequest (web-platform-tests)", function () {
                 }, 1000);
             });
         });
+
+        // Dynamic timeout updates relative to the original send() time (WHATWG XHR).
+        it("enables timeout when changed from 0 to a positive value mid-request", function () {
+            return async_test((t) => {
+                const client = new XMLHttpRequest();
+                client.ontimeout = t.step_func_done(() => {
+                    expect(client.readyState).to.equal(4);
+                });
+                client.onload = t.unreached_func("should have timed out");
+                client.open("GET", resources + "delay.py?ms=20000");
+                client.send(null);
+                t.step_timeout(() => {
+                    client.timeout = 100;
+                }, 30);
+            });
+        });
+
+        it("disables timeout when changed to 0 mid-request", function () {
+            return async_test((t) => {
+                const client = new XMLHttpRequest();
+                client.ontimeout = t.unreached_func("timeout should have been cancelled");
+                client.onload = t.step_func_done(() => {
+                    expect(client.status).to.equal(200);
+                    expect(client.responseText).to.equal("TEST_DELAY");
+                });
+                client.timeout = 450;
+                client.open("GET", resources + "delay.py?ms=700");
+                client.send(null);
+                t.step_timeout(() => {
+                    client.timeout = 0;
+                }, 40);
+            });
+        });
+
+        it("shortens timeout relative to send() time mid-request", function () {
+            return async_test((t) => {
+                const client = new XMLHttpRequest();
+                const startedAt = Date.now();
+                client.ontimeout = t.step_func_done(() => {
+                    expect(client.readyState).to.equal(4);
+                    expect(Date.now() - startedAt).to.be.below(5000);
+                });
+                client.onload = t.unreached_func("should have timed out");
+                client.timeout = 15000;
+                client.open("GET", resources + "delay.py?ms=20000");
+                client.send(null);
+                t.step_timeout(() => {
+                    client.timeout = 120;
+                }, 40);
+            });
+        });
+
+        it("fires timeout asynchronously when shortened below elapsed time mid-request", function () {
+            return async_test((t) => {
+                const client = new XMLHttpRequest();
+                let timedOut = false;
+                client.ontimeout = t.step_func_done(() => {
+                    timedOut = true;
+                    expect(client.readyState).to.equal(4);
+                });
+                client.onload = t.unreached_func("should have timed out");
+                client.timeout = 15000;
+                client.open("GET", resources + "delay.py?ms=20000");
+                client.send(null);
+                t.step_timeout(() => {
+                    client.timeout = 40;
+                    // Setting timeout must not dispatch synchronously inside the setter.
+                    expect(timedOut).to.equal(false);
+                    expect(client.readyState).to.equal(1);
+                }, 120);
+            });
+        });
+
+        it("extends timeout when increased mid-request", function () {
+            return async_test((t) => {
+                const client = new XMLHttpRequest();
+                client.ontimeout = t.unreached_func("timeout should have been extended");
+                client.onload = t.step_func_done(() => {
+                    expect(client.status).to.equal(200);
+                    expect(client.responseText).to.equal("TEST_DELAY");
+                });
+                client.timeout = 400;
+                client.open("GET", resources + "delay.py?ms=700");
+                client.send(null);
+                t.step_timeout(() => {
+                    client.timeout = 5000;
+                }, 40);
+            });
+        });
+    });
+
+    describe("response visibility by readyState", function () {
+        it("keeps responseText and text response empty until LOADING", function () {
+            return async_test((t) => {
+                const client = new XMLHttpRequest();
+                const observed: Array<{ state: number; status: number; responseText: string; response: any }> = [];
+                client.onreadystatechange = t.step_func(() => {
+                    observed.push({
+                        state: client.readyState,
+                        status: client.status,
+                        responseText: client.responseText,
+                        response: client.response,
+                    });
+                    if (client.readyState === 4) {
+                        expect(observed).to.deep.equal([
+                            { state: 1, status: 0, responseText: "", response: "" },
+                            { state: 2, status: 200, responseText: "", response: "" },
+                            { state: 3, status: 200, responseText: "Test Message", response: "Test Message" },
+                            { state: 4, status: 200, responseText: "Test Message", response: "Test Message" },
+                        ]);
+                        t.done();
+                    }
+                });
+                client.open("GET", resources + "content.py?content=Test%20Message");
+                client.send(null);
+            });
+        });
+
+        it("returns null for arraybuffer response until DONE", function () {
+            return async_test((t) => {
+                const client = new XMLHttpRequest();
+                client.responseType = "arraybuffer";
+                expect(client.response).to.equal(null);
+                const observed: Array<{ state: number; status: number; isNull: boolean; byteLength: number }> = [];
+                client.onreadystatechange = t.step_func(() => {
+                    const resp = client.response;
+                    observed.push({
+                        state: client.readyState,
+                        status: client.status,
+                        isNull: resp === null,
+                        byteLength: resp instanceof ArrayBuffer ? resp.byteLength : -1,
+                    });
+                    if (client.readyState === 4) {
+                        expect(observed).to.deep.equal([
+                            { state: 1, status: 0, isNull: true, byteLength: -1 },
+                            { state: 2, status: 200, isNull: true, byteLength: -1 },
+                            { state: 3, status: 200, isNull: true, byteLength: -1 },
+                            { state: 4, status: 200, isNull: false, byteLength: 12 },
+                        ]);
+                        t.done();
+                    }
+                });
+                client.open("GET", resources + "content.py?content=Test%20Message");
+                client.send(null);
+            });
+        });
+
+        it("returns an empty ArrayBuffer for a 0-byte 204 response at DONE and null on network error", function () {
+            return async_test((t) => {
+                const okClient = new XMLHttpRequest();
+                okClient.onload = t.step_func(() => {
+                    expect(okClient.status).to.equal(204);
+                    expect(okClient.response).to.be.an.instanceof(ArrayBuffer);
+                    expect((okClient.response as ArrayBuffer).byteLength).to.equal(0);
+
+                    const errClient = new XMLHttpRequest();
+                    errClient.onerror = t.step_func_done(() => {
+                        expect(errClient.readyState).to.equal(4);
+                        expect(errClient.response).to.equal(null);
+                    });
+                    errClient.open("GET", loopbackClosedPortOrigin + "/");
+                    errClient.responseType = "arraybuffer";
+                    errClient.send(null);
+                });
+                okClient.open("GET", resources + "status.py?code=204");
+                okClient.responseType = "arraybuffer";
+                okClient.send(null);
+            });
+        });
+    });
+
+    describe("event listener ordering and dispatch mutation", function () {
+        it("runs on<event> handlers and addEventListener listeners in registration order", function () {
+            return async_test((t) => {
+                const client = new XMLHttpRequest();
+                const order: string[] = [];
+                client.addEventListener("load", t.step_func(() => { order.push("listener-1"); }));
+                client.onload = t.step_func(() => { order.push("onload-initial"); });
+                client.addEventListener("load", t.step_func(() => { order.push("listener-2"); }));
+                // Replacing onload preserves its position between listener-1 and listener-2.
+                client.onload = t.step_func(() => { order.push("onload-replaced"); });
+                client.onloadend = t.step_func_done(() => {
+                    expect(order).to.deep.equal(["listener-1", "onload-replaced", "listener-2"]);
+                });
+                client.open("GET", resources + "content.py?content=ok");
+                client.send(null);
+            });
+        });
+
+        it("re-registers an on<event> handler at the end after clearing it with null", function () {
+            return async_test((t) => {
+                const client = new XMLHttpRequest();
+                const order: string[] = [];
+                client.onload = t.step_func(() => { order.push("onload-old"); });
+                client.addEventListener("load", t.step_func(() => { order.push("listener-1"); }));
+                client.onload = null;
+                client.onload = t.step_func(() => { order.push("onload-new"); });
+                client.onloadend = t.step_func_done(() => {
+                    expect(order).to.deep.equal(["listener-1", "onload-new"]);
+                });
+                client.open("GET", resources + "content.py?content=ok");
+                client.send(null);
+            });
+        });
+
+        it("keeps on<event> separate from addEventListener/removeEventListener for the same function", function () {
+            return async_test((t) => {
+                const client = new XMLHttpRequest();
+                let calls = 0;
+                const shared = t.step_func(() => { calls++; });
+                client.onload = shared;
+                client.addEventListener("load", shared);
+                client.onloadend = t.step_func(() => {
+                    expect(calls).to.equal(2);
+
+                    // Removing via removeEventListener must not clear onload.
+                    const client2 = new XMLHttpRequest();
+                    let calls2 = 0;
+                    const shared2 = t.step_func(() => { calls2++; });
+                    client2.onload = shared2;
+                    client2.removeEventListener("load", shared2);
+                    client2.onloadend = t.step_func_done(() => {
+                        expect(calls2).to.equal(1);
+                    });
+                    client2.open("GET", resources + "content.py?content=ok");
+                    client2.send(null);
+                });
+                client.open("GET", resources + "content.py?content=ok");
+                client.send(null);
+            });
+        });
+
+        it("skips listeners and on<event> handlers removed during active dispatch and ignores newly added ones", function () {
+            return async_test((t) => {
+                const client = new XMLHttpRequest();
+                const order: string[] = [];
+                const removedListener = t.step_func(() => { order.push("removed-listener"); });
+                const addedDuringDispatch = t.step_func(() => { order.push("added-during-dispatch"); });
+                const keptListener = t.step_func(() => { order.push("kept-listener"); });
+
+                client.addEventListener("load", t.step_func(() => {
+                    order.push("first");
+                    client.removeEventListener("load", removedListener);
+                    client.onload = null;
+                    client.addEventListener("load", addedDuringDispatch);
+                }));
+                client.addEventListener("load", removedListener);
+                client.onload = t.step_func(() => { order.push("removed-onload"); });
+                client.addEventListener("load", keptListener);
+
+                client.onloadend = t.step_func_done(() => {
+                    expect(order).to.deep.equal(["first", "kept-listener"]);
+                });
+                client.open("GET", resources + "content.py?content=ok");
+                client.send(null);
+            });
+        });
     });
 
     describe("redirects", function () {

@@ -31,7 +31,8 @@ set(SOURCES
     "Source/Tests.Scheduling.cpp"
     "Source/Tests.Shutdown.cpp"
     "Source/Tests.StandardStreamLogger.cpp"
-    "Source/Tests.TimeoutDispatcher.cpp")
+    "Source/Tests.TimeoutDispatcher.cpp"
+    "Source/Tests.XMLHttpRequest.cpp")
 
 if(APPLE)
     if(IOS)

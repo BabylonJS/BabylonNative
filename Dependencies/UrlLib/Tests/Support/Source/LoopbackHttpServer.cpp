@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -670,6 +671,46 @@ namespace UrlLib::TestSupport
                 return Response(status + " Redirect", headers, "");
             }
 
+            // Stateful A -> B -> A redirect cycle whose final URL equals the original request URL.
+            // Keyed by the `id` query parameter and cleared on the final hop so repeated runs are
+            // independent and repeatable.
+            if (path == "/redirect-cycle/a")
+            {
+                const std::string id = Parameter(request, "id", "default");
+                const std::string code = Parameter(request, "code", "302");
+                bool returnedFromB = false;
+                {
+                    const std::lock_guard<std::mutex> lock{m_mutex};
+                    returnedFromB = m_cycleVisitedB.erase(id) > 0;
+                }
+                if (returnedFromB)
+                {
+                    return Response("200 OK", {{"Content-Type", "text/plain"}, {"Cache-Control", "no-store"}}, "CYCLE_COMPLETE");
+                }
+                return Response(code + " Redirect",
+                    {
+                        {"Location", "/redirect-cycle/b?id=" + Encode(id) + "&code=" + Encode(code)},
+                        {"Cache-Control", "no-store"},
+                    },
+                    "");
+            }
+
+            if (path == "/redirect-cycle/b")
+            {
+                const std::string id = Parameter(request, "id", "default");
+                const std::string code = Parameter(request, "code", "302");
+                {
+                    const std::lock_guard<std::mutex> lock{m_mutex};
+                    m_cycleVisitedB.insert(id);
+                }
+                return Response(code + " Redirect",
+                    {
+                        {"Location", "/redirect-cycle/a?id=" + Encode(id) + "&code=" + Encode(code)},
+                        {"Cache-Control", "no-store"},
+                    },
+                    "");
+            }
+
             return Response("404 Not Found", {{"Content-Type", "text/plain"}}, "Not Found");
         }
 
@@ -704,6 +745,8 @@ namespace UrlLib::TestSupport
         bool m_stopping{false};
         // std::list so a Connection's address stays valid while later ones are added.
         std::list<Connection> m_connections{};
+        // Active tokens that have visited /redirect-cycle/b and should complete on /redirect-cycle/a.
+        std::unordered_set<std::string> m_cycleVisitedB{};
     };
 
     LoopbackHttpServer::LoopbackHttpServer()

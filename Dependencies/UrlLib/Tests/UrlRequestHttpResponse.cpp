@@ -128,6 +128,21 @@ TEST_F(UrlRequestHttpResponse, ResponseUrlAfterRedirects)
     EXPECT_EQ(*request.GetResponseHeader("x-request-method"), "GET");
 }
 
+TEST_F(UrlRequestHttpResponse, RedirectedIsTrueForRedirectCycleReturningToOriginalUrl)
+{
+    // A -> B -> A: the final URL equals the original request URL, so Redirected() must track
+    // actual redirects rather than comparing the final URL to the requested one.
+    const std::string urlA = Url("/redirect-cycle/a?id=urllib-cycle-302&code=302");
+    UrlLib::UrlRequest request{};
+    request.Open(UrlLib::UrlMethod::Get, urlA);
+    ASSERT_TRUE(SendAndWait(request));
+
+    EXPECT_EQ(static_cast<int>(request.StatusCode()), 200);
+    EXPECT_EQ(request.ResponseString(), "CYCLE_COMPLETE");
+    EXPECT_EQ(request.ResponseUrl(), urlA);
+    EXPECT_TRUE(request.Redirected());
+}
+
 TEST_F(UrlRequestHttpResponse, ResponseUrlIsEmptyAfterATransportFailure)
 {
     const std::string closedPort = UrlLib::TestSupport::LoopbackHttpServer::ClosedPortOrigin();

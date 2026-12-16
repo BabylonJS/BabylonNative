@@ -65,7 +65,7 @@ API allows:
 
 | Platform | Reason phrase over HTTP/1.x | Protocol detection |
 |---|---|---|
-| macOS, iOS, visionOS | Standard phrase for the code | `NSURLSessionTaskMetrics` (macOS 12 / iOS 15 and later; earlier systems report the standard phrase for every protocol) |
+| macOS, iOS, visionOS | Standard phrase for the code | `NSURLSessionTaskMetrics` (via the shared `NSURLSession` delegate) |
 | Linux | As sent | Status line written by libcurl |
 | Windows (Win32, UWP) | As sent | `HttpResponseMessage.Version` |
 | Android | Standard phrase for the code | `X-Android-Selected-Protocol` |

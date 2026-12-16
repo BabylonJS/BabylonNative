@@ -5,7 +5,9 @@
 #include <napi/napi.h>
 #include <UrlLib/UrlLib.h>
 
+#include <chrono>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -71,8 +73,21 @@ namespace Babylon::Polyfills::Internal
         // abort() ("abort") and an expired timeout ("timeout").
         void RequestErrorSteps(const Napi::Object& self, const char* eventType);
 
-        void StartTimeout(const Napi::Object& self);
+        struct EventListenerEntry
+        {
+            Napi::FunctionReference Callback{};
+            // True for an on<event> IDL event handler attribute, false for addEventListener.
+            bool IsEventHandler{false};
+            bool Once{false};
+            bool Removed{false};
+        };
+
+        void ScheduleTimeout(const Napi::Object& self);
         void CancelTimeout();
+
+        // Queues an exception thrown by an event handler onto the runtime's unhandled-exception
+        // path without interrupting the remaining listeners or lifecycle events in this turn.
+        void ReportUnhandledException(const Napi::Error& error);
 
         // Drops the event listeners and handlers once the request numbered `generation` is over.
         void ReleaseHandlers(uint32_t generation);
@@ -98,9 +113,13 @@ namespace Babylon::Polyfills::Internal
         uint32_t m_generation{0};
 
         uint32_t m_timeout{0};
+        // Incremented whenever the active timeout is cancelled or rescheduled, invalidating any
+        // already-queued callback from an earlier timer.
+        uint32_t m_timeoutGeneration{0};
+        // Timestamp when Send() started the active transfer; empty once settled or superseded.
+        std::optional<std::chrono::steady_clock::time_point> m_sendStartTime{};
         std::optional<double> m_timeoutId{};
 
-        std::unordered_map<std::string, std::vector<Napi::FunctionReference>> m_eventHandlerRefs;
-        std::unordered_map<std::string, Napi::FunctionReference> m_onHandlers;
+        std::unordered_map<std::string, std::vector<std::shared_ptr<EventListenerEntry>>> m_eventListeners{};
     };
 }

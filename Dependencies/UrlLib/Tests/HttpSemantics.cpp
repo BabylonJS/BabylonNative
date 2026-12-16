@@ -128,3 +128,60 @@ TEST(HttpSemantics, CombinesRepeatedHeaders)
     EXPECT_EQ(headers["__custom"], "token");
     EXPECT_EQ(headers["double-trouble"], ", ");
 }
+
+TEST(HttpSemantics, RecognizesFetchRedirectStatuses)
+{
+    for (const int code : {301, 302, 303, 307, 308})
+    {
+        EXPECT_TRUE(IsRedirectStatus(code)) << code;
+    }
+    for (const int code : {200, 300, 304, 305, 306, 404, 500})
+    {
+        EXPECT_FALSE(IsRedirectStatus(code)) << code;
+    }
+}
+
+TEST(HttpSemantics, ParsesSchemesWithoutMisclassifyingRelativeUrls)
+{
+    EXPECT_EQ(SchemeOf("http://127.0.0.1:8080/a"), "http");
+    EXPECT_EQ(SchemeOf("HTTPS://example.com/path"), "https");
+    EXPECT_EQ(SchemeOf("file:///etc/passwd"), "file");
+    EXPECT_EQ(SchemeOf("custom+scheme-1.0://host"), "custom+scheme-1.0");
+    EXPECT_EQ(SchemeOf("redirect.py?location=http://127.0.0.1/a"), "");
+    EXPECT_EQ(SchemeOf("/path:with:colons"), "");
+    EXPECT_EQ(SchemeOf("//host:8080/path"), "");
+    EXPECT_EQ(SchemeOf("content.py"), "");
+    EXPECT_EQ(SchemeOf(""), "");
+}
+
+TEST(HttpSemantics, ComparesHttpOriginsWithDefaultPortsAndCase)
+{
+    EXPECT_TRUE(SameOrigin("http://example.com/a", "HTTP://EXAMPLE.COM:80/b"));
+    EXPECT_TRUE(SameOrigin("https://example.com:443/a", "https://example.com/b"));
+    EXPECT_TRUE(SameOrigin("http://127.0.0.1:8080/a", "http://127.0.0.1:8080/b?x=1"));
+    EXPECT_TRUE(SameOrigin("http://[::1]:8080/a", "http://[::1]:8080/b"));
+    EXPECT_FALSE(SameOrigin("http://example.com/a", "https://example.com/a"));
+    EXPECT_FALSE(SameOrigin("http://example.com:8080/a", "http://example.com:8081/a"));
+    EXPECT_FALSE(SameOrigin("http://a.example.com/x", "http://b.example.com/x"));
+    EXPECT_FALSE(SameOrigin("file:///a", "file:///a"));
+}
+
+TEST(HttpSemantics, StripsCrossOriginCredentialHeadersCaseInsensitively)
+{
+    std::unordered_map<std::string, std::string> headers{
+        {"Authorization", "Bearer secret"},
+        {"Cookie", "sid=123"},
+        {"Proxy-Authorization", "Basic abc"},
+        {"X-Custom", "keep"},
+        {"Content-Type", "text/plain"},
+    };
+
+    StripCrossOriginRequestHeaders(headers);
+    EXPECT_EQ(headers.size(), static_cast<size_t>(2));
+    EXPECT_EQ(headers["X-Custom"], "keep");
+    EXPECT_EQ(headers["Content-Type"], "text/plain");
+
+    EraseHeaderCaseInsensitive(headers, "content-type");
+    EXPECT_EQ(headers.size(), static_cast<size_t>(1));
+    EXPECT_EQ(headers["X-Custom"], "keep");
+}
