@@ -16,9 +16,10 @@ concurrency:
 
 jobs:
   prepare-check:
-    if: >-
-      github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.pull_requests[0].number != null
+    if: github.event.workflow_run.event == 'pull_request'
+    permissions:
+      checks: write
+      pull-requests: read
     runs-on: ubuntu-latest
     outputs:
       check-id: ${{ steps.create.outputs.check-id }}
@@ -30,12 +31,19 @@ jobs:
         with:
           script: |
             const run = context.payload.workflow_run;
-            const repository = context.payload.repository.full_name;
-            const pullRequest = run.pull_requests.find(pr =>
-              pr.base?.repo?.full_name === repository &&
-              pr.base?.ref === context.payload.repository.default_branch &&
-              typeof pr.head?.sha === "string"
-            );
+            const headRepository = run.head_repository?.full_name;
+            const headOwner = run.head_repository?.owner?.login;
+            // GitHub leaves workflow_run.pull_requests empty for pull requests from forks.
+            const pulls = headOwner && run.head_branch
+              ? (await github.rest.pulls.list({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  state: "open",
+                  base: context.payload.repository.default_branch,
+                  head: `${headOwner}:${run.head_branch}`
+                })).data
+              : [];
+            const pullRequest = pulls.find(pr => pr.head?.repo?.full_name === headRepository);
             if (!pullRequest) {
               core.setFailed("The completed pull request build has no matching default-branch pull request.");
               return;
@@ -44,7 +52,7 @@ jobs:
               owner: context.repo.owner,
               repo: context.repo.repo,
               name: "Mobile visual tests (BrowserStack)",
-              head_sha: pullRequest.head.sha,
+              head_sha: run.head_sha,
               status: "in_progress",
               details_url: run.html_url,
               output: {
