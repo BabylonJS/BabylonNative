@@ -57,6 +57,11 @@ so tests can switch codecs without inheriting an incompatible decoder.
 GUI image loading shares the initial scene-readiness deadline; it does not
 consume shader-convergence ticks or advance the comparison frame.
 
+`BABYLON_NATIVE_PLAYGROUND_MOBILE_TESTS` (default `OFF`, Android and iOS) builds the Playground
+with the controller used by the shared Babylon.js visual tests on physical devices. Android
+enables it with the Gradle property `-PmobileVisualTests`. Never distribute a build with this
+option enabled; see [Apps/Playground/Tests/Mobile](../Apps/Playground/Tests/Mobile/README.md).
+
 The Playground app also features a "hot reload" capability on certain
 platforms (Win32 and UWP, for now). The current implementation is that 
 pressing a button (`R` at present, likely to be remapped to `F5` in the 

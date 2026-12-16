@@ -125,6 +125,7 @@ function createNativeVisualizationAdapter() {
             return () => { consoleListener = undefined; };
         },
         async initializeEngine(options) {
+            // Native has no half-range NDC depth: https://github.com/BabylonJS/BabylonNative/issues/2134
             test.skip(!!options.useNDCHalfZRange, "This test requires WebGL EXT_clip_control.");
             const result = await evaluate(evaluateInitEngineForVisualization, options, createNativeEngine);
             return result.renderer;

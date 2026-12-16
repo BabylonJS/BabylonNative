@@ -187,7 +187,8 @@ Java_com_android_babylonnative_playground_PlaygroundActivity_loadMobileTestScrip
     env->ReleaseStringUTFChars(endpoint, value);
     runtime->RunOnJsThread([url](Napi::Env jsEnv) {
         jsEnv.Global().Set("__mobilePlaywrightUrl", url);
-    }, true);
+    },
+        true);
     runtime->LoadScript("app:///Scripts/mobilePlaywright.js");
 }
 #endif
