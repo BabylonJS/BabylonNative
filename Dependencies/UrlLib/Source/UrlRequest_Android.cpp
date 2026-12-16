@@ -63,33 +63,12 @@ namespace UrlLib
 
             void Disconnect() noexcept
             {
-                JNIEnv* env{};
-                jobject connectionRef{};
-                try
-                {
-                    env = GetEnvForCurrentThread();
-                    {
-                        std::lock_guard<std::mutex> lock{m_mutex};
-                        m_disconnected = true;
-                        if (m_connection != nullptr)
-                        {
-                            connectionRef = env->NewGlobalRef(m_connection);
-                        }
-                    }
+                Disconnect(true);
+            }
 
-                    if (connectionRef != nullptr)
-                    {
-                        DisconnectReference(connectionRef);
-                    }
-                }
-                catch (...)
-                {
-                }
-
-                if (env != nullptr && connectionRef != nullptr)
-                {
-                    env->DeleteGlobalRef(connectionRef);
-                }
+            bool DisconnectIfRequested() noexcept
+            {
+                return Disconnect(false);
             }
 
             void Release() noexcept
@@ -116,6 +95,50 @@ namespace UrlLib
             }
 
         private:
+            bool Disconnect(bool request) noexcept
+            {
+                {
+                    std::lock_guard<std::mutex> lock{m_mutex};
+                    if (request)
+                    {
+                        m_disconnected = true;
+                    }
+                    if (!m_disconnected)
+                    {
+                        return false;
+                    }
+                }
+
+                JNIEnv* env{};
+                jobject connectionRef{};
+                try
+                {
+                    env = GetEnvForCurrentThread();
+                    {
+                        std::lock_guard<std::mutex> lock{m_mutex};
+                        if (m_connection != nullptr)
+                        {
+                            connectionRef = env->NewGlobalRef(m_connection);
+                        }
+                    }
+
+                    if (connectionRef != nullptr)
+                    {
+                        DisconnectReference(connectionRef);
+                    }
+                }
+                catch (...)
+                {
+                }
+
+                if (env != nullptr && connectionRef != nullptr)
+                {
+                    env->DeleteGlobalRef(connectionRef);
+                }
+
+                return true;
+            }
+
             static void DisconnectReference(jobject connectionRef) noexcept
             {
                 try
@@ -189,6 +212,12 @@ namespace UrlLib
             return arcana::make_task(arcana::threadpool_scheduler, m_cancellationSource, [this, pendingConnection]()
             {
                 const ConnectionScope connectionScope{pendingConnection};
+                const auto throwIfCancelled = [this, pendingConnection]() {
+                    if (pendingConnection->DisconnectIfRequested() || m_cancellationSource.cancelled())
+                    {
+                        throw std::system_error{std::make_error_code(std::errc::operation_canceled)};
+                    }
+                };
                 try
                 {
                     if (m_schemeIsApp)
@@ -227,10 +256,7 @@ namespace UrlLib
                             pendingConnection->Set(static_cast<HttpURLConnection>(connection));
                         }
 
-                        if (m_cancellationSource.cancelled())
-                        {
-                            throw std::system_error{std::make_error_code(std::errc::operation_canceled)};
-                        }
+                        throwIfCancelled();
 
                         // set request headers
                         for (auto request : m_requestHeaders)
@@ -251,13 +277,19 @@ namespace UrlLib
                             size_t numBytes = m_requestBody.size();
                             connection.SetRequestProperty("Content-Length", std::to_string(numBytes));
 
+                            throwIfCancelled();
                             OutputStream outputStream{connection.GetOutputStream()};
+                            throwIfCancelled();
                             OutputStreamWriter writer{outputStream};
                             writer.Write(m_requestBody);
                             writer.Close();
                         }
 
+                        throwIfCancelled();
                         connection.Connect();
+                        // disconnect() is a no-op until HttpURLConnection creates its transport.
+                        // Repeat a cancellation requested during setup now that Connect() has done so.
+                        throwIfCancelled();
                         if (isHttpConnection)
                         {
                             m_statusCode = static_cast<UrlStatusCode>(((HttpURLConnection)connection).GetResponseCode());
@@ -329,7 +361,7 @@ namespace UrlLib
                     // Catch Java exceptions, but retain the default status code of 0 to indicate a client side error.
                 }
 
-                if (m_cancellationSource.cancelled())
+                if (pendingConnection->DisconnectIfRequested() || m_cancellationSource.cancelled())
                 {
                     ResetForOpen();
                     m_responseBuffer.clear();
