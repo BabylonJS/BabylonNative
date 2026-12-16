@@ -104,13 +104,15 @@ repeatedly in one process on a shared engine. After warm-up, every cycle must re
 live buffer, framebuffer, program, shader, texture, uniform and vertex-layout counts, plus
 bgfx's texture and render-target memory estimates, to the same baseline.
 
-The test also writes advisory `[memory snapshot]` records at five lifecycle points: before the
-graphics device and JavaScript runtime start, after the representative scene renders, after that
-scene is disposed and bgfx's deferred destruction frames have elapsed, after the engine and
-JavaScript runtime shut down while the graphics device is still available for bgfx accounting,
-and after the graphics device shuts down. These values are observations rather than pass/fail
-thresholds because garbage collection, allocator caches, shared pages and graphics driver behavior
-can change process memory without indicating a leak.
+The test also writes advisory `[memory snapshot]` records at five lifecycle points: when this test
+starts, before it creates the graphics device and JavaScript runtime; after the representative
+scene renders; after that scene is disposed and bgfx's deferred destruction frames have elapsed;
+after the engine and JavaScript runtime shut down while the graphics device is still available for
+bgfx accounting; and after the graphics device shuts down. In a full `UnitTests` run, the
+test-startup record can include allocator and driver caches left by earlier tests. Run this case
+alone in a fresh process when comparing startup measurements. These values are observations rather
+than pass/fail thresholds because garbage collection, allocator caches, shared pages and graphics
+driver behavior can change process memory without indicating a leak.
 
 Each snapshot separates the following sources:
 
@@ -130,11 +132,11 @@ Each snapshot separates the following sources:
   engine knows has been attached to JavaScript values, not every native allocation reachable from
   JavaScript.
 - **bgfx:** live resource counts and bgfx's texture/render-target byte estimates cover objects
-  tracked by bgfx. They are unavailable in the process-startup and final-shutdown records, where
+  tracked by bgfx. They are unavailable in the test-startup and final-shutdown records, where
   no graphics device exists. They exclude Babylon Native CPU allocations, JavaScript heap storage,
   allocator bookkeeping and caches, and graphics-driver allocations that bgfx does not report.
 
-The process-startup, runtime-shutdown and final-shutdown records intentionally report the
+The test-startup, runtime-shutdown and final-shutdown records intentionally report the
 JavaScript heap as unavailable because the JavaScript runtime does not exist at those points.
 Compare snapshots from repeated runs made with the same backend, JavaScript engine and build
 configuration; the metrics are not interchangeable across platforms or configurations.

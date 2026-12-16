@@ -319,7 +319,7 @@ TEST(JavaScript, RepeatedSceneLoadUnloadReleasesGraphicsResources)
     constexpr size_t RESOURCE_RETIREMENT_FRAMES{6};
 
     LogMemorySnapshot(CaptureMemorySnapshot(
-        "startup",
+        "test-startup",
         {"runtime not active"},
         std::nullopt));
 
@@ -354,17 +354,16 @@ TEST(JavaScript, RepeatedSceneLoadUnloadReleasesGraphicsResources)
             });
             Babylon::Polyfills::Window::Initialize(env);
             Babylon::Plugins::NativeEngine::Initialize(env);
-            size_t captureIndex{};
-            env.Global().Set("captureActiveResourceStats", Napi::Function::New(env, [&, captureIndex](const Napi::CallbackInfo& info) mutable {
+            env.Global().Set("captureActiveResourceStats", Napi::Function::New(env, [&](const Napi::CallbackInfo& info) {
                 activeStats = ReadResourceStats();
-                if (captureIndex == WARM_UP_CYCLES)
+                const auto cycle = info[0].As<Napi::Number>().Uint32Value();
+                if (cycle == WARM_UP_CYCLES)
                 {
                     sceneLoadedSnapshot = CaptureMemorySnapshot(
                         "scene-loaded",
                         ReadJavaScriptHeapStats(info.Env()),
                         activeStats);
                 }
-                ++captureIndex;
             }));
         });
 
@@ -454,6 +453,8 @@ TEST(JavaScript, RepeatedSceneLoadUnloadReleasesGraphicsResources)
         ASSERT_EQ(engineDisposedFuture.wait_for(30s), std::future_status::ready) << "Engine disposal timed out";
         ASSERT_NO_THROW(engineDisposedFuture.get());
         AdvanceFrames(*device, RESOURCE_RETIREMENT_FRAMES);
+        const auto engineDisposedStats = ReadResourceStats();
+        ExpectResourceStatsEqual(engineDisposedStats, initialStats);
     }
 
     AdvanceFrames(*device, RESOURCE_RETIREMENT_FRAMES);

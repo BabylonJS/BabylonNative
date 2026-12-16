@@ -1,29 +1,40 @@
 #include "ProcessMemory.h"
 
+#include <algorithm>
 #include <fstream>
+#include <initializer_list>
 #include <limits>
 
 namespace
 {
-    std::optional<uint64_t> ReadProcKilobytes(const char* path, const char* field)
+    std::optional<uint64_t> ReadProcKilobytes(
+        const char* path,
+        std::initializer_list<const char*> fields)
     {
         std::ifstream stream{path};
+        uint64_t totalBytes{};
+        size_t fieldsFound{};
         std::string key{};
         while (stream >> key)
         {
-            if (key == field)
+            const auto field = std::find_if(fields.begin(), fields.end(), [&](const char* candidate) {
+                return key == candidate;
+            });
+            if (field == fields.end())
             {
-                uint64_t kilobytes{};
-                std::string unit{};
-                if (stream >> kilobytes >> unit && unit == "kB")
-                {
-                    return kilobytes * 1024;
-                }
+                stream.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+                continue;
+            }
+            uint64_t kilobytes{};
+            std::string unit{};
+            if (!(stream >> kilobytes >> unit) || unit != "kB")
+            {
                 return std::nullopt;
             }
-            stream.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+            totalBytes += kilobytes * 1024;
+            ++fieldsFound;
         }
-        return std::nullopt;
+        return fieldsFound == fields.size() ? std::optional<uint64_t>{totalBytes} : std::nullopt;
     }
 }
 
@@ -31,17 +42,10 @@ namespace Babylon::Tests
 {
     ProcessMemoryStats ReadProcessMemoryStats()
     {
-        const auto privateClean = ReadProcKilobytes("/proc/self/smaps_rollup", "Private_Clean:");
-        const auto privateDirty = ReadProcKilobytes("/proc/self/smaps_rollup", "Private_Dirty:");
-        std::optional<uint64_t> privateBytes{};
-        if (privateClean || privateDirty)
-        {
-            privateBytes = privateClean.value_or(0) + privateDirty.value_or(0);
-        }
         return {
             "/proc/self/status + /proc/self/smaps_rollup",
-            ReadProcKilobytes("/proc/self/status", "VmRSS:"),
-            privateBytes,
+            ReadProcKilobytes("/proc/self/status", {"VmRSS:"}),
+            ReadProcKilobytes("/proc/self/smaps_rollup", {"Private_Clean:", "Private_Dirty:"}),
             std::nullopt,
         };
     }
