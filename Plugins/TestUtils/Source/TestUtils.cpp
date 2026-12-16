@@ -60,6 +60,7 @@ namespace Babylon::Plugins::Internal
             int64_t renderTargetMemoryUsed{};
             int64_t gpuMemoryMax{};
             int64_t gpuMemoryUsed{};
+            uint32_t submittedFrameNum{};
             uint32_t gpuFrameNum{};
             uint32_t numDraw{};
             uint32_t numCompute{};
@@ -73,22 +74,26 @@ namespace Babylon::Plugins::Internal
             int32_t transientIndexBufferUsed{};
             uint16_t width{};
             uint16_t height{};
+        };
+
+        struct BgfxCapsSnapshot
+        {
             std::string renderer;
             uint16_t vendorId{};
             uint16_t deviceId{};
             std::vector<std::pair<uint16_t, uint16_t>> gpus;
         };
 
-        BgfxStatsSnapshot CopyBgfxStats()
+        BgfxStatsSnapshot CopyBgfxStats(uint32_t submittedFrameNum)
         {
             BgfxStatsSnapshot snapshot;
             const auto* stats = bgfx::getStats();
-            const auto* caps = bgfx::getCaps();
-            if (stats == nullptr || caps == nullptr)
+            if (stats == nullptr)
             {
                 throw std::runtime_error{"bgfx statistics are unavailable before graphics initialization."};
             }
 
+            snapshot.submittedFrameNum = submittedFrameNum;
             snapshot.cpuTimeFrame = stats->cpuTimeFrame;
             snapshot.cpuTimeBegin = stats->cpuTimeBegin;
             snapshot.cpuTimeEnd = stats->cpuTimeEnd;
@@ -115,6 +120,18 @@ namespace Babylon::Plugins::Internal
             snapshot.transientIndexBufferUsed = stats->transientIbUsed;
             snapshot.width = stats->width;
             snapshot.height = stats->height;
+            return snapshot;
+        }
+
+        BgfxCapsSnapshot CopyBgfxCaps()
+        {
+            BgfxCapsSnapshot snapshot;
+            const auto* caps = bgfx::getCaps();
+            if (caps == nullptr)
+            {
+                throw std::runtime_error{"bgfx capabilities are unavailable before graphics initialization."};
+            }
+
             snapshot.renderer = bgfx::getRendererName(caps->rendererType);
             snapshot.vendorId = caps->vendorId;
             snapshot.deviceId = caps->deviceId;
@@ -125,12 +142,22 @@ namespace Babylon::Plugins::Internal
             }
             return snapshot;
         }
+
+        std::string FormatBxError(const bx::Error& error)
+        {
+            const auto message = error.getMessage();
+            std::ostringstream stream;
+            stream << message.getCPtr() << " (code 0x" << std::hex << error.get().code << ')';
+            return stream.str();
+        }
     }
 
     struct TestUtils::BgfxStatsCache
     {
         std::mutex Mutex;
         std::optional<BgfxStatsSnapshot> Snapshot;
+        std::optional<BgfxCapsSnapshot> Caps;
+        std::optional<std::string> Error;
         bool Scheduled{};
     };
 
@@ -162,12 +189,25 @@ namespace Babylon::Plugins::Internal
         auto* deviceContextPtr = &deviceContext;
         arcana::make_task(deviceContext.BeforeRenderScheduler(), *cancellationSource, [] {})
             .then(deviceContext.AfterRenderScheduler(), *cancellationSource, [deviceContextPtr, cache, cancellationSource] {
-                auto snapshot = CopyBgfxStats();
+                try
+                {
+                    auto snapshot = CopyBgfxStats(deviceContextPtr->GetLastSubmittedFrameNumber());
+                    {
+                        std::lock_guard lock{cache->Mutex};
+                        cache->Snapshot = std::move(snapshot);
+                    }
+                    ScheduleBgfxStatsSnapshotLoop(*deviceContextPtr, cache, cancellationSource);
+                }
+                catch (const std::exception& exception)
                 {
                     std::lock_guard lock{cache->Mutex};
-                    cache->Snapshot = std::move(snapshot);
+                    cache->Error = std::string{"Unable to update the bgfx statistics snapshot: "} + exception.what();
                 }
-                ScheduleBgfxStatsSnapshotLoop(*deviceContextPtr, std::move(cache), std::move(cancellationSource));
+                catch (...)
+                {
+                    std::lock_guard lock{cache->Mutex};
+                    cache->Error = "Unknown error while updating the bgfx statistics snapshot.";
+                }
             });
     }
 
@@ -189,10 +229,14 @@ namespace Babylon::Plugins::Internal
     Napi::Value TestUtils::GetBgfxStats(const Napi::CallbackInfo& info)
     {
         std::optional<BgfxStatsSnapshot> cachedStats;
+        std::optional<BgfxCapsSnapshot> cachedCaps;
+        std::optional<std::string> cachedError;
         bool scheduleSnapshots{};
         {
             std::lock_guard lock{m_bgfxStatsCache->Mutex};
             cachedStats = m_bgfxStatsCache->Snapshot;
+            cachedCaps = m_bgfxStatsCache->Caps;
+            cachedError = m_bgfxStatsCache->Error;
             if (!m_bgfxStatsCache->Scheduled)
             {
                 m_bgfxStatsCache->Scheduled = true;
@@ -203,12 +247,39 @@ namespace Babylon::Plugins::Internal
         {
             ScheduleBgfxStatsSnapshot();
         }
-        if (!cachedStats)
+        if (cachedError)
         {
-            auto scope = m_deviceContext.AcquireFrameCompletionScope();
-            cachedStats = CopyBgfxStats();
+            throw Napi::Error::New(info.Env(), *cachedError);
+        }
+        if (!cachedStats || !cachedCaps)
+        {
+            try
+            {
+                auto scope = m_deviceContext.AcquireFrameCompletionScope();
+                if (!cachedStats)
+                {
+                    cachedStats = CopyBgfxStats(m_deviceContext.GetLastSubmittedFrameNumber());
+                }
+                if (!cachedCaps)
+                {
+                    cachedCaps = CopyBgfxCaps();
+                }
+            }
+            catch (const std::exception& exception)
+            {
+                throw Napi::Error::New(info.Env(), exception.what());
+            }
+            catch (...)
+            {
+                throw Napi::Error::New(info.Env(), "Unknown error while copying bgfx statistics.");
+            }
+
+            std::lock_guard lock{m_bgfxStatsCache->Mutex};
+            m_bgfxStatsCache->Snapshot = cachedStats;
+            m_bgfxStatsCache->Caps = cachedCaps;
         }
         const auto& stats = *cachedStats;
+        const auto& caps = *cachedCaps;
 
         auto result = Napi::Object::New(info.Env());
         SetInt64String(result, "cpuTimeFrame", stats.cpuTimeFrame);
@@ -226,6 +297,7 @@ namespace Babylon::Plugins::Internal
         result.Set("waitRenderNs", TicksToNanoseconds(info.Env(), stats.waitRender, stats.cpuTimerFreq));
         result.Set("waitSubmitNs", TicksToNanoseconds(info.Env(), stats.waitSubmit, stats.cpuTimerFreq));
 
+        result.Set("submittedFrameNum", Napi::Number::New(info.Env(), stats.submittedFrameNum));
         result.Set("gpuFrameNum", Napi::Number::New(info.Env(), stats.gpuFrameNum));
         result.Set("numDraw", Napi::Number::New(info.Env(), stats.numDraw));
         result.Set("numCompute", Napi::Number::New(info.Env(), stats.numCompute));
@@ -244,15 +316,15 @@ namespace Babylon::Plugins::Internal
         result.Set("width", Napi::Number::New(info.Env(), stats.width));
         result.Set("height", Napi::Number::New(info.Env(), stats.height));
 
-        result.Set("renderer", Napi::String::New(info.Env(), stats.renderer));
-        result.Set("vendorId", Napi::Number::New(info.Env(), stats.vendorId));
-        result.Set("deviceId", Napi::Number::New(info.Env(), stats.deviceId));
-        auto gpus = Napi::Array::New(info.Env(), stats.gpus.size());
-        for (uint32_t index = 0; index < stats.gpus.size(); ++index)
+        result.Set("renderer", Napi::String::New(info.Env(), caps.renderer));
+        result.Set("vendorId", Napi::Number::New(info.Env(), caps.vendorId));
+        result.Set("deviceId", Napi::Number::New(info.Env(), caps.deviceId));
+        auto gpus = Napi::Array::New(info.Env(), caps.gpus.size());
+        for (uint32_t index = 0; index < caps.gpus.size(); ++index)
         {
             auto gpu = Napi::Object::New(info.Env());
-            gpu.Set("vendorId", Napi::Number::New(info.Env(), stats.gpus[index].first));
-            gpu.Set("deviceId", Napi::Number::New(info.Env(), stats.gpus[index].second));
+            gpu.Set("vendorId", Napi::Number::New(info.Env(), caps.gpus[index].first));
+            gpu.Set("deviceId", Napi::Number::New(info.Env(), caps.gpus[index].second));
             gpus[index] = gpu;
         }
         result.Set("gpus", gpus);
@@ -282,19 +354,21 @@ namespace Babylon::Plugins::Internal
         bx::Error directoryError;
         if (directory.getCPtr()[0] != '\0' && !bx::makeAll(directory, &directoryError))
         {
-            throw Napi::Error::New(info.Env(), "Unable to create text report directory: " + std::string{directory.getCPtr()});
+            throw Napi::Error::New(
+                info.Env(),
+                "Unable to create text report directory: " + std::string{directory.getCPtr()} + ": " + FormatBxError(directoryError));
         }
         bx::FileWriter writer;
         bx::Error error;
         if (!writer.open(filepath, false, &error))
         {
-            throw Napi::Error::New(info.Env(), "Unable to open text report for writing: " + filename);
+            throw Napi::Error::New(info.Env(), "Unable to open text report for writing: " + filename + ": " + FormatBxError(error));
         }
         bx::write(&writer, contents.data(), static_cast<int32_t>(contents.size()), &error);
         writer.close();
         if (!error.isOk())
         {
-            throw Napi::Error::New(info.Env(), "Unable to write text report: " + filename);
+            throw Napi::Error::New(info.Env(), "Unable to write text report: " + filename + ": " + FormatBxError(error));
         }
     }
 
@@ -396,11 +470,10 @@ namespace Babylon::Plugins::Internal
 
     void TestUtils::GetFrameBufferData(const Napi::CallbackInfo& info)
     {
-        const auto callback{ info[0].As<Napi::Function>() };
+        const auto callback{info[0].As<Napi::Function>()};
 
-        auto callbackPtr{ std::make_shared<Napi::FunctionReference>(Napi::Persistent(callback)) };
-        auto errorCallbackPtr = info[1].IsUndefined() ? nullptr :
-            std::make_shared<Napi::FunctionReference>(Napi::Persistent(info[1].As<Napi::Function>()));
+        auto callbackPtr{std::make_shared<Napi::FunctionReference>(Napi::Persistent(callback))};
+        auto errorCallbackPtr = info[1].IsUndefined() ? nullptr : std::make_shared<Napi::FunctionReference>(Napi::Persistent(info[1].As<Napi::Function>()));
         m_deviceContext.RequestScreenShot([this, callbackPtr{std::move(callbackPtr)}, errorCallbackPtr{std::move(errorCallbackPtr)}](Graphics::BgfxCallback::ScreenShotResult result) mutable {
             m_runtime.Dispatch([callbackPtr{std::move(callbackPtr)}, errorCallbackPtr{std::move(errorCallbackPtr)}, result{std::move(result)}](Napi::Env env) mutable {
                 if (result.has_error())
@@ -415,9 +488,9 @@ namespace Babylon::Plugins::Internal
                 }
                 auto array = std::move(result.value());
                 auto span = gsl::span<uint8_t>{array};
-                auto arrayBuffer{ Napi::ArrayBuffer::New(env, span.data(), span.size(), [array = std::move(array)](Napi::Env, void*) {}) };
-                auto typedArray{ Napi::Uint8Array::New(env, span.size(), arrayBuffer, 0) };
-                callbackPtr->Value().Call({ typedArray });
+                auto arrayBuffer{Napi::ArrayBuffer::New(env, span.data(), span.size(), [array = std::move(array)](Napi::Env, void*) {})};
+                auto typedArray{Napi::Uint8Array::New(env, span.size(), arrayBuffer, 0)};
+                callbackPtr->Value().Call({typedArray});
             });
         });
     }

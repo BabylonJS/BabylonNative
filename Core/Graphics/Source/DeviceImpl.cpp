@@ -824,7 +824,7 @@ namespace Babylon::Graphics
         if (maxViews > kViewMargin && usedViews >= maxViews - kViewMargin)
         {
             throw std::runtime_error{"Too many views: this frame used " + std::to_string(usedViews) + " of " +
-                std::to_string(maxViews) + " bgfx views"};
+                                     std::to_string(maxViews) + " bgfx views"};
         }
     }
 
@@ -887,6 +887,7 @@ namespace Babylon::Graphics
         // readTexture requests on the waiting JS thread.
         ReleaseFrameVertexLayouts();
         const uint32_t frameNumber{bgfx::frame(BGFX_FRAME_FLUSH)};
+        m_lastSubmittedFrameNumber.store(frameNumber);
         CompleteReadTextureRequests(frameNumber);
 
         ResetClearPalette();
@@ -907,7 +908,7 @@ namespace Babylon::Graphics
         {
             // Discard the whole frame.
             ReleaseFrameVertexLayouts();
-            bgfx::frame(BGFX_FRAME_DISCARD);
+            m_lastSubmittedFrameNumber.store(bgfx::frame(BGFX_FRAME_DISCARD));
             ResetClearPalette();
             if (m_bgfxCallback.IsDeviceLost())
             {
@@ -1048,7 +1049,7 @@ namespace Babylon::Graphics
             DestroyBackBuffer();
             // Release the old native swap chain before another one can bind its window.
             ReleaseFrameVertexLayouts();
-            bgfx::frame(BGFX_FRAME_DISCARD);
+            m_lastSubmittedFrameNumber.store(bgfx::frame(BGFX_FRAME_DISCARD));
             ResetClearPalette();
             if (m_state.BackBufferColor || m_state.BackBufferDepthStencil)
             {
@@ -1067,7 +1068,7 @@ namespace Babylon::Graphics
         {
             DestroyBackBuffer();
             ReleaseFrameVertexLayouts();
-            bgfx::frame(BGFX_FRAME_DISCARD);
+            m_lastSubmittedFrameNumber.store(bgfx::frame(BGFX_FRAME_DISCARD));
             ResetClearPalette();
         }
 
@@ -1145,6 +1146,7 @@ namespace Babylon::Graphics
         const uint8_t frameFlags = m_captureNextFrame.exchange(false) ? BGFX_FRAME_DEBUG_CAPTURE : 0;
         ReleaseFrameVertexLayouts();
         uint32_t frameNumber{bgfx::frame(frameFlags)};
+        m_lastSubmittedFrameNumber.store(frameNumber);
         ReleaseRetiredWindows();
 
 #ifdef GRAPHICS_BACK_BUFFER_SUPPORT

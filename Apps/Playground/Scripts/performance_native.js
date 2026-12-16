@@ -146,20 +146,27 @@
             Math.floor(number) === number ? number : null;
     }
 
-    function sampleFrameStats(engine, lastGpuFrameNum) {
+    function sampleFrameStats(engine, lastGpuFrameNum, firstMeasuredSubmissionFrameNum) {
         var stats = TestUtils.getBgfxStats();
+        var submittedFrameNum = safeNonNegativeInteger(stats.submittedFrameNum);
         var gpuFrameNum = safeNonNegativeInteger(stats.gpuFrameNum);
         var newGpuResult = gpuFrameNum !== null && gpuFrameNum !== lastGpuFrameNum;
+        var hasGpuTiming = newGpuResult && finiteNumber(stats.gpuTimeNs) && stats.gpuTimeNs > 0;
+        var gpuResultEligible = hasGpuTiming &&
+            firstMeasuredSubmissionFrameNum !== null &&
+            gpuFrameNum >= firstMeasuredSubmissionFrameNum;
         return {
+            submittedFrameNum: submittedFrameNum,
             gpuFrameNum: gpuFrameNum,
+            gpuResultRejectedBeforeMeasurement: hasGpuTiming &&
+                firstMeasuredSubmissionFrameNum !== null &&
+                gpuFrameNum < firstMeasuredSubmissionFrameNum,
             renderWidth: safeNonNegativeInteger(engine.getRenderWidth()),
             renderHeight: safeNonNegativeInteger(engine.getRenderHeight()),
             metrics: {
                 cpuFrameMs: milliseconds(stats.cpuTimeFrameNs),
                 cpuSubmitMs: milliseconds(stats.cpuSubmitTimeNs),
-                gpuFrameMs: newGpuResult && finiteNumber(stats.gpuTimeNs) && stats.gpuTimeNs > 0
-                    ? stats.gpuTimeNs / 1000000
-                    : null,
+                gpuFrameMs: gpuResultEligible ? stats.gpuTimeNs / 1000000 : null,
                 drawCalls: safeNonNegativeInteger(stats.numDraw),
                 computeCalls: safeNonNegativeInteger(stats.numCompute),
                 waitRenderMs: milliseconds(stats.waitRenderNs),
@@ -348,14 +355,36 @@
                 var submittedMeasuredFrames = 0;
                 var measuredSamples = 0;
                 var lastGpuFrameNum = null;
+                var firstMeasuredSubmissionFrameNum = null;
+                var rejectedPreMeasurementGpuResults = 0;
                 var dimensions = null;
                 var pendingFrames = [];
                 var runAccumulators = createMetricAccumulators(runIndex + 1);
                 engine.runRenderLoop(function () {
                     try {
-                        var completedFrame = sampleFrameStats(engine, lastGpuFrameNum);
+                        var completedFrame = sampleFrameStats(
+                            engine,
+                            lastGpuFrameNum,
+                            firstMeasuredSubmissionFrameNum);
                         if (completedFrame.gpuFrameNum !== null) {
                             lastGpuFrameNum = completedFrame.gpuFrameNum;
+                        }
+                        if (completedFrame.gpuResultRejectedBeforeMeasurement) {
+                            rejectedPreMeasurementGpuResults++;
+                        }
+
+                        // The after-render snapshot identifies the most recently submitted pending frame.
+                        if (pendingFrames.length > 0) {
+                            var latestPendingFrame = pendingFrames[pendingFrames.length - 1];
+                            if (latestPendingFrame.submittedFrameNum === null) {
+                                if (completedFrame.submittedFrameNum === null) {
+                                    throw new Error("bgfx did not report the submitted frame number.");
+                                }
+                                latestPendingFrame.submittedFrameNum = completedFrame.submittedFrameNum;
+                                if (latestPendingFrame.measured && firstMeasuredSubmissionFrameNum === null) {
+                                    firstMeasuredSubmissionFrameNum = completedFrame.submittedFrameNum;
+                                }
+                            }
                         }
 
                         // bgfx exposes the completed half of its double-buffered frame state.
@@ -390,7 +419,9 @@
                                 resolve({
                                     index: runIndex + 1,
                                     metrics: summarizeMetrics(runAccumulators, []),
-                                    dimensions: dimensions
+                                    dimensions: dimensions,
+                                    firstMeasuredSubmissionFrameNum: firstMeasuredSubmissionFrameNum,
+                                    rejectedPreMeasurementGpuResults: rejectedPreMeasurementGpuResults
                                 });
                             }, 0);
                             return;
@@ -401,6 +432,7 @@
                             submittedMeasuredFrames < measuredFrames;
                         pendingFrames.push({
                             measured: measured,
+                            submittedFrameNum: null,
                             renderWidth: safeNonNegativeInteger(engine.getRenderWidth()),
                             renderHeight: safeNonNegativeInteger(engine.getRenderHeight())
                         });
@@ -438,13 +470,22 @@
             })(runIndex);
         }
         return sequence.then(function () {
+            var rejectedPreMeasurementGpuResults = runs.reduce(function (total, run) {
+                return total + run.rejectedPreMeasurementGpuResults;
+            }, 0);
             return {
                 name: definition.name,
                 category: definition.category,
                 dimensions: dimensions,
+                rejectedPreMeasurementGpuResults: rejectedPreMeasurementGpuResults,
                 metrics: summarizeMetrics(sceneAccumulators, runs),
                 runs: runs.map(function (run) {
-                    return { index: run.index, metrics: run.metrics };
+                    return {
+                        index: run.index,
+                        firstMeasuredSubmissionFrameNum: run.firstMeasuredSubmissionFrameNum,
+                        rejectedPreMeasurementGpuResults: run.rejectedPreMeasurementGpuResults,
+                        metrics: run.metrics
+                    };
                 })
             };
         });
@@ -533,6 +574,7 @@
                 },
                 notes: [
                     "Report-only: no performance threshold is evaluated.",
+                    "bgfx GPU queries may complete several frames late; GPU results older than the first measured submission are rejected.",
                     "Hosted-runner software rasterizers and shared virtual machines are noisy; compare base and head on the same runner allocation."
                 ],
                 scenes: results

@@ -8,6 +8,7 @@
 #include "DeviceImplTestAccess.h"
 #ifdef HAS_TEST_UTILS
 #include <Babylon/Plugins/TestUtils.h>
+#include <bx/file.h>
 #endif
 
 #include <chrono>
@@ -115,6 +116,7 @@ TEST(Device, FrameBufferMultisamplingTracksItsOwnTarget)
         EXPECT_TRUE(stats.Get("cpuTimeFrame").IsString());
         EXPECT_TRUE(stats.Get("cpuTimeFrameNs").IsNumber() || stats.Get("cpuTimeFrameNs").IsNull());
         EXPECT_TRUE(stats.Get("gpuTimeNs").IsNumber() || stats.Get("gpuTimeNs").IsNull());
+        EXPECT_TRUE(stats.Get("submittedFrameNum").IsNumber());
         EXPECT_TRUE(stats.Get("gpuFrameNum").IsNumber());
         EXPECT_TRUE(stats.Get("numDraw").IsNumber());
         EXPECT_TRUE(stats.Get("textureMemoryUsed").IsString());
@@ -135,6 +137,24 @@ TEST(Device, FrameBufferMultisamplingTracksItsOwnTarget)
                 testUtils,
                 {Napi::String::New(env, std::string{"invalid\0name", 12}), Napi::String::New(env, "data")}),
             Napi::Error);
+        const auto outputDirectory = testUtils.Get("getOutputDirectory").As<Napi::Function>().Call(testUtils, {}).As<Napi::String>().Utf8Value();
+        const auto errorParent = outputDirectory + "/TestUtilsWriteErrorParent";
+        bx::removeAll(bx::FilePath{errorParent.c_str()});
+        writeTextFile.Call(
+            testUtils,
+            {Napi::String::New(env, errorParent), Napi::String::New(env, "blocks directory creation")});
+        try
+        {
+            writeTextFile.Call(
+                testUtils,
+                {Napi::String::New(env, errorParent + "/report.txt"), Napi::String::New(env, "data")});
+            FAIL() << "Writing below an existing file should fail";
+        }
+        catch (const Napi::Error& error)
+        {
+            EXPECT_NE(error.Message().find("code 0x"), std::string::npos) << error.Message();
+        }
+        bx::remove(bx::FilePath{errorParent.c_str()});
 #endif
         for (const uint8_t samples : {0, 1, 2, 4, 8, 16})
         {
@@ -200,6 +220,7 @@ TEST(Device, BgfxStatsCanBeReadBetweenFrames)
             const auto getStats = testUtils.Get("getBgfxStats").As<Napi::Function>();
             const auto stats = getStats.Call(testUtils, {}).As<Napi::Object>();
             validStats = stats.Get("cpuTimeFrame").IsString() &&
+                         stats.Get("submittedFrameNum").IsNumber() &&
                          stats.Get("gpuFrameNum").IsNumber() &&
                          stats.Get("width").IsNumber() &&
                          stats.Get("height").IsNumber();

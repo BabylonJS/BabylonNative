@@ -79,6 +79,12 @@ function settingsDifferences(head, base) {
     return fields.filter((field) => head?.[field] !== base?.[field]);
 }
 
+function rejectedGpuResults(report) {
+    return (report?.scenes || []).reduce(
+        (total, scene) => total + (scene.rejectedPreMeasurementGpuResults || 0),
+        0);
+}
+
 function buildMarkdown(head, base) {
     const baseScenes = new Map((base?.scenes || []).map((scene) => [scene.name, scene]));
     const environment = head.environment || {};
@@ -99,7 +105,13 @@ function buildMarkdown(head, base) {
 
     lines.push(
         "",
-        "> Advisory only. Hosted runners commonly use software rasterizers on shared VMs. Treat absolute values as noisy and compare base/head only when collected on the same runner allocation.");
+        "> Advisory only. Hosted runners commonly use software rasterizers on shared VMs. Treat absolute values as noisy and compare base/head only when collected on the same runner allocation.",
+        "",
+        `> bgfx GPU queries may complete late. Head rejected ${rejectedGpuResults(head)} pre-measurement GPU result(s).`);
+
+    if (base) {
+        lines.push(`> Base rejected ${rejectedGpuResults(base)} pre-measurement GPU result(s).`);
+    }
 
     if (base) {
         const differences = environmentDifferences(environment, base.environment || {});
