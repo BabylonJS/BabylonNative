@@ -51,7 +51,20 @@ namespace Babylon::Polyfills::Internal
         const Napi::Value resolvedReason = (reason.IsUndefined() || reason.IsEmpty())
             ? CreateAbortError(env, "The operation was aborted.")
             : reason;
+#if __has_include(<napi/js_native_api.h>)
+        // Node-API references may only target objects/functions/externals, but
+        // AbortController.abort(reason) accepts any JavaScript value. Keep the
+        // arbitrary reason in an object property and persist that holder.
+        // This also covers the primitive cleanup reason used by WPT. Define an
+        // own data property, so a setter that script put on Object.prototype
+        // cannot intercept the store.
+        Napi::Object reasonHolder = Napi::Object::New(env);
+        reasonHolder.DefineProperty(Napi::PropertyDescriptor::Value("value", resolvedReason));
+        m_reason = Napi::Persistent(reasonHolder);
+#else
+        // The JSI adapter's references hold any value.
         m_reason = Napi::Persistent(resolvedReason);
+#endif
 
         auto onabort = m_onabort.Value();
         if (!onabort.IsNull() && !onabort.IsUndefined())
@@ -83,7 +96,11 @@ namespace Babylon::Polyfills::Internal
             return Env().Undefined();
         }
 
+#if __has_include(<napi/js_native_api.h>)
+        return m_reason.Value().Get("value");
+#else
         return m_reason.Value();
+#endif
     }
 
     void AbortSignal::ThrowIfAborted(const Napi::CallbackInfo& info)

@@ -11,6 +11,7 @@ set(JSR_NODE_API_NATIVE_TEST_DIRS
     7_factory_wrap
     8_passing_wrapped
     test_array
+    test_bigint
     test_constructor
     test_conversions
     test_dataview
@@ -19,11 +20,13 @@ set(JSR_NODE_API_NATIVE_TEST_DIRS
     test_function
     test_general
     test_handle_scope
+    test_instance_data
     test_new_target
     test_number
     test_promise
     test_reference_double_free
     test_symbol
+    test_typedarray
 )
 
 # The harness registers the scripts of every listed directory and requires a skip reason for each
@@ -36,7 +39,7 @@ if(NAPI_JAVASCRIPT_ENGINE STREQUAL "Chakra" OR NAPI_JAVASCRIPT_ENGINE STREQUAL "
     # #2127 (Chakra), #2129 (JavaScriptCore)
     list(REMOVE_ITEM JSR_NODE_API_NATIVE_TEST_DIRS test_date)
 elseif(NAPI_JAVASCRIPT_ENGINE STREQUAL "QuickJS")
-    # No napi_add_finalizer or napi_adjust_external_memory.
+    # No napi_adjust_external_memory.
     # #2128
     list(REMOVE_ITEM JSR_NODE_API_NATIVE_TEST_DIRS test_general)
 endif()
