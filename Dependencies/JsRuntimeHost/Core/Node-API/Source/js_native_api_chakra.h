@@ -21,8 +21,12 @@ struct napi_env__ {
   napi_ref has_own_property_reference{};
   napi_shared::PropertyNameIntrinsics property_name_intrinsics{};
 
-  JsPropertyIdRef wrap_property_id = JS_INVALID_REFERENCE;
-  napi_ref wrap_symbol_reference{};
+  napi_shared::WeakMapIntrinsics wrapper_intrinsics{};
+  // A fresh context in the same runtime that supplies the wrapper WeakMap,
+  // because script may have replaced WeakMap.prototype in the attached context
+  // before attach. Its reference is reclaimed when the runtime is disposed,
+  // which on Chakra happens before Detach.
+  JsContextRef intrinsic_context = JS_INVALID_REFERENCE;
 
   // Escapable scope bookkeeping: token -> whether that scope has escaped. Values
   // are rooted by the engine rather than by a scope here, so this exists only to

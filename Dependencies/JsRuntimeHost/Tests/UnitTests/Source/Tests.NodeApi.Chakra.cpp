@@ -80,3 +80,72 @@ TEST(NodeApi, DirectChakraEmbeddingDisposesBeforeDetach)
     worker.join();
     EXPECT_TRUE(outcome.get());
 }
+
+// Script must not be able to move a wrapper between objects: not by copying or
+// redefining own properties, and not through a WeakMap method replaced before
+// attach.
+TEST(NodeApi, WrapperCannotBeCopiedOrReplaced)
+{
+    std::packaged_task<int()> lifecycle{[] {
+        JsRuntimeHandle runtime{};
+        JsContextRef context{};
+        JsValueRef ignored{};
+        if (JsCreateRuntime(JsRuntimeAttributeNone, nullptr, &runtime) != JsNoError ||
+            JsCreateContext(runtime, &context) != JsNoError ||
+            JsSetCurrentContext(context) != JsNoError ||
+            JsRunScript(
+                L"var stolenMaps = []; var realSet = WeakMap.prototype.set;"
+                L"WeakMap.prototype.set = function(key, value) {"
+                L"  if (stolenMaps.indexOf(this) < 0) stolenMaps.push(this);"
+                L"  return realSet.call(this, key, value);"
+                L"};",
+                0, L"", &ignored) != JsNoError)
+        {
+            return -1;
+        }
+
+        int outcome{-1};
+        Napi::Env env{Napi::Attach()};
+        {
+            static int dataA{};
+            static int dataB{};
+            napi_value global{}, a{}, b{}, plain{};
+            void* unwrapped{};
+            if (napi_get_global(env, &global) == napi_ok &&
+                napi_create_object(env, &a) == napi_ok &&
+                napi_create_object(env, &b) == napi_ok &&
+                napi_create_object(env, &plain) == napi_ok &&
+                napi_wrap(env, a, &dataA, nullptr, nullptr, nullptr) == napi_ok &&
+                napi_wrap(env, b, &dataB, nullptr, nullptr, nullptr) == napi_ok &&
+                napi_set_named_property(env, global, "a", a) == napi_ok &&
+                napi_set_named_property(env, global, "b", b) == napi_ok &&
+                napi_set_named_property(env, global, "plain", plain) == napi_ok &&
+                JsRunScript(
+                    L"var copy = function(from, to) {"
+                    L"  var keys = Object.getOwnPropertyNames(from).concat(Object.getOwnPropertySymbols(from));"
+                    L"  for (var i = 0; i < keys.length; ++i) {"
+                    L"    try { Object.defineProperty(to, keys[i], Object.getOwnPropertyDescriptor(from, keys[i])); } catch (e) {}"
+                    L"  }"
+                    L"};"
+                    L"copy(a, plain); copy(b, a);"
+                    L"for (var i = 0; i < stolenMaps.length; ++i) {"
+                    L"  try { realSet.call(stolenMaps[i], plain, WeakMap.prototype.get.call(stolenMaps[i], b)); } catch (e) {}"
+                    L"}",
+                    0, L"", &ignored) == JsNoError)
+            {
+                const bool plainRejected{napi_unwrap(env, plain, &unwrapped) != napi_ok};
+                const bool aIsStillA{napi_unwrap(env, a, &unwrapped) == napi_ok && unwrapped == &dataA};
+                outcome = plainRejected && aIsStillA ? 0 : 1;
+            }
+        }
+        JsSetCurrentContext(JS_INVALID_REFERENCE);
+        JsDisposeRuntime(runtime);
+        Napi::Detach(env);
+        return outcome;
+    }};
+    auto outcome{lifecycle.get_future()};
+    std::thread worker{std::move(lifecycle)};
+    worker.join();
+    // 0: wrappers stayed with their objects; 1: one moved; -1: setup failed.
+    EXPECT_EQ(outcome.get(), 0);
+}
