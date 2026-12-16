@@ -3,6 +3,9 @@ name: Test Install Win32
 on:
   workflow_call: {}
 
+permissions:
+  contents: read
+
 env:
   # Absorb transient npm registry / CDN flakes during `npm install` in Install/Test/CMakeLists.txt.
   # npm's default fetch-retries is 2; bump to 5 (npm's own exponential backoff handles spacing).

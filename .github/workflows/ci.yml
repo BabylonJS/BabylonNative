@@ -188,19 +188,27 @@ jobs:
   iOS_Installation:
     # Temporarily skipped on pull requests; see BabylonJS/BabylonNative#2233.
     if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
     uses: ./.github/workflows/test-install-ios.yml
     with:
       deployment-target: "17.2"
 
   Linux_Installation:
+    permissions:
+      contents: read
     uses: ./.github/workflows/test-install-linux.yml
 
   MacOS_Installation:
     # Temporarily skipped on pull requests; see BabylonJS/BabylonNative#2233.
     if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
     uses: ./.github/workflows/test-install-macos.yml
 
   Win32_Installation:
+    permissions:
+      contents: read
     uses: ./.github/workflows/test-install-win32.yml
 
   # ── NativeWebGPU (WebGPU / Dawn backend, replaces NativeEngine) ──

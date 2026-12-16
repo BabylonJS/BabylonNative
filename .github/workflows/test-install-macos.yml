@@ -8,6 +8,9 @@ on:
         type: string
         default: "26.4.1"
 
+permissions:
+  contents: read
+
 jobs:
   test-install:
     runs-on: macos-26
