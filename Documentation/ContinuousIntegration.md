@@ -131,24 +131,26 @@ Those images are accessible here : [https://github.com/BabylonJS/Babylon.js/tree
 If a new scene to test is added in the json file, a new reference must be added to babylonjs repo.
 If a new feature or a bug fix makes the reference image different, it must also be updated.
 
-# ValidationTests app
+# Playground validation mode
 
-To make it simple, the playground app initialize the engine and runs `Apps\Playground\Scripts\validation_native.js`.
+The desktop workflows initialize the engine through the Playground and run
+`Apps\Playground\Scripts\validation_native.js`.
 That js script is responsible for loading the json, running each test PG, make the screen capture and compare images.
 When completed, the executable returns a value (0 for success, any other value for failure) that is used by the pipeline to determine the build success.
 
 ## The app executable
 
-It's very similar to the playground app: 
+The Playground's validation mode:
 - creates a window
-- initialize engine and JS standard components
-- initialize validation JS components
-- loads and `validation_native.js`
+- initializes the engine and JS standard components
+- initializes validation JS components
+- loads `validation_native.js`
 - returns a value depending on success
 
 The validation JS components are function needed for the execution of the validation script.
 It adds features like loading and saving .png from a byte array, asks the renderer to do a screen shot, get working directories and exiting the app.
-These features are multiplatform and the code can be found here : `Apps\ValidationTests\Shared\TestUtils.h`
+These features are multiplatform and the code can be found under
+`Plugins/TestUtils/Source`.
 
 ## The test script
 
@@ -169,8 +171,8 @@ The number of different pixels is parametrized by the variable `errorRatio`. The
 
 # The platform integration
 
-Before being able to run the validationtests App, the build must succeed at building the platform. Any syntax error, warning, linking issue,... will result in a failure.
-To be successful, the build must be able to generate all executable for all platforms and run the validationTest for supported ones.
+Before running the Playground validation mode, the build must succeed at building the platform. Any syntax error, warning, linking issue,... will result in a failure.
+To be successful, the build must be able to generate all executables for all platforms and run Playground validation for supported ones.
 Integration for the various platform can be tricky and is very specific to the platform. 
 It's possible to open a window and have an openGL or Direct3D with a headless server.
 For Apple platforms and Metal, it's was not possible to do the same.
@@ -181,26 +183,22 @@ under `.github/workflows/`. Nightly build and test steps are defined in
 
 ## Win32
 
-By far the simplest CI tests. Runs the feshly built executable in the working directory.
+By far the simplest CI tests. Runs the freshly built executable in the working directory.
 On Win32, the engine-variant jobs run visual validation (`validation_native.js`) only with V8 (`Win32_x64_V8_D3D11` in PR CI and the Win32 sanitizer validation jobs in `nightly-extended.yml`), so results don't depend on engine-specific behavior. The existing packaged `Nightly` job also runs visual validation. The Chakra, JSI, Hermes and QuickJS jobs still build and run UnitTests and ModuleLoadTest; sanitizer jobs skip ModuleLoadTest.
 ```shell
-    cd buildWin32_x64\Apps\ValidationTests
-    cd Release
-    ValidationTests
+    cd build\Win32_x64_V8\Apps\Playground\RelWithDebInfo
+    Playground --test-timeout=120 app:///Scripts/validation_native.js
 ```
 Results and Errors directory are used for the Artifacts (see below).
 
 ## Linux
 
-Almost the same as win32 but the headles  display has to be configured:
+Almost the same as Win32, but the headless display has to be configured:
 ```shell
-    export DISPLAY=:99
-    Xvfb :99 -screen 0 1600x900x24 &
-    sleep 3
-    cd build/Apps/ValidationTests
-    ./ValidationTests
+    cd build/Linux/Apps/Playground
+    xvfb-run --auto-servernum ./Playground --test-timeout=120 \
+        app:///Scripts/validation_native.js
 ```
-The `sleep 3` command lets Xvfb finish initializing before running the command. 3 seconds is an arbitraty value.
 
 The Clang/JavaScriptCore OpenGL and Vulkan jobs run the full set of automatically selected
 Playground validation tests under Xvfb. The Vulkan job selects Mesa lavapipe through
@@ -208,30 +206,10 @@ Playground validation tests under Xvfb. The Vulkan job selects Mesa lavapipe thr
 tests with a documented profile exclusion in `config.json` are skipped, while the
 rest use the shared reference images and thresholds.
 
-## Android (WIP)
+## Android
 
-The tests are performed in a virtual machine aka Android Emulator. First thing to do is to create and start it:
-```shell
-    echo "no" | $ANDROID_HOME/tools/bin/avdmanager create avd -n test_android_emulator -k 'system-images;android-27;google_apis;x86' --force
-    nohup $ANDROID_HOME/emulator/emulator -avd test_android_emulator -no-snapshot -skin 600x400 > /dev/null 2>&1 & $ANDROID_HOME/platform-tools/adb wait-for-device shell 'while [[ -z $(getprop sys.boot_completed | tr -d '\r') ]]; do sleep 1; done; input keyevent 82'
-```
-
-Then, we can install the validationTests .apk and launch the activity:
-```shell
-    adb install -t -g Apps/ValidationTests/Android/app/build/outputs/apk/debug/app-debug.apk
-    adb shell am start -n com.android.babylonnative.validationtests/com.android.babylonnative.validationtests.ValidationTestsActivity
-```
-
-As the Emulator runs as a separate process, it's important to wait for the activity to stop:
-```shell
-    while [[ $(adb shell pidof com.android.babylonnative.validationtests) -ge 1 ]]; do sleep 1; done;
-```
-
-As the validation images are stored in the Emulator, it's mandatory to pull back the resulting datas so we can build the artifact.
-
-```shell
-    adb exec-out run-as com.android.babylonnative.validationtests tar c cache/ > Captures/cache.tar
-```
+Android PR CI builds and runs the JsRuntimeHost unit-test applications in an emulator.
+It does not currently run Playground visual validation.
 
 ## Artifacts
 
