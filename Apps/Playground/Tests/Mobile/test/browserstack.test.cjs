@@ -5,11 +5,12 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 
-function fixture(t, { rejectAllocation = false, rejectRegistration = false, rejectLogRemoval = false, rejectAllocationBody = false, nativeLogFailures, stopDelayMs = 0, stopNeverExits = false } = {}) {
+function fixture(t, { rejectAllocation = false, rejectRegistration = false, rejectLogRemoval = false, rejectAllocationBody = false, nativeLogFailures, stopDelayMs = 0, stopNeverExits = false, queueErrors = 0, sessionStartTimeoutSeconds } = {}) {
     const root = fs.mkdtempSync(path.join(__dirname, ".cloud-fixture-"));
     const output = path.join(root, "results");
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const calls = [];
+    const requestTimeouts = [];
     const sink = () => {};
     const console = { error: sink };
     let running = false;
@@ -19,6 +20,7 @@ function fixture(t, { rejectAllocation = false, rejectRegistration = false, reje
         start(options, callback) {
             assert.equal(options["enable-logging-for-api"], true);
             assert.equal(options.onlyAutomate, true);
+            assert.equal(options["include-hosts"], "bs-local.com");
             fs.writeFileSync(options.logFile, "fixture private log");
             this.pid = 12345;
             running = true;
@@ -37,11 +39,10 @@ function fixture(t, { rejectAllocation = false, rejectRegistration = false, reje
     const mockFetch = async (url, options = {}) => {
         const route = String(url);
         calls.push(`${options.method || "GET"} ${route}`);
+        requestTimeouts.push({ method: options.method || "GET", route, timeoutMs: options.signal?.timeoutMs });
         assert.equal(options.headers.Authorization, "Basic fixture");
         let data;
-        if (route.endsWith("/plan.json")) {
-            data = { parallel_sessions_max_allowed: 5, parallel_sessions_running: 0 };
-        } else if (route.endsWith("/devices.json")) {
+        if (route.endsWith("/devices.json")) {
             data = [{ device: "fixture-device", os: "android", os_version: "12.0" }];
         } else if (route.endsWith("/upload")) {
             data = { app_url: "bs://fixture" };
@@ -49,7 +50,9 @@ function fixture(t, { rejectAllocation = false, rejectRegistration = false, reje
             if (rejectAllocationBody) {
                 return { ok: true, text: async () => { throw new Error("fixture-secret response body timed out"); } };
             }
-            data = rejectAllocation ? { value: { error: "fixture-error", message: "fixture-secret allocation" } }
+            const attempts = calls.filter(call => call === "POST https://hub.browserstack.com/wd/hub/session").length;
+            data = attempts <= queueErrors ? { value: { error: "QUEUE_SIZE_EXCEEDED", message: "fixture queue full" } }
+                : rejectAllocation ? { value: { error: "fixture-error", message: "fixture-secret allocation" } }
                 : { value: { sessionId: "fixture-session" } };
         } else if (route.endsWith("/fixture-session") && options.method === "DELETE") {
             data = { value: null };
@@ -88,15 +91,19 @@ function fixture(t, { rejectAllocation = false, rejectRegistration = false, reje
             }
             return require(name);
         },
-        module, console, fetch: mockFetch, performance: { now: () => clockMs }, Blob, FormData, AbortSignal, URL,
-        setInterval, clearInterval, setTimeout: (callback, delayMs) => setImmediate(() => {
+        module, console, fetch: mockFetch, performance: { now: () => clockMs }, Blob, FormData,
+        AbortSignal: { timeout: timeoutMs => ({ timeoutMs }) }, URL,
+        setInterval, clearInterval, clearTimeout, setTimeout: (callback, delayMs) => setImmediate(() => {
             clockMs += delayMs;
             if (stopAtMs !== undefined && !stopNeverExits && clockMs >= stopAtMs) {
                 running = false;
             }
             callback();
         }),
-        process: { env: { BROWSERSTACK_LOCAL_BINARY: __filename } }
+        process: { env: { BROWSERSTACK_LOCAL_BINARY: __filename,
+            ...(sessionStartTimeoutSeconds === undefined ? {} : {
+                MOBILE_SESSION_START_TIMEOUT_SECONDS: String(sessionStartTimeoutSeconds)
+            }) } }
     }, { filename: "browserstack-fixture.cjs" });
     const app = fs.readFileSync(__filename);
     const options = {
@@ -107,7 +114,7 @@ function fixture(t, { rejectAllocation = false, rejectRegistration = false, reje
         auth: { key: "fixture-secret", authorization: "Basic fixture",
             redact: value => String(value).split("fixture-secret").join("[REDACTED]") }
     };
-    return { startSession: module.exports.startSession, uploadApp: module.exports.uploadApp, options, calls, root, output, console, sink,
+    return { startSession: module.exports.startSession, uploadApp: module.exports.uploadApp, options, calls, requestTimeouts, root, output, console, sink,
         isRunning: () => running, elapsedMs: () => clockMs };
 }
 
@@ -125,6 +132,42 @@ test("successful session cleanup deletes only its cloud session and owned tunnel
     assert.equal(session.measurements.deviceSeconds, 7);
     assert.equal(session.measurements.sessionDeleted, true);
     assert.equal(session.measurements.localStopped, true);
+});
+
+test("App Automate queues session creation and the runner retries only queue-overflow errors", async t => {
+    const queued = fixture(t, { queueErrors: 2, sessionStartTimeoutSeconds: 960 });
+    const session = await queued.startSession(queued.options);
+    await session.stop();
+    assert.equal(queued.calls.filter(call => call.endsWith("/plan.json")).length, 0);
+    assert.equal(queued.calls.filter(call => call === "POST https://hub.browserstack.com/wd/hub/session").length, 3);
+    assert.equal(session.measurements.queueRetries, 2);
+    assert.deepEqual(queued.requestTimeouts.filter(call => call.method === "POST" && call.route.endsWith("/wd/hub/session"))
+        .map(call => call.timeoutMs), [960_000, 930_000, 900_000]);
+
+    const defaultTimeout = fixture(t);
+    const defaultSession = await defaultTimeout.startSession(defaultTimeout.options);
+    await defaultSession.stop();
+    assert.equal(defaultTimeout.requestTimeouts.find(call => call.method === "POST" && call.route.endsWith("/wd/hub/session")).timeoutMs,
+        180_000);
+
+    const boundedQueue = fixture(t, { queueErrors: 2, sessionStartTimeoutSeconds: 45 });
+    await assert.rejects(boundedQueue.startSession(boundedQueue.options),
+        /App Automate session startup exceeded its configured timeout/);
+    assert.deepEqual(boundedQueue.requestTimeouts.filter(call => call.method === "POST" && call.route.endsWith("/wd/hub/session"))
+        .map(call => call.timeoutMs), [45_000, 15_000]);
+    assert.equal(boundedQueue.elapsedMs(), 45_000);
+
+    const fullQueue = fixture(t, { queueErrors: 4 });
+    await assert.rejects(fullQueue.startSession(fullQueue.options), /QUEUE_SIZE_EXCEEDED/);
+    assert.equal(fullQueue.calls.filter(call => call === "POST https://hub.browserstack.com/wd/hub/session").length, 4);
+    assert.equal(fullQueue.calls.filter(call => call === "stop-local").length, 1);
+    assert.equal(fullQueue.isRunning(), false);
+});
+
+test("invalid session-start timeouts fail before any BrowserStack request", async t => {
+    const f = fixture(t, { sessionStartTimeoutSeconds: "not-a-number" });
+    await assert.rejects(f.startSession(f.options), /MOBILE_SESSION_START_TIMEOUT_SECONDS must be an integer/);
+    assert.equal(f.calls.length, 0);
 });
 
 test("cleanup waits for a tunnel that exits after its stop callback", async t => {

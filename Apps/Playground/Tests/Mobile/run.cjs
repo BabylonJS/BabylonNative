@@ -56,6 +56,7 @@ async function main(args = process.argv.slice(2), dependencies = {}) {
         if (!discovery) {
             const cloud = require("./browserstack.cjs");
             auth = dependencies.auth || cloud.credentials();
+            const startupTimeoutMs = cloud.sessionStartTimeoutMs() + 120_000;
             const upload = dependencies.uploadApp || cloud.uploadApp;
             const create = dependencies.createTransport || require("./transport.cjs").createTransport;
             fs.mkdirSync(output, { recursive: true });
@@ -67,7 +68,7 @@ async function main(args = process.argv.slice(2), dependencies = {}) {
                 const messages = [];
                 const ready = performance.now();
                 const transport = await create((level, text) => messages.push({ level, text }),
-                    AbortSignal.any([cancellation.signal, AbortSignal.timeout(180_000)]),
+                    AbortSignal.any([cancellation.signal, AbortSignal.timeout(startupTimeoutMs)]),
                     { auth, uploadedApp, workerIndex: `run-owner-${slot}` });
                 const device = { transport };
                 devices.push(device);

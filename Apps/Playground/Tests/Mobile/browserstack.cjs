@@ -17,14 +17,45 @@ function credentials(env = process.env) {
     return { user, key, authorization: `Basic ${basic}`, redact };
 }
 
-async function requestJSON(url, options, auth, signal) {
+function sessionStartTimeoutMs(env = process.env) {
+    const seconds = env.MOBILE_SESSION_START_TIMEOUT_SECONDS === undefined
+        ? 180 : Number(env.MOBILE_SESSION_START_TIMEOUT_SECONDS);
+    if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 3600) {
+        throw new Error("MOBILE_SESSION_START_TIMEOUT_SECONDS must be an integer from 1 to 3600");
+    }
+    return seconds * 1000;
+}
+
+function waitForRetry(delayMs, signal) {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const finish = error => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", abort);
+            error ? reject(error) : resolve();
+        };
+        const abort = () => finish(signal.reason || new Error("BrowserStack session startup was interrupted"));
+        const timer = setTimeout(() => finish(), delayMs);
+        if (signal?.aborted) {
+            abort();
+        } else {
+            signal?.addEventListener("abort", abort, { once: true });
+        }
+    });
+}
+
+async function requestJSON(url, options, auth, signal, timeoutMs = 180_000) {
     let response;
     let text;
     try {
         response = await fetch(url, {
             ...options, redirect: "error",
             headers: { Authorization: auth.authorization, ...options.headers },
-            signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(180_000)]) : AbortSignal.timeout(180_000)
+            signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs)
         });
         text = await response.text();
     } catch (error) {
@@ -40,7 +71,9 @@ async function requestJSON(url, options, auth, signal) {
         throw new Error("BrowserStack returned a non-JSON response");
     }
     if (json.value?.error) {
-        throw new Error(auth.redact(`Appium ${json.value.error}: ${json.value.message}`));
+        const error = new Error(auth.redact(`Appium ${json.value.error}: ${json.value.message}`));
+        error.code = json.value.error;
+        throw error;
     }
     return json;
 }
@@ -63,6 +96,7 @@ async function startSession({ controller, platform, deviceName, osVersion, app, 
     if (!["android", "ios"].includes(platform) || !deviceName || !osVersion || !fs.existsSync(app)) {
         throw new Error("Mobile session needs platform, exact device/OS, and an existing APK or IPA");
     }
+    const startupTimeoutMs = sessionStartTimeoutMs();
     const identifier = `native-${randomUUID()}`;
     const measurements = { platform, deviceName, osVersion, identifier, startedAtMs: Date.now() };
     const privateLogs = fs.mkdtempSync(path.join(os.tmpdir(), "babylon-native-mobile-"));
@@ -74,8 +108,8 @@ async function startSession({ controller, platform, deviceName, osVersion, app, 
     let starting = true;
     const originalError = console.error;
     console.error = (...values) => originalError(...values.map(value => auth.redact(value)));
-    async function api(url, options = {}) {
-        return requestJSON(url, options, auth, starting ? signal : undefined);
+    async function api(url, options = {}, timeoutMs = 180_000) {
+        return requestJSON(url, options, auth, starting ? signal : undefined, timeoutMs);
     }
     async function stop() {
         if (stopped) {
@@ -161,15 +195,6 @@ async function startSession({ controller, platform, deviceName, osVersion, app, 
     }
     try {
         fs.mkdirSync(output, { recursive: true });
-        const plan = await api("https://api-cloud.browserstack.com/app-automate/plan.json");
-        if (!Number.isInteger(plan.parallel_sessions_max_allowed) || !Number.isInteger(plan.parallel_sessions_running)) {
-            throw new Error("BrowserStack plan response lacks capacity information");
-        }
-        measurements.maxParallels = plan.parallel_sessions_max_allowed;
-        measurements.runningAtStart = plan.parallel_sessions_running;
-        if (measurements.runningAtStart >= measurements.maxParallels) {
-            throw new Error("No App Automate parallel slot is currently available");
-        }
         const devices = await api("https://api-cloud.browserstack.com/app-automate/devices.json");
         if (!Array.isArray(devices) || !devices.some(device => device.device === deviceName &&
                 device.os === platform && String(device.os_version) === osVersion)) {
@@ -192,6 +217,7 @@ async function startSession({ controller, platform, deviceName, osVersion, app, 
         const localStart = performance.now();
         await new Promise((resolve, reject) => local.start({
             key: auth.key, binarypath: binary, localIdentifier: identifier,
+            "include-hosts": "bs-local.com",
             onlyAutomate: true, logFile: log, "enable-logging-for-api": true
         }, error => error ? reject(new Error(auth.redact(error.message))) : resolve()));
         if (!local.isRunning()) {
@@ -202,7 +228,8 @@ async function startSession({ controller, platform, deviceName, osVersion, app, 
         measurements.cloudTunnelRegistration = await waitForCloudTunnel({ key: auth.key, identifier, signal });
         const endpoint = `http://bs-local.com:${controller.port}${controller.devicePath}`;
         const allocationStart = performance.now();
-        const session = await api("https://hub.browserstack.com/wd/hub/session", {
+        const sessionStartDeadline = allocationStart + startupTimeoutMs;
+        const sessionOptions = {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ capabilities: { alwaysMatch: {
                 platformName: platform,
@@ -226,7 +253,25 @@ async function startSession({ controller, platform, deviceName, osVersion, app, 
                     networkLogs: false, debug: false, video: false
                 }
             }, firstMatch: [{}] } })
-        });
+        };
+        let session;
+        for (let retry = 0; ; retry++) {
+            const remainingMs = Math.ceil(sessionStartDeadline - performance.now());
+            if (remainingMs <= 0) {
+                throw new Error("App Automate session startup exceeded its configured timeout");
+            }
+            try {
+                session = await api("https://hub.browserstack.com/wd/hub/session", sessionOptions, remainingMs);
+                break;
+            } catch (error) {
+                const retryDelayMs = Math.min(30_000, sessionStartDeadline - performance.now());
+                if (error.code !== "QUEUE_SIZE_EXCEEDED" || retry >= 3 || retryDelayMs <= 0) {
+                    throw error;
+                }
+                measurements.queueRetries = retry + 1;
+                await waitForRetry(retryDelayMs, signal);
+            }
+        }
         sessionId = session.value?.sessionId || session.sessionId;
         if (typeof sessionId !== "string" || !/^[a-zA-Z0-9-]+$/.test(sessionId)) {
             throw new Error("Appium did not return a valid session identifier");
@@ -265,4 +310,4 @@ async function startSession({ controller, platform, deviceName, osVersion, app, 
     }
 }
 
-module.exports = { credentials, startSession, uploadApp };
+module.exports = { credentials, sessionStartTimeoutMs, startSession, uploadApp };

@@ -7,9 +7,7 @@
 // to Java so the command-line options and bootstrap script list stay in one
 // place, shared with the other Playground hosts.
 #include <Babylon/Embedding/Runtime.h>
-#include <Babylon/Embedding/View.h>
 #include <Babylon/Embedding/Android/RuntimeHandle.h>
-#include <Babylon/Embedding/Android/ViewHandle.h>
 
 #include <Shared/CommandLine.h>
 #include <Shared/PlaygroundScripts.h>
@@ -165,14 +163,6 @@ Java_com_android_babylonnative_playground_PlaygroundActivity_loadBootstrapScript
 }
 
 #if BABYLON_NATIVE_PLAYGROUND_MOBILE_TESTS
-JNIEXPORT void JNICALL
-Java_com_library_babylonnative_BabylonView_resizeTestSurface(
-    JNIEnv*, jclass, jlong viewHandle, jint width, jint height)
-{
-    auto* view = Babylon::Embedding::Android::ViewFromHandle(viewHandle);
-    view->Resize(width, height, Babylon::Embedding::CoordinateUnits::Logical);
-}
-
 JNIEXPORT void JNICALL
 Java_com_android_babylonnative_playground_PlaygroundActivity_loadMobileTestScripts(
     JNIEnv* env, jclass, jlong runtimeHandle, jstring endpoint)

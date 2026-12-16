@@ -40,6 +40,7 @@ Prepare a Babylon.js checkout containing `registerVisualizationTests` in `visual
 | `MOBILE_OUTPUT` | Optional result directory; default `mobile-results` beside this file. |
 | `MOBILE_TEST_GREP` | Optional Playwright title filter, also supplied by the manual workflow. |
 | `TIMEOUT` | Optional shared per-scene timeout in milliseconds; mobile default 300000. Device startup is measured separately, before Playwright starts. |
+| `MOBILE_SESSION_START_TIMEOUT_SECONDS` | Maximum time for an Appium session request to start; default 180 seconds. Automated checks set this to 960 seconds to allow BrowserStack's 15-minute App Automate queue to complete. |
 
 Examples after setting the checkout and device variables:
 
@@ -50,7 +51,9 @@ npm run visual -- --workers 2 --retries 1
 npm run visual -- --shard 1/2
 ```
 
-The run starts one cloud device and tunnel per worker slot before launching Playwright. Scenes share the app and device, but each gets a fresh engine. Failed assertions retire the Playwright worker, not its device: the replacement worker acquires the same slot after scene/engine cleanup. An acknowledged scene error is recoverable; a command timeout or failed cleanup poisons that device and fails the run without silently replaying commands or allocating a replacement. Default is one worker with no test retries. Worker counts must be positive integers, not percentages. Increase workers only within available account capacity, leaving room for other users. Sharding divides the shared Playwright tests, not native-catalog indices. Snapshot updates and replacement projects/configurations are forbidden.
+The run starts one cloud device and tunnel per worker slot before launching Playwright. BrowserStack App Automate queues sessions when parallel slots are occupied, for up to 15 minutes; the automated check allows 16 minutes for session creation and retries a queue-capacity rejection up to three times, 30 seconds apart. Scenes share the app and device, but each gets a fresh engine. Failed assertions retire the Playwright worker, not its device: the replacement worker acquires the same slot after scene/engine cleanup. An acknowledged scene error is recoverable; a command timeout or failed cleanup poisons that device and fails the run without silently replaying commands or allocating a replacement. Default is one worker with no test retries. Worker counts must be positive integers, not percentages. Increase workers only within available account capacity, leaving room for other users. Sharding divides the shared Playwright tests, not native-catalog indices. Snapshot updates and replacement projects/configurations are forbidden.
+
+BrowserStack Local routes only `bs-local.com` through the tunnel; other device requests use the public network.
 
 The runner uploads the package once per invocation and shares that exact hash-checked upload across workers and retries. There is no persistent upload cache. Discovery does not upload or allocate a device.
 
@@ -66,10 +69,10 @@ Screenshot export consumes the native adapter's last requested frame, preserves 
 
 The controller binds to loopback with a random endpoint. BrowserStack Local must register the exact cloud identifier before allocation. Credentials never enter app arguments or scripts. Traces, video, network capture and Appium debug screenshots are disabled. Private tunnel logs remain outside result artifacts and are deleted on cleanup. Device diagnostics and saved metadata are credential-redacted.
 
-## Manual continuous integration
+## Continuous integration
 
-`.github/workflows/mobile-visual-tests.yml` is manual and defaults to building APK/IPA artifacts without BrowserStack sessions. Existing pull-request checks are unchanged. Optional cloud runs select a full trusted Babylon.js commit SHA containing the shared runner, which the mobile spec imports from that exact checkout.
+Pull requests and pushes to `master` build the opt-in Android APK and unsigned iOS IPA without BrowserStack credentials, run portable controls, and upload the packages as short-lived artifacts. A separate `workflow_run` workflow, defined on the default branch, downloads pull-request packages and runs the trusted Native test runner against BrowserStack; successful pushes to `master` also run the device tests. Automatic checks run a fixed nine-scene smoke set qualified on both platforms; the manual workflow can select individual tests or run the full eligible suite. The trusted workflow does not check out or execute pull-request scripts while credentials are available. The upstream `browserstack-mobile` environment holds the BrowserStack credentials and is limited to `master`.
 
-Before enabling `run-cloud`, the account owner must confirm approved credentials, rotation status, plan/cost and permitted devices. Configure allowed branches and the two credential secrets on the `browserstack-mobile` environment. Add required reviewers only if repository policy calls for approval on every cloud run. Both repository selections must be trusted: their code executes while credentials are available. Do not put credentials in inputs, repository files, recovery scripts, URLs or artifacts.
+The selected Babylon.js suite is pinned as `repository@full-commit-SHA` in `babylonjs-ref.txt`. If a pull request changes either part of the pin, CI runs the same native Playwright listing against both sources and reports added and removed scene titles in the job summary. Reviewers can see the exact coverage change before the pin is merged.
 
-Cloud jobs use one device per selected platform, at most two simultaneously. Extra device/operating-system combinations require measured qualification; one device does not establish platform-wide coverage. This workflow does not authorize production rollout or a purchase.
+The manual workflow remains available for running only a selected platform, choosing devices, and testing a trusted commit from `BabylonJS/Babylon.js` or `bghgary/Babylon.js`. Keep its credentials on the `browserstack-mobile` environment, never in workflow inputs, repository files, recovery scripts, URLs or artifacts. Cloud jobs use one device per selected platform, at most two simultaneously. Extra device/operating-system combinations require measured qualification; one device does not establish platform-wide coverage. This workflow does not authorize production rollout or a purchase.
