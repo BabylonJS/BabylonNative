@@ -232,11 +232,6 @@ if(GRAPHICS_API STREQUAL "OpenGL")
     # pins bgfx to ES 3.0 (BGFX_CONFIG_RENDERER_OPENGLES=30).
     # See https://github.com/BabylonJS/BabylonNative/issues/1809.
     #
-    # Device loss: the test creates textures on a device handle while bgfx is torn down. On
-    # OpenGL the "device" is a context bgfx created, and a bare context carries no display or
-    # surface, so Helpers::CreateDevice cannot make one current to allocate against.
-    # See https://github.com/BabylonJS/BabylonNative/issues/1810.
-    #
     # Flipped sampling: the sampler and texture row flips these tests cover only run on
     # top-left-origin backends; GLSL samples in GL's native bottom-left orientation.
     #
@@ -245,10 +240,16 @@ if(GRAPHICS_API STREQUAL "OpenGL")
     # layer renders black.
     # See https://github.com/BabylonJS/BabylonNative/issues/2187.
     target_compile_definitions(UnitTests PRIVATE
+        BABYLON_NATIVE_GRAPHICS_API_OPENGL
         SKIP_MULTISAMPLE_TESTS
-        SKIP_DEVICE_LOSS_TESTS
         SKIP_FLIPPED_SAMPLING_TESTS
         SKIP_EXTERNAL_TEXTURE_LAYER_VIEW_TESTS)
+endif()
+
+if(GRAPHICS_API STREQUAL "Metal")
+    # Device loss: the test needs Helpers::CreateDevice and Helpers::DestroyDevice, which do not
+    # have Metal implementations. See https://github.com/BabylonJS/BabylonNative/issues/2225.
+    target_compile_definitions(UnitTests PRIVATE SKIP_DEVICE_LOSS_TESTS)
 endif()
 
 add_test(NAME UnitTests COMMAND UnitTests)
