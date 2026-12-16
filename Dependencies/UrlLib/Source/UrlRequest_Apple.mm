@@ -6,8 +6,118 @@
 
 #import <Foundation/Foundation.h>
 
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+
 namespace
 {
+    // Safely convert an NSString* to std::string. [nil UTF8String] (and, rarely, a UTF-8
+    // encoding failure) yields a null pointer, and std::string{nullptr} is undefined
+    // behavior, so fall back to an empty string.
+    std::string ToStdString(NSString* string)
+    {
+        const char* utf8{[string UTF8String]};
+        return utf8 != nullptr ? std::string{utf8} : std::string{};
+    }
+
+    struct AppleTaskMetadata
+    {
+        std::mutex mutex{};
+        // The ALPN name of the last transaction ("http/1.1", "h2", "h3"), or empty when unknown.
+        std::string networkProtocolName{};
+        // True whenever NSURLSession actually followed at least one HTTP redirect for the task.
+        bool redirected{false};
+    };
+}
+
+// Session-level task delegate shared across all requests. Using a session delegate rather than
+// NSURLSessionTask.delegate (macOS 12 / iOS 15+) tracks actual HTTP redirects and protocol
+// metrics on every supported Apple OS version without falling back to final-URL comparison.
+@interface UrlLibSessionDelegate : NSObject <NSURLSessionTaskDelegate>
+- (std::shared_ptr<AppleTaskMetadata>)registerMetadataForTaskIdentifier:(NSUInteger)taskIdentifier;
+- (void)unregisterMetadataForTaskIdentifier:(NSUInteger)taskIdentifier;
+@end
+
+@implementation UrlLibSessionDelegate
+{
+    std::mutex _mutex;
+    std::unordered_map<NSUInteger, std::shared_ptr<AppleTaskMetadata>> _tasks;
+}
+
+- (std::shared_ptr<AppleTaskMetadata>)registerMetadataForTaskIdentifier:(NSUInteger)taskIdentifier
+{
+    auto metadata = std::make_shared<AppleTaskMetadata>();
+    std::lock_guard<std::mutex> lock{_mutex};
+    _tasks[taskIdentifier] = metadata;
+    return metadata;
+}
+
+- (void)unregisterMetadataForTaskIdentifier:(NSUInteger)taskIdentifier
+{
+    std::lock_guard<std::mutex> lock{_mutex};
+    _tasks.erase(taskIdentifier);
+}
+
+- (std::shared_ptr<AppleTaskMetadata>)metadataForTaskIdentifier:(NSUInteger)taskIdentifier
+{
+    std::lock_guard<std::mutex> lock{_mutex};
+    const auto it = _tasks.find(taskIdentifier);
+    return it != _tasks.end() ? it->second : nullptr;
+}
+
+- (void)URLSession:(NSURLSession*)session
+                          task:(NSURLSessionTask*)task
+    willPerformHTTPRedirection:(NSHTTPURLResponse*)response
+                    newRequest:(NSURLRequest*)request
+             completionHandler:(void (^)(NSURLRequest*))completionHandler
+{
+    static_cast<void>(session);
+    static_cast<void>(response);
+    if (const auto metadata = [self metadataForTaskIdentifier:task.taskIdentifier])
+    {
+        std::lock_guard<std::mutex> lock{metadata->mutex};
+        metadata->redirected = true;
+    }
+    completionHandler(request);
+}
+
+- (void)URLSession:(NSURLSession*)session task:(NSURLSessionTask*)task didFinishCollectingMetrics:(NSURLSessionTaskMetrics*)metrics
+{
+    static_cast<void>(session);
+    if (const auto metadata = [self metadataForTaskIdentifier:task.taskIdentifier])
+    {
+        std::lock_guard<std::mutex> lock{metadata->mutex};
+        metadata->networkProtocolName = ToStdString(metrics.transactionMetrics.lastObject.networkProtocolName);
+        if (metrics.redirectCount > 0)
+        {
+            metadata->redirected = true;
+        }
+    }
+}
+@end
+
+namespace
+{
+    struct SharedAppleSession
+    {
+        NSURLSession* session;
+        UrlLibSessionDelegate* delegate;
+    };
+
+    const SharedAppleSession& GetSharedSession()
+    {
+        static const SharedAppleSession shared = []() {
+            UrlLibSessionDelegate* delegate = [[UrlLibSessionDelegate alloc] init];
+            NSURLSession* session = [NSURLSession sessionWithConfiguration:[NSURLSessionConfiguration defaultSessionConfiguration]
+                                                                  delegate:delegate
+                                                             delegateQueue:nil];
+            return SharedAppleSession{session, delegate};
+        }();
+        return shared;
+    }
+
     auto URLAllowedCharacterSet = []()
     {
         NSRange range;
@@ -59,15 +169,6 @@ namespace
             default: return "NSURLError_" + std::to_string(static_cast<long>(code));
         }
     }
-
-    // Safely convert an NSString* to std::string. [nil UTF8String] (and, rarely, a UTF-8
-    // encoding failure) yields a null pointer, and std::string{nullptr} is undefined
-    // behavior, so fall back to an empty string.
-    std::string ToStdString(NSString* string)
-    {
-        const char* utf8{[string UTF8String]};
-        return utf8 != nullptr ? std::string{utf8} : std::string{};
-    }
 }
 
 namespace UrlLib
@@ -112,15 +213,17 @@ namespace UrlLib
                 // Complete the task, but retain the default status code of 0 to indicate a client side error.
                 return arcana::task_from_result<std::exception_ptr>();
             }
-            NSURLSession* session{[NSURLSession sharedSession]};
+            const auto& sharedSession = GetSharedSession();
+            NSURLSession* session{sharedSession.session};
+            UrlLibSessionDelegate* sessionDelegate{sharedSession.delegate};
             NSURLRequest* request{[NSURLRequest requestWithURL:m_url]};
 
             NSMutableURLRequest* mutableRequest{[request mutableCopy]};
 
             // set header requests
-            for (auto request: m_requestHeaders)
+            for (auto requestHeader : m_requestHeaders)
             {
-                [mutableRequest setValue:@(request.second.data()) forHTTPHeaderField:@(request.first.data())];
+                [mutableRequest setValue:@(requestHeader.second.data()) forHTTPHeaderField:@(requestHeader.first.data())];
             }
 
             if (m_method == UrlMethod::Post)
@@ -132,12 +235,33 @@ namespace UrlLib
                 mutableRequest.HTTPBody = requestBodyData;
             }
 
+#if defined(URLLIB_ATTEMPT_HTTP3) && ( \
+    (defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 110300) || \
+    (defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 140500) || \
+    (defined(__TV_OS_VERSION_MAX_ALLOWED) && __TV_OS_VERSION_MAX_ALLOWED >= 140500))
+            // Race QUIC against TCP for this request instead of waiting to learn HTTP/3 support
+            // from DNS or a previous response. QUIC is TLS-only, so https only (app:// is file://
+            // by now). The SDK check keeps the property out of builds against older SDKs, and
+            // @available keeps it off older systems.
+            if ([m_url.scheme caseInsensitiveCompare:@"https"] == NSOrderedSame)
+            {
+                if (@available(macOS 11.3, iOS 14.5, tvOS 14.5, *))
+                {
+                    mutableRequest.assumesHTTP3Capable = YES;
+                }
+            }
+#endif
+
             request = [mutableRequest copy];
 
             __block arcana::task_completion_source<void, std::exception_ptr> taskCompletionSource{};
+            __block std::shared_ptr<AppleTaskMetadata> taskMetadata{};
+            __block NSUInteger taskId{0};
 
             id completionHandler{^(NSData* data, NSURLResponse* response, NSError* error)
             {
+                [sessionDelegate unregisterMetadataForTaskIdentifier:taskId];
+
                 if (error != nil)
                 {
                     // Complete the task, but retain the default status code of 0 to indicate a
@@ -184,16 +308,40 @@ namespace UrlLib
                     taskCompletionSource.complete();
                     return;
                 }
-                
+
+                std::string networkProtocolName{};
+                bool redirected{false};
+                if (taskMetadata)
+                {
+                    std::lock_guard<std::mutex> lock{taskMetadata->mutex};
+                    networkProtocolName = taskMetadata->networkProtocolName;
+                    redirected = taskMetadata->redirected;
+                }
+
                 if ([response class] == [NSHTTPURLResponse class])
                 {
                     NSHTTPURLResponse* httpResponse{(NSHTTPURLResponse*)response};
                     m_statusCode = static_cast<UrlStatusCode>(httpResponse.statusCode);
-                    
+
+                    // NSURLSession does not report the reason phrase of an HTTP/1.x status line,
+                    // so the status text is the standard phrase for the status code, except over
+                    // HTTP/2 and HTTP/3, which have no reason phrase.
+                    if (Http::IsHttp2OrLater(networkProtocolName))
+                    {
+                        m_reasonPhrase = Http::ReasonPhrase::None;
+                    }
+
+                    // The URL of the final response of a redirect chain. Local file responses keep
+                    // the URL the request was opened with (app:// maps to a bundle path here).
+                    m_responseUrl = ToStdString(httpResponse.URL.absoluteString);
+                    m_redirected = redirected;
+
+                    // allHeaderFields has one entry per name, with the values of a repeated header
+                    // already joined by ", ".
                     for (id key in httpResponse.allHeaderFields)
                     {
                         id value = [httpResponse.allHeaderFields objectForKey:key];
-                        m_headers.insert({ToLower([key UTF8String]), [value UTF8String]});
+                        AddResponseHeader(ToStdString(key), ToStdString(value));
                     }
                 }
                 else
@@ -221,11 +369,13 @@ namespace UrlLib
                         }
                     }
                 }
-                
+
                 taskCompletionSource.complete();
             }};
 
             NSURLSessionDataTask* task{[session dataTaskWithRequest:request completionHandler:completionHandler]};
+            taskId = task.taskIdentifier;
+            taskMetadata = [sessionDelegate registerMetadataForTaskIdentifier:taskId];
             [task resume];
 
             // Observe Abort(): NSURLSession runs the request asynchronously and does not watch

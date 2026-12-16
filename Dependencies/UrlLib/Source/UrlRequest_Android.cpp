@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <system_error>
+#include <unordered_map>
 
 using namespace android::global;
 using namespace android::net;
@@ -31,6 +32,68 @@ namespace UrlLib
             AAsset_close(asset);
         }
 
+        void ThrowIfJniException(JNIEnv* env)
+        {
+            if (env->ExceptionCheck())
+            {
+                auto throwable{env->ExceptionOccurred()};
+                env->ExceptionClear();
+                throw Throwable{throwable};
+            }
+        }
+
+        void SetInstanceFollowRedirects(const HttpURLConnection& connection, bool follow)
+        {
+            JNIEnv* env{GetEnvForCurrentThread()};
+            jclass cls{env->GetObjectClass(static_cast<jobject>(connection))};
+            jmethodID method{env->GetMethodID(cls, "setInstanceFollowRedirects", "(Z)V")};
+            env->CallVoidMethod(static_cast<jobject>(connection), method, follow ? JNI_TRUE : JNI_FALSE);
+            env->DeleteLocalRef(cls);
+            ThrowIfJniException(env);
+        }
+
+        std::optional<std::string> GetHeaderFieldByName(const URLConnection& connection, const char* name)
+        {
+            JNIEnv* env{GetEnvForCurrentThread()};
+            jclass cls{env->GetObjectClass(static_cast<jobject>(connection))};
+            jmethodID method{env->GetMethodID(cls, "getHeaderField", "(Ljava/lang/String;)Ljava/lang/String;")};
+            jstring nameStr{env->NewStringUTF(name)};
+            auto value{static_cast<jstring>(env->CallObjectMethod(static_cast<jobject>(connection), method, nameStr))};
+            env->DeleteLocalRef(nameStr);
+            env->DeleteLocalRef(cls);
+            ThrowIfJniException(env);
+            if (value == nullptr)
+            {
+                return std::nullopt;
+            }
+            std::string result{static_cast<std::string>(String{value})};
+            env->DeleteLocalRef(value);
+            return result;
+        }
+
+        std::string ResolveUrlString(const URL& baseUrl, const std::string& location)
+        {
+            JNIEnv* env{GetEnvForCurrentThread()};
+            jclass cls{env->FindClass("java/net/URL")};
+            jmethodID ctor{env->GetMethodID(cls, "<init>", "(Ljava/net/URL;Ljava/lang/String;)V")};
+            jstring specStr{env->NewStringUTF(location.c_str())};
+            jobject resolved{env->NewObject(cls, ctor, static_cast<jobject>(baseUrl), specStr)};
+            env->DeleteLocalRef(specStr);
+            if (env->ExceptionCheck())
+            {
+                env->DeleteLocalRef(cls);
+                ThrowIfJniException(env);
+            }
+            jmethodID toStringMethod{env->GetMethodID(cls, "toString", "()Ljava/lang/String;")};
+            auto resolvedStr{static_cast<jstring>(env->CallObjectMethod(resolved, toStringMethod))};
+            env->DeleteLocalRef(resolved);
+            env->DeleteLocalRef(cls);
+            ThrowIfJniException(env);
+            std::string result{static_cast<std::string>(String{resolvedStr})};
+            env->DeleteLocalRef(resolvedStr);
+            return result;
+        }
+
         class PendingConnection
         {
         public:
@@ -43,15 +106,22 @@ namespace UrlLib
             {
                 JNIEnv* env{GetEnvForCurrentThread()};
                 jobject connectionRef{env->NewGlobalRef(static_cast<jobject>(connection))};
+                jobject previousRef{};
                 bool disconnect{};
                 {
                     std::lock_guard<std::mutex> lock{m_mutex};
                     disconnect = m_disconnected;
                     if (!disconnect)
                     {
+                        previousRef = m_connection;
                         m_connection = connectionRef;
                         connectionRef = nullptr;
                     }
+                }
+
+                if (previousRef != nullptr)
+                {
+                    env->DeleteGlobalRef(previousRef);
                 }
 
                 if (connectionRef != nullptr)
@@ -247,113 +317,206 @@ namespace UrlLib
                     }
                     else
                     {
-                        URL url{m_appPathOrUrl.data()};
-
-                        URLConnection connection{url.OpenConnection()};
-                        const bool isHttpConnection = connection.GetClass().IsAssignableFrom(HttpURLConnection::Class());
-                        if (isHttpConnection)
-                        {
-                            pendingConnection->Set(static_cast<HttpURLConnection>(connection));
-                        }
-
-                        throwIfCancelled();
-
-                        // set request headers
-                        for (auto request : m_requestHeaders)
-                        {
-                            const std::string& key = request.first;
-                            const std::string& value = request.second;
-                            connection.SetRequestProperty(key, value);
-                        }
+                        std::string currentUrl{m_appPathOrUrl};
+                        UrlMethod method{m_method};
+                        std::string requestBody{m_requestBody};
+                        std::unordered_map<std::string, std::string> requestHeaders{std::move(m_requestHeaders)};
                         m_requestHeaders.clear();
 
-                        // if this a POST request
-                        if (m_method == UrlMethod::Post)
-                        {
-                            ((HttpURLConnection)connection).SetRequestMethod("POST");
-                            connection.SetDoOutput(true);
+                        bool redirected{false};
+                        int redirectCount{0};
 
-                            // need to manually set the content length of the request body
-                            size_t numBytes = m_requestBody.size();
-                            connection.SetRequestProperty("Content-Length", std::to_string(numBytes));
+                        for (;;)
+                        {
+                            throwIfCancelled();
+
+                            URL url{currentUrl.data()};
+                            URLConnection connection{url.OpenConnection()};
+                            const bool isHttp{connection.GetClass().IsAssignableFrom(HttpURLConnection::Class())};
+                            if (isHttp)
+                            {
+                                HttpURLConnection httpConnection{static_cast<HttpURLConnection>(connection)};
+                                pendingConnection->Set(httpConnection);
+                                throwIfCancelled();
+                                // Follow redirects explicitly so Redirected() tracks actual redirect
+                                // hops (including A -> B -> A cycles whose final URL matches the
+                                // original URL).
+                                SetInstanceFollowRedirects(httpConnection, false);
+                            }
+                            else
+                            {
+                                throwIfCancelled();
+                            }
+
+                            // set request headers
+                            for (const auto& requestHeader : requestHeaders)
+                            {
+                                connection.SetRequestProperty(requestHeader.first, requestHeader.second);
+                            }
+
+                            // if this is a POST request
+                            if (method == UrlMethod::Post)
+                            {
+                                if (isHttp)
+                                {
+                                    static_cast<HttpURLConnection>(connection).SetRequestMethod("POST");
+                                }
+                                connection.SetDoOutput(true);
+
+                                // need to manually set the content length of the request body
+                                const size_t numBytes = requestBody.size();
+                                connection.SetRequestProperty("Content-Length", std::to_string(numBytes));
+
+                                throwIfCancelled();
+                                OutputStream outputStream{connection.GetOutputStream()};
+                                throwIfCancelled();
+                                OutputStreamWriter writer{outputStream};
+                                writer.Write(requestBody);
+                                writer.Close();
+                            }
 
                             throwIfCancelled();
-                            OutputStream outputStream{connection.GetOutputStream()};
+                            connection.Connect();
+                            // disconnect() is a no-op until HttpURLConnection creates its transport.
+                            // Repeat a cancellation requested during setup now that Connect() has done so.
                             throwIfCancelled();
-                            OutputStreamWriter writer{outputStream};
-                            writer.Write(m_requestBody);
-                            writer.Close();
-                        }
 
-                        throwIfCancelled();
-                        connection.Connect();
-                        // disconnect() is a no-op until HttpURLConnection creates its transport.
-                        // Repeat a cancellation requested during setup now that Connect() has done so.
-                        throwIfCancelled();
-                        if (isHttpConnection)
-                        {
-                            m_statusCode = static_cast<UrlStatusCode>(((HttpURLConnection)connection).GetResponseCode());
-                        }
-                        else
-                        {
-                            m_statusCode = UrlStatusCode::Ok;
-                        }
-
-                        for (int n = 0;; ++n)
-                        {
-                            String key = connection.GetHeaderFieldKey(n);
-                            String value = connection.GetHeaderField(n);
-                            if ((jstring)key == nullptr || (jstring)value == nullptr)
+                            int statusCode{static_cast<int>(UrlStatusCode::Ok)};
+                            if (isHttp)
                             {
-                                break;
+                                statusCode = static_cast<HttpURLConnection>(connection).GetResponseCode();
+                                throwIfCancelled();
+                                if (Http::IsRedirectStatus(statusCode))
+                                {
+                                    const std::optional<std::string> location = GetHeaderFieldByName(connection, "Location");
+                                    if (location.has_value() && !location->empty())
+                                    {
+                                        pendingConnection->Release();
+                                        static_cast<HttpURLConnection>(connection).Disconnect();
+                                        throwIfCancelled();
+                                        if (redirectCount >= Http::MaxRedirects)
+                                        {
+                                            // Exceeded redirect limit: retain status 0 (network error).
+                                            break;
+                                        }
+
+                                        const std::string previousUrl{static_cast<std::string>(url.ToString())};
+                                        const std::string nextUrl{ResolveUrlString(url, *location)};
+                                        const std::string nextScheme{Http::SchemeOf(nextUrl)};
+                                        if (nextScheme != "http" && nextScheme != "https")
+                                        {
+                                            // Reject redirects to non-HTTP(S) schemes such as file://.
+                                            break;
+                                        }
+
+                                        if (!Http::SameOrigin(previousUrl, nextUrl))
+                                        {
+                                            Http::StripCrossOriginRequestHeaders(requestHeaders);
+                                        }
+
+                                        if ((statusCode == 301 || statusCode == 302) && method == UrlMethod::Post)
+                                        {
+                                            method = UrlMethod::Get;
+                                            requestBody.clear();
+                                            Http::EraseHeaderCaseInsensitive(requestHeaders, "content-type");
+                                        }
+                                        else if (statusCode == 303 && method != UrlMethod::Get)
+                                        {
+                                            method = UrlMethod::Get;
+                                            requestBody.clear();
+                                            Http::EraseHeaderCaseInsensitive(requestHeaders, "content-type");
+                                        }
+
+                                        currentUrl = nextUrl;
+                                        redirected = true;
+                                        ++redirectCount;
+                                        continue;
+                                    }
+                                }
                             }
 
-                            std::string lowerCaseKey = key;
-                            ToLower(lowerCaseKey);
+                            m_statusCode = static_cast<UrlStatusCode>(statusCode);
+                            m_redirected = redirected;
 
-                            m_headers.insert({lowerCaseKey, value});
-                        }
-
-                        int contentLength = connection.GetContentLength();
-                        if (contentLength < 0)
-                        {
-                            contentLength = 0;
-                        }
-
-                        InputStream inputStream{connection.GetInputStream()};
-                        ByteArrayOutputStream byteArrayOutputStream{contentLength};
-
-                        ByteArray byteArray{4096};
-                        int bytesRead{};
-                        while ((bytesRead = inputStream.Read(byteArray)) != -1)
-                        {
-                            byteArrayOutputStream.Write(byteArray, 0, bytesRead);
-                        }
-
-                        switch (m_responseType)
-                        {
-                            case UrlResponseType::String:
+                            for (int n = 0;; ++n)
                             {
-                                // TODO: use the charset from the content type?
-                                // Copy the raw UTF-8 bytes. Going through a Java String would return JNI
-                                // "modified UTF-8" (NUL as C0 80, 4-byte characters as surrogate pairs).
-                                const std::vector<std::byte> bytes = byteArrayOutputStream.ToByteArray();
-                                m_responseString.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-                                break;
-                            }
-                            case UrlResponseType::Buffer:
-                            {
-                                m_responseBuffer = byteArrayOutputStream.ToByteArray();
-                                break;
-                            }
-                            default:
-                            {
-                                throw std::runtime_error{"Invalid response type"};
-                            }
-                        }
+                                String key = connection.GetHeaderFieldKey(n);
+                                String value = connection.GetHeaderField(n);
+                                if ((jstring)key == nullptr && (jstring)value == nullptr)
+                                {
+                                    break;
+                                }
+                                if ((jstring)key == nullptr || (jstring)value == nullptr)
+                                {
+                                    // Entry 0 on HttpURLConnection is the HTTP status line (null key).
+                                    continue;
+                                }
 
-                        // Must happen after getting the content to get the redirected URL.
-                        m_responseUrl = connection.GetURL().ToString();
+                                std::string lowerCaseKey = key;
+                                ToLower(lowerCaseKey);
+                                std::string headerValue = value;
+
+                                // HttpURLConnection reports its own bookkeeping as response headers
+                                // (X-Android-Sent-Millis, X-Android-Selected-Protocol, ...). They were
+                                // not sent by the server, so they are not response headers; the
+                                // protocol decides whether the response has a reason phrase.
+                                if (lowerCaseKey.rfind("x-android-", 0) == 0)
+                                {
+                                    if (lowerCaseKey == "x-android-selected-protocol" && Http::IsHttp2OrLater(headerValue))
+                                    {
+                                        m_reasonPhrase = Http::ReasonPhrase::None;
+                                    }
+                                    continue;
+                                }
+
+                                AddResponseHeader(lowerCaseKey, headerValue);
+                            }
+
+                            // The URL of the final response of a redirect chain. Set here as well as
+                            // after the body, because reading the body of an error status throws.
+                            m_responseUrl = connection.GetURL().ToString();
+
+                            int contentLength = connection.GetContentLength();
+                            if (contentLength < 0)
+                            {
+                                contentLength = 0;
+                            }
+
+                            InputStream inputStream{connection.GetInputStream()};
+                            ByteArrayOutputStream byteArrayOutputStream{contentLength};
+
+                            ByteArray byteArray{4096};
+                            int bytesRead{};
+                            while ((bytesRead = inputStream.Read(byteArray)) != -1)
+                            {
+                                byteArrayOutputStream.Write(byteArray, 0, bytesRead);
+                            }
+
+                            switch (m_responseType)
+                            {
+                                case UrlResponseType::String:
+                                {
+                                    // Copy the raw UTF-8 bytes. Going through a Java String would return JNI
+                                    // "modified UTF-8" (NUL as C0 80, 4-byte characters as surrogate pairs).
+                                    const std::vector<std::byte> bytes = byteArrayOutputStream.ToByteArray();
+                                    m_responseString.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+                                    break;
+                                }
+                                case UrlResponseType::Buffer:
+                                {
+                                    m_responseBuffer = byteArrayOutputStream.ToByteArray();
+                                    break;
+                                }
+                                default:
+                                {
+                                    throw std::runtime_error{"Invalid response type"};
+                                }
+                            }
+
+                            // Must happen after getting the content to get the redirected URL.
+                            m_responseUrl = connection.GetURL().ToString();
+                            break;
+                        }
                     }
                 }
                 catch (const Throwable&)
