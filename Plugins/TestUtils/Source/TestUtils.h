@@ -87,6 +87,10 @@ namespace Babylon::Plugins::Internal
         void GetFrameBufferData(const Napi::CallbackInfo& info);
         void CaptureNextFrame(const Napi::CallbackInfo& info);
         void ScheduleBgfxStatsSnapshot();
+        static void CaptureBgfxStatsSnapshot(
+            Graphics::DeviceContext& deviceContext,
+            std::shared_ptr<BgfxStatsCache> cache,
+            std::shared_ptr<arcana::cancellation_source> cancellationSource);
         static void ScheduleBgfxStatsSnapshotLoop(
             Graphics::DeviceContext& deviceContext,
             std::shared_ptr<BgfxStatsCache> cache,

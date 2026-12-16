@@ -68,7 +68,10 @@ requires a bgfx-backed graphics API; NativeWebGPU reports an unsupported-mode er
 Reported dimensions come from the engine rendering completed frames. Raw 64-bit TestUtils counters
 are decimal strings; derived times and exactly representable report values are numbers.
 `TestUtils.getBgfxStats()` returns a cached snapshot from the latest completed bgfx frame, so it
-is safe to read between frames; performance mode accounts for bgfx's buffered frame handoff.
+is safe to read between frames and never waits for a new frame. Before the first after-render
+snapshot is available it returns `{ ready: false }`; completed snapshots return `ready: true`.
+Performance mode treats the not-ready result as an unmeasured warm-up frame and accounts for
+bgfx's buffered frame handoff.
 GPU timestamp queries can complete several submissions later, so the report accepts a GPU result
 only when its bgfx frame number is at least the first measured submission's frame number. Short
 runs may therefore report no GPU sample rather than attribute a pre-measurement result.

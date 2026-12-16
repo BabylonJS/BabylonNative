@@ -158,7 +158,6 @@ namespace Babylon::Plugins::Internal
         std::optional<BgfxStatsSnapshot> Snapshot;
         std::optional<BgfxCapsSnapshot> Caps;
         std::optional<std::string> Error;
-        bool Scheduled{};
     };
 
     TestUtils::TestUtils(const Napi::CallbackInfo& info, JsRuntime& runtime, Graphics::WindowT window)
@@ -169,6 +168,7 @@ namespace Babylon::Plugins::Internal
         , m_bgfxStatsCache{std::make_shared<BgfxStatsCache>()}
         , m_statsCancellationSource{std::make_shared<arcana::cancellation_source>()}
     {
+        ScheduleBgfxStatsSnapshot();
     }
 
     TestUtils::~TestUtils()
@@ -178,7 +178,55 @@ namespace Babylon::Plugins::Internal
 
     void TestUtils::ScheduleBgfxStatsSnapshot()
     {
-        ScheduleBgfxStatsSnapshotLoop(m_deviceContext, m_bgfxStatsCache, m_statsCancellationSource);
+        auto* deviceContextPtr = &m_deviceContext;
+        auto cache = m_bgfxStatsCache;
+        auto cancellationSource = m_statsCancellationSource;
+        arcana::make_task(
+            m_deviceContext.AfterRenderScheduler(),
+            *m_statsCancellationSource,
+            [deviceContextPtr, cache = std::move(cache), cancellationSource = std::move(cancellationSource)] {
+                CaptureBgfxStatsSnapshot(*deviceContextPtr, cache, cancellationSource);
+            });
+    }
+
+    void TestUtils::CaptureBgfxStatsSnapshot(
+        Graphics::DeviceContext& deviceContext,
+        std::shared_ptr<BgfxStatsCache> cache,
+        std::shared_ptr<arcana::cancellation_source> cancellationSource)
+    {
+        try
+        {
+            auto snapshot = CopyBgfxStats(deviceContext.GetLastSubmittedFrameNumber());
+            std::optional<BgfxCapsSnapshot> caps;
+            bool copyCaps{};
+            {
+                std::lock_guard lock{cache->Mutex};
+                copyCaps = !cache->Caps;
+            }
+            if (copyCaps)
+            {
+                caps = CopyBgfxCaps();
+            }
+            {
+                std::lock_guard lock{cache->Mutex};
+                cache->Snapshot = std::move(snapshot);
+                if (caps && !cache->Caps)
+                {
+                    cache->Caps = std::move(caps);
+                }
+            }
+            ScheduleBgfxStatsSnapshotLoop(deviceContext, cache, cancellationSource);
+        }
+        catch (const std::exception& exception)
+        {
+            std::lock_guard lock{cache->Mutex};
+            cache->Error = std::string{"Unable to update the bgfx statistics snapshot: "} + exception.what();
+        }
+        catch (...)
+        {
+            std::lock_guard lock{cache->Mutex};
+            cache->Error = "Unknown error while updating the bgfx statistics snapshot.";
+        }
     }
 
     void TestUtils::ScheduleBgfxStatsSnapshotLoop(
@@ -189,25 +237,7 @@ namespace Babylon::Plugins::Internal
         auto* deviceContextPtr = &deviceContext;
         arcana::make_task(deviceContext.BeforeRenderScheduler(), *cancellationSource, [] {})
             .then(deviceContext.AfterRenderScheduler(), *cancellationSource, [deviceContextPtr, cache, cancellationSource] {
-                try
-                {
-                    auto snapshot = CopyBgfxStats(deviceContextPtr->GetLastSubmittedFrameNumber());
-                    {
-                        std::lock_guard lock{cache->Mutex};
-                        cache->Snapshot = std::move(snapshot);
-                    }
-                    ScheduleBgfxStatsSnapshotLoop(*deviceContextPtr, cache, cancellationSource);
-                }
-                catch (const std::exception& exception)
-                {
-                    std::lock_guard lock{cache->Mutex};
-                    cache->Error = std::string{"Unable to update the bgfx statistics snapshot: "} + exception.what();
-                }
-                catch (...)
-                {
-                    std::lock_guard lock{cache->Mutex};
-                    cache->Error = "Unknown error while updating the bgfx statistics snapshot.";
-                }
+                CaptureBgfxStatsSnapshot(*deviceContextPtr, cache, cancellationSource);
             });
     }
 
@@ -231,21 +261,11 @@ namespace Babylon::Plugins::Internal
         std::optional<BgfxStatsSnapshot> cachedStats;
         std::optional<BgfxCapsSnapshot> cachedCaps;
         std::optional<std::string> cachedError;
-        bool scheduleSnapshots{};
         {
             std::lock_guard lock{m_bgfxStatsCache->Mutex};
             cachedStats = m_bgfxStatsCache->Snapshot;
             cachedCaps = m_bgfxStatsCache->Caps;
             cachedError = m_bgfxStatsCache->Error;
-            if (!m_bgfxStatsCache->Scheduled)
-            {
-                m_bgfxStatsCache->Scheduled = true;
-                scheduleSnapshots = true;
-            }
-        }
-        if (scheduleSnapshots)
-        {
-            ScheduleBgfxStatsSnapshot();
         }
         if (cachedError)
         {
@@ -253,35 +273,15 @@ namespace Babylon::Plugins::Internal
         }
         if (!cachedStats || !cachedCaps)
         {
-            try
-            {
-                auto scope = m_deviceContext.AcquireFrameCompletionScope();
-                if (!cachedStats)
-                {
-                    cachedStats = CopyBgfxStats(m_deviceContext.GetLastSubmittedFrameNumber());
-                }
-                if (!cachedCaps)
-                {
-                    cachedCaps = CopyBgfxCaps();
-                }
-            }
-            catch (const std::exception& exception)
-            {
-                throw Napi::Error::New(info.Env(), exception.what());
-            }
-            catch (...)
-            {
-                throw Napi::Error::New(info.Env(), "Unknown error while copying bgfx statistics.");
-            }
-
-            std::lock_guard lock{m_bgfxStatsCache->Mutex};
-            m_bgfxStatsCache->Snapshot = cachedStats;
-            m_bgfxStatsCache->Caps = cachedCaps;
+            auto result = Napi::Object::New(info.Env());
+            result.Set("ready", Napi::Boolean::New(info.Env(), false));
+            return result;
         }
         const auto& stats = *cachedStats;
         const auto& caps = *cachedCaps;
 
         auto result = Napi::Object::New(info.Env());
+        result.Set("ready", Napi::Boolean::New(info.Env(), true));
         SetInt64String(result, "cpuTimeFrame", stats.cpuTimeFrame);
         SetInt64String(result, "cpuTimeBegin", stats.cpuTimeBegin);
         SetInt64String(result, "cpuTimeEnd", stats.cpuTimeEnd);

@@ -113,17 +113,8 @@ TEST(Device, FrameBufferMultisamplingTracksItsOwnTarget)
         const auto setSamples = testUtils.Get("setMSAASamples").As<Napi::Function>();
         const auto getStats = testUtils.Get("getBgfxStats").As<Napi::Function>();
         const auto stats = getStats.Call(testUtils, {}).As<Napi::Object>();
-        EXPECT_TRUE(stats.Get("cpuTimeFrame").IsString());
-        EXPECT_TRUE(stats.Get("cpuTimeFrameNs").IsNumber() || stats.Get("cpuTimeFrameNs").IsNull());
-        EXPECT_TRUE(stats.Get("gpuTimeNs").IsNumber() || stats.Get("gpuTimeNs").IsNull());
-        EXPECT_TRUE(stats.Get("submittedFrameNum").IsNumber());
-        EXPECT_TRUE(stats.Get("gpuFrameNum").IsNumber());
-        EXPECT_TRUE(stats.Get("numDraw").IsNumber());
-        EXPECT_TRUE(stats.Get("textureMemoryUsed").IsString());
-        EXPECT_TRUE(stats.Get("width").IsNumber());
-        EXPECT_TRUE(stats.Get("height").IsNumber());
-        EXPECT_TRUE(stats.Get("renderer").IsString());
-        EXPECT_TRUE(stats.Get("gpus").IsArray());
+        ASSERT_TRUE(stats.Get("ready").IsBoolean());
+        EXPECT_FALSE(stats.Get("ready").As<Napi::Boolean>().Value());
         const auto writeTextFile = testUtils.Get("writeTextFile").As<Napi::Function>();
         EXPECT_THROW(writeTextFile.Call(testUtils, {}), Napi::Error);
         EXPECT_THROW(
@@ -204,9 +195,6 @@ TEST(Device, BgfxStatsCanBeReadBetweenFrames)
     RunOnRuntimeThread(runtime, [&](Napi::Env env) {
         device.AddToJavaScript(env);
         Babylon::Plugins::TestUtils::Initialize(env, g_deviceConfig.Window);
-        const auto testUtils = env.Global().Get("TestUtils").As<Napi::Object>();
-        const auto getStats = testUtils.Get("getBgfxStats").As<Napi::Function>();
-        EXPECT_TRUE(getStats.Call(testUtils, {}).IsObject());
     });
     device.FinishRenderingCurrentFrame();
 
@@ -219,11 +207,19 @@ TEST(Device, BgfxStatsCanBeReadBetweenFrames)
             const auto testUtils = env.Global().Get("TestUtils").As<Napi::Object>();
             const auto getStats = testUtils.Get("getBgfxStats").As<Napi::Function>();
             const auto stats = getStats.Call(testUtils, {}).As<Napi::Object>();
-            validStats = stats.Get("cpuTimeFrame").IsString() &&
+            validStats = stats.Get("ready").IsBoolean() &&
+                         stats.Get("ready").As<Napi::Boolean>().Value() &&
+                         stats.Get("cpuTimeFrame").IsString() &&
+                         (stats.Get("cpuTimeFrameNs").IsNumber() || stats.Get("cpuTimeFrameNs").IsNull()) &&
+                         (stats.Get("gpuTimeNs").IsNumber() || stats.Get("gpuTimeNs").IsNull()) &&
                          stats.Get("submittedFrameNum").IsNumber() &&
                          stats.Get("gpuFrameNum").IsNumber() &&
+                         stats.Get("numDraw").IsNumber() &&
+                         stats.Get("textureMemoryUsed").IsString() &&
                          stats.Get("width").IsNumber() &&
-                         stats.Get("height").IsNumber();
+                         stats.Get("height").IsNumber() &&
+                         stats.Get("renderer").IsString() &&
+                         stats.Get("gpus").IsArray();
             completed.set_value();
         }
         catch (...)
@@ -232,8 +228,15 @@ TEST(Device, BgfxStatsCanBeReadBetweenFrames)
         }
     });
 
-    ASSERT_EQ(completedFuture.wait_for(std::chrono::seconds{30}), std::future_status::ready)
-        << "A cached completed-frame snapshot should be readable while no frame is active";
+    const auto firstReadStatus = completedFuture.wait_for(std::chrono::seconds{5});
+    if (firstReadStatus != std::future_status::ready)
+    {
+        device.StartRenderingCurrentFrame();
+        device.FinishRenderingCurrentFrame();
+        completedFuture.wait_for(std::chrono::seconds{5});
+    }
+    ASSERT_EQ(firstReadStatus, std::future_status::ready)
+        << "The first statistics read after a completed frame must not wait for another frame";
     EXPECT_NO_THROW(completedFuture.get());
     EXPECT_TRUE(validStats.load());
 #endif

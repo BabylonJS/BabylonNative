@@ -10,6 +10,7 @@
     var height = 400;
     var readinessTimeoutMs = 30000;
     var quantileSampleLimit = 4096;
+    var initialBgfxStats = null;
 
     function finiteNumber(value) {
         return typeof value === "number" && isFinite(value);
@@ -148,6 +149,12 @@
 
     function sampleFrameStats(engine, lastGpuFrameNum, firstMeasuredSubmissionFrameNum) {
         var stats = TestUtils.getBgfxStats();
+        if (stats.ready === false) {
+            return { ready: false };
+        }
+        if (!initialBgfxStats) {
+            initialBgfxStats = stats;
+        }
         var submittedFrameNum = safeNonNegativeInteger(stats.submittedFrameNum);
         var gpuFrameNum = safeNonNegativeInteger(stats.gpuFrameNum);
         var newGpuResult = gpuFrameNum !== null && gpuFrameNum !== lastGpuFrameNum;
@@ -156,6 +163,7 @@
             firstMeasuredSubmissionFrameNum !== null &&
             gpuFrameNum >= firstMeasuredSubmissionFrameNum;
         return {
+            ready: true,
             submittedFrameNum: submittedFrameNum,
             gpuFrameNum: gpuFrameNum,
             gpuResultRejectedBeforeMeasurement: hasGpuTiming &&
@@ -366,6 +374,10 @@
                             engine,
                             lastGpuFrameNum,
                             firstMeasuredSubmissionFrameNum);
+                        if (!completedFrame.ready) {
+                            scene.render();
+                            return;
+                        }
                         if (completedFrame.gpuFrameNum !== null) {
                             lastGpuFrameNum = completedFrame.gpuFrameNum;
                         }
@@ -528,7 +540,6 @@
         TestUtils.setMSAASamples(0);
         var engine = new BABYLON.NativeEngine();
         engine.disableOfflineSupport = true;
-        var initialStats = TestUtils.getBgfxStats();
         var results = [];
         var reportDimensions = null;
         var sequence = Promise.resolve();
@@ -546,6 +557,9 @@
             });
         });
         sequence.then(function () {
+            if (!initialBgfxStats) {
+                throw new Error("bgfx statistics did not become ready.");
+            }
             var report = {
                 schemaVersion: 1,
                 generatedAtUtc: new Date().toISOString(),
@@ -558,13 +572,13 @@
                     headless: true,
                     width: reportDimensions.width,
                     height: reportDimensions.height,
-                    adapter: initialStats.renderer + " vendor=" + hexadecimal(initialStats.vendorId) +
-                        " device=" + hexadecimal(initialStats.deviceId),
-                    renderer: initialStats.renderer,
-                    vendorId: initialStats.vendorId,
-                    deviceId: initialStats.deviceId,
-                    enumeratedGpus: initialStats.gpus,
-                    gpuMemoryMaxBytes: safeNonNegativeInteger(initialStats.gpuMemoryMax)
+                    adapter: initialBgfxStats.renderer + " vendor=" + hexadecimal(initialBgfxStats.vendorId) +
+                        " device=" + hexadecimal(initialBgfxStats.deviceId),
+                    renderer: initialBgfxStats.renderer,
+                    vendorId: initialBgfxStats.vendorId,
+                    deviceId: initialBgfxStats.deviceId,
+                    enumeratedGpus: initialBgfxStats.gpus,
+                    gpuMemoryMaxBytes: safeNonNegativeInteger(initialBgfxStats.gpuMemoryMax)
                 },
                 settings: {
                     warmupFrames: warmupFrames,
