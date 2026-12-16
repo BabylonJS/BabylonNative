@@ -57,6 +57,22 @@ test("mobile transport carries evaluation results and consumes captured frames",
     assert.equal(session.state.diagnostics, 1);
 });
 
+test("startup matches the browser runner's engine setup before accepting scenes", async t => {
+    const { launch, session } = await fixture(t);
+    const transport = await launch();
+    try {
+        assert.equal(session.state.msaaSamples, 0);
+        assert.deepEqual(session.state.fontUrls,
+            ["DroidSans", "Arimo-Regular", "Tinos-Regular"].map(name => `app:///Scripts/${name}.ttf`));
+        assert.deepEqual(session.state.fonts, ["droidsans", "monospace", "Times New Roman", "Arial"]);
+        assert.equal(session.state.fontsReady, true);
+        assert.equal(await evaluate(transport,
+            "window.engine = new BABYLON.NativeEngine({}); document.createElement('canvas').fixtureCanvas"), true);
+    } finally {
+        await transport.close();
+    }
+});
+
 for (const [options, expected] of [
     [{ version: "wrong" }, /version differs/],
     [{ api: "Metal" }, /Unexpected native graphics API/],

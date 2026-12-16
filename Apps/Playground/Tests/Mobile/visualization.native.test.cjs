@@ -13,9 +13,9 @@ const {
 
 const commandTimeout = 100_000;
 
-function createNativeEngine() {
+function createNativeEngine({ useLargeWorldRendering }) {
     window.canvas = window;
-    const engine = new BABYLON.NativeEngine();
+    const engine = new BABYLON.NativeEngine({ useLargeWorldRendering });
     engine.getRenderingCanvas = () => window;
     engine.getInputElement = () => null;
     engine.enableOfflineSupport = false;
@@ -60,6 +60,9 @@ function renderAndCapture({ renderCount }) {
                             } finally {
                                 engine.stopRenderLoop();
                             }
+                        }, error => {
+                            engine.stopRenderLoop();
+                            reject(error);
                         });
                     }
                 } catch (error) {
@@ -127,7 +130,9 @@ function createNativeVisualizationAdapter() {
         async initializeEngine(options) {
             // Native has no half-range NDC depth: https://github.com/BabylonJS/BabylonNative/issues/2134
             test.skip(!!options.useNDCHalfZRange, "This test requires WebGL EXT_clip_control.");
-            const result = await evaluate(evaluateInitEngineForVisualization, options, createNativeEngine);
+            // The shared runner calls the factory without arguments, so bind the engine options here.
+            const factory = `() => (${createNativeEngine})(${JSON.stringify({ useLargeWorldRendering: !!options.useLargeWorldRendering })})`;
+            const result = await evaluate(evaluateInitEngineForVisualization, options, factory);
             return result.renderer;
         },
         async beforeScene(backgroundColor) {

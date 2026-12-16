@@ -141,36 +141,14 @@ jobs:
         run: npm run test:shared
       - name: Install BrowserStack Local
         run: |
-          mkdir -p "$RUNNER_TEMP/browserstack-local"
-          curl --fail --silent --show-error --location \
-            https://local-downloads.browserstack.com/BrowserStackLocal-linux-x64.zip \
-            -o "$RUNNER_TEMP/browserstack-local/local.zip"
-          unzip -q "$RUNNER_TEMP/browserstack-local/local.zip" -d "$RUNNER_TEMP/browserstack-local"
-          chmod +x "$RUNNER_TEMP/browserstack-local/BrowserStackLocal"
-          sha256sum "$RUNNER_TEMP/browserstack-local/BrowserStackLocal"
-          echo "BROWSERSTACK_LOCAL_BINARY=$RUNNER_TEMP/browserstack-local/BrowserStackLocal" >> "$GITHUB_ENV"
-      - name: Read the pull request's Babylon.js version
+          binary="$(bash .github/scripts/install-browserstack-local.sh "$RUNNER_TEMP/browserstack-local")"
+          echo "BROWSERSTACK_LOCAL_BINARY=$binary" >> "$GITHUB_ENV"
+      - name: Read the packaged Babylon.js version
         id: babylonjs-version
-        if: github.event.workflow_run.event == 'pull_request'
-        uses: actions/github-script@v8
-        env:
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-        with:
-          script: |
-            // The package was built from the pull request, so its lockfile names the Babylon.js inside it.
-            const { data } = await github.rest.repos.getContent({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              path: "Apps/package-lock.json",
-              ref: process.env.HEAD_SHA,
-              mediaType: { format: "raw" }
-            });
-            const version = JSON.parse(data).packages?.["node_modules/babylonjs"]?.version;
-            if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/.test(version)) {
-              core.setFailed("The pull request lockfile has no valid babylonjs version.");
-              return;
-            }
-            core.setOutput("version", version);
+        run: |
+          version="$(tr -d '\r\n' < Build/MobileApp/babylonjs-version.txt)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "The mobile package has no valid Babylon.js version record"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Run native framebuffer validation
         working-directory: Apps/Playground/Tests/Mobile
         env:

@@ -4,7 +4,7 @@ const vm = require("node:vm");
 const { randomUUID } = require("node:crypto");
 
 function sessionFactory(options = {}) {
-    const state = { stopped: 0, diagnostics: 0, diagnosticRequests: [] };
+    const state = { stopped: 0, diagnostics: 0, diagnosticRequests: [], fonts: [], fontUrls: [], fontsReady: false };
     const factory = async ({ controller, signal }) => {
         signal.throwIfAborted();
         if (options.startupError) {
@@ -21,6 +21,9 @@ function sessionFactory(options = {}) {
             performance, TextEncoder, TextDecoder,
             setTimeout, clearTimeout, setImmediate, clearImmediate,
             __mobilePlaywrightUrl: `http://127.0.0.1:${controller.port}${controller.devicePath}`,
+            __fixtureEngineCreated: engineOptions => { options.engineOptions?.push(JSON.parse(JSON.stringify(engineOptions ?? null))); },
+            __fixtureFont: (name, asynchronous) => { state.fonts.push(name); if (asynchronous) { state.fontsReady = true; } },
+            __fixtureFontUrl: url => { state.fontUrls.push(url); },
             console: { log() {}, warn() {}, error() {} },
             fetch: async (url, config = {}) => {
                 if (url.startsWith("http://127.0.0.1:")) {
@@ -38,6 +41,7 @@ function sessionFactory(options = {}) {
                 getRenderHeight() { return Math.floor(400 / Engine.scaling); }
                 setHardwareScalingLevel(value) { Engine.scaling = value; }
                 getCaps() { return {}; }
+                createCanvas(width, height) { return { fixtureCanvas: true, width, height }; }
                 dispose() { this.stopRenderLoop(); }
                 runRenderLoop(callback) {
                     this.running = true;
@@ -50,10 +54,17 @@ function sessionFactory(options = {}) {
                 }
                 stopRenderLoop() { this.running = false; clearImmediate(this.next); }
             }
-            globalThis._native = {Engine};
+            class NativeEngine extends Engine {
+                constructor(options) { super(); __fixtureEngineCreated(options); }
+            }
+            globalThis._native = {Engine, Canvas: {
+                loadTTF(name) { __fixtureFont(name); },
+                loadTTFAsync(name) { return new Promise(resolve => setImmediate(() => { __fixtureFont(name, true); resolve(); })); }
+            }};
             globalThis.BABYLON = {
                 Engine: {Version: ${JSON.stringify(options.version || require(path.resolve(__dirname, "..", "..", "..", "..", "..", "package-lock.json")).packages["node_modules/babylonjs"].version)}},
-                NativeEngine: Engine, Tools: {}, SceneLoader: {OnPluginActivatedObservable: {clear() {}}},
+                NativeEngine, Tools: {LoadFileAsync: async url => { __fixtureFontUrl(url); return new ArrayBuffer(8); }},
+                SceneLoader: {OnPluginActivatedObservable: {clear() {}}},
                 DracoDecoder: {}, MeshoptCompression: {Configuration: {}}, GLTFValidation: {},
                 KhronosTextureContainer2: {}, BasisToolsOptions: {}, NodeMaterial: {}
             };
@@ -70,7 +81,13 @@ function sessionFactory(options = {}) {
         `, context);
         context.TestUtils = {
             getGraphicsApiName: () => options.api || "OpenGL",
-            getFrameBufferData: callback => {
+            setMSAASamples: samples => { state.msaaSamples = samples; },
+            getFrameBufferData: (callback, errorCallback) => {
+                if (context.scene.title === "readback-error") {
+                    // Like TestUtils.cpp, an error with no error callback escapes the caller's promise.
+                    setImmediate(() => errorCallback ? errorCallback(new Error("fixture readback failed")) : undefined);
+                    return;
+                }
                 const fail = context.scene.title === "retry" && options.retryMarker && !fs.existsSync(options.retryMarker);
                 if (fail) {
                     fs.writeFileSync(options.retryMarker, "failed first attempt");

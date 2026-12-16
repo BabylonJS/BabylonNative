@@ -57,8 +57,9 @@ test("the normal runner keeps devices through actual shared-suite assertions and
     const captures = [];
     const requests = [];
     const sceneNames = [];
+    const engineOptions = [];
     async function run(args, expectedCode = 0) {
-        const session = sessionFactory({ events, retryMarker: marker, captures, sceneNames });
+        const session = sessionFactory({ events, retryMarker: marker, captures, sceneNames, engineOptions });
         const startupEvidence = path.join(env.MOBILE_OUTPUT, "startup-evidence.json");
         let log = "";
         const code = await main(args, {
@@ -139,6 +140,21 @@ test("the normal runner keeps devices through actual shared-suite assertions and
     assert.equal(background.stats.unexpected, 1);
     assert.match(background.suites[0].specs[0].tests[0].results[0].errors[0].message,
         /Native framebuffer screenshots do not support CSS canvasBackgroundColor/);
+    const harness = JSON.parse(fs.readFileSync(catalog));
+    harness.tests.push(
+        { title: "Native transport large world", scriptToRun: "pass", functionToCall: "createScene",
+            referenceImage: "fixture.png", renderCount: 2, useLargeWorldRendering: true },
+        { title: "Native transport readback error", scriptToRun: "readback-error", functionToCall: "createScene",
+            referenceImage: "fixture.png", renderCount: 1 }
+    );
+    fs.writeFileSync(catalog, JSON.stringify(harness));
+    engineOptions.length = 0;
+    const largeWorld = await run(["--grep", "passing scene|large world", "--workers", "1"]);
+    assert.equal(largeWorld.stats.expected, 2);
+    assert.deepEqual(engineOptions.map(options => options.useLargeWorldRendering).sort(), [false, true]);
+    const readback = await run(["--grep", "readback error", "--workers", "1"], 1);
+    assert.equal(readback.stats.unexpected, 1);
+    assert.match(readback.suites[0].specs[0].tests[0].results[0].errors[0].message, /fixture readback failed/);
 });
 
 test("the mobile entry point refuses replacement projects, configs and reference updates", () => {
