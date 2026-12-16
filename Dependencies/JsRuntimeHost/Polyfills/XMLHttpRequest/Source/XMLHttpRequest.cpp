@@ -5,8 +5,41 @@
 #include <cstring>
 #include <sstream>
 
+#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
+#include <functional>
+#include <mutex>
+#endif
+
 namespace Babylon::Polyfills::Internal
 {
+#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
+    namespace
+    {
+        std::mutex g_anchorReleaseTestHookMutex{};
+        std::function<void(bool)> g_anchorReleaseTestHook{};
+    }
+
+    void SetXMLHttpRequestAnchorReleaseTestHook(std::function<void(bool)> hook)
+    {
+        std::scoped_lock lock{g_anchorReleaseTestHookMutex};
+        g_anchorReleaseTestHook = std::move(hook);
+    }
+
+    void InvokeXMLHttpRequestAnchorReleaseTestHook(bool referenceEmpty)
+    {
+        std::function<void(bool)> hook{};
+        {
+            std::scoped_lock lock{g_anchorReleaseTestHookMutex};
+            hook = g_anchorReleaseTestHook;
+        }
+
+        if (hook)
+        {
+            hook(referenceEmpty);
+        }
+    }
+#endif
+
     namespace
     {
         namespace ResponseType
@@ -338,7 +371,11 @@ namespace Babylon::Polyfills::Internal
         std::shared_ptr<Napi::ObjectReference> anchor{
             new Napi::ObjectReference{Napi::Persistent(info.This().As<Napi::Object>())},
             [](Napi::ObjectReference* reference) {
-                if (reference->IsEmpty())
+                const bool referenceEmpty = reference->IsEmpty();
+#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
+                InvokeXMLHttpRequestAnchorReleaseTestHook(referenceEmpty);
+#endif
+                if (referenceEmpty)
                 {
                     delete reference;
                     return;
@@ -358,6 +395,10 @@ namespace Babylon::Polyfills::Internal
             .then(arcana::inline_scheduler, arcana::cancellation::none(), [runtimeScheduler{m_runtimeScheduler}, request{m_request}, this, anchor{std::move(anchor)}](const arcana::expected<void, std::exception_ptr>& result) mutable {
                 runtimeScheduler([request{std::move(request)}, this, anchor{std::move(anchor)}, result]() {
                     const Napi::ObjectReference self{std::move(*anchor)};
+                    // Node-API-JSI's ObjectReference move constructor copies its
+                    // source, so explicitly clear the anchor on the JavaScript
+                    // thread. Other engines already leave it empty.
+                    anchor->Reset();
                     // Run on every outcome -- transport exception OR underlying request succeeded but ended in a non-2xx
                     // status (e.g. a missing local file on UWP, where UrlLib silently retains status 0). The previous
                     // success-only continuation here skipped readyState=Done / loadend / error and let the JS observer

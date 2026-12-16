@@ -38,6 +38,13 @@ namespace Babylon::Internal
     void SetDroppedDispatchTestHook(std::function<void()> hook);
 }
 
+namespace Babylon::Polyfills::Internal
+{
+    // Test-only hook defined in XMLHttpRequest.cpp. It reports whether the anchor's
+    // engine reference was released before its storage is deleted.
+    void SetXMLHttpRequestAnchorReleaseTestHook(std::function<void(bool)> hook);
+}
+
 namespace
 {
     using namespace std::chrono_literals;
@@ -292,6 +299,52 @@ namespace
         std::shared_ptr<State> m_state{std::make_shared<State>()};
     };
 
+    class AnchorReleaseObserver final
+    {
+    public:
+        AnchorReleaseObserver()
+        {
+            Babylon::Polyfills::Internal::SetXMLHttpRequestAnchorReleaseTestHook([state = m_state](bool referenceEmpty) {
+                {
+                    std::scoped_lock lock{state->Mutex};
+                    state->ReferenceEmpty = referenceEmpty;
+                    state->Invoked = true;
+                }
+                state->Changed.notify_all();
+            });
+        }
+
+        ~AnchorReleaseObserver()
+        {
+            Babylon::Polyfills::Internal::SetXMLHttpRequestAnchorReleaseTestHook({});
+        }
+
+        AnchorReleaseObserver(const AnchorReleaseObserver&) = delete;
+        AnchorReleaseObserver& operator=(const AnchorReleaseObserver&) = delete;
+
+        bool Wait(bool& referenceEmpty) const
+        {
+            std::unique_lock lock{m_state->Mutex};
+            if (!m_state->Changed.wait_for(lock, 10s, [this] { return m_state->Invoked; }))
+            {
+                return false;
+            }
+
+            referenceEmpty = m_state->ReferenceEmpty;
+            return true;
+        }
+
+    private:
+        struct State
+        {
+            std::mutex Mutex{};
+            std::condition_variable Changed{};
+            bool Invoked{};
+            bool ReferenceEmpty{};
+        };
+        std::shared_ptr<State> m_state{std::make_shared<State>()};
+    };
+
     // Exits the process if a test doesn't finish in time, so a hang in runtime or server teardown
     // fails the run instead of stalling the job. Declare it first so it covers every destructor.
     class Watchdog final
@@ -375,4 +428,25 @@ TEST(Shutdown, XMLHttpRequestCompletionAfterRuntimeDestroyedIsDropped)
     server.Respond("data");
     ASSERT_TRUE(server.WaitForResponseSent());
     EXPECT_TRUE(dropped.WaitForCountAbove(droppedBeforeResponse)) << "the XMLHttpRequest completion was not dropped";
+}
+
+TEST(Shutdown, XMLHttpRequestCompletionReleasesAnchor)
+{
+    Watchdog watchdog{};
+    AnchorReleaseObserver anchorRelease{};
+    HeldResponseServer server{};
+    Babylon::AppRuntime runtime{};
+    runtime.Dispatch([url = server.Url() + "data"](Napi::Env env) {
+        Babylon::Polyfills::XMLHttpRequest::Initialize(env);
+        env.Global().Set("requestUrl", Napi::String::New(env, url));
+        Napi::Eval(env, "var request = new XMLHttpRequest(); request.open('GET', requestUrl); request.send();", "xhr.js");
+    });
+    ASSERT_TRUE(server.WaitForRequest());
+
+    server.Respond("data");
+    ASSERT_TRUE(server.WaitForResponseSent());
+
+    bool referenceEmpty{};
+    ASSERT_TRUE(anchorRelease.Wait(referenceEmpty)) << "the XMLHttpRequest anchor was not released";
+    EXPECT_TRUE(referenceEmpty) << "the completed request retained its engine handle";
 }
