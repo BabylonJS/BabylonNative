@@ -206,7 +206,6 @@ Playground validation tests under Xvfb. The Vulkan job selects Mesa lavapipe thr
 tests with a documented profile exclusion in `config.json` are skipped, while the
 rest use the shared reference images and thresholds.
 
-
 ## Android
 
 Android PR CI builds and runs the JsRuntimeHost unit-test applications in an emulator.
