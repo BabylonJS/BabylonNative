@@ -1,11 +1,3 @@
-// gtest.h-style include ordering: X11 headers #define None (which collides
-// with lots of C++ code) so they must come before anything that cares.
-#define XK_MISCELLANY
-#define XK_LATIN1
-#include <X11/Xlib.h>
-#include <X11/Xutil.h>
-#undef None
-
 #include "App.h"
 #include "ModuleSnapshot.h"
 
@@ -18,6 +10,14 @@
 #include <iostream>
 #include <string>
 #include <string_view>
+
+// X11 headers come last: Xlib #defines True, False, Bool and Status, which break V8's headers
+// (and others) included after it, and None, which is undefined again for the code below.
+#define XK_MISCELLANY
+#define XK_LATIN1
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#undef None
 
 namespace ModuleLoadTest
 {

@@ -162,6 +162,42 @@ if(NAPI_BUILD_ABI)
                 PRIVATE v8::v8_libbase
                 PRIVATE v8::v8_libplatform
                 PRIVATE v8::third_party_zlib)
+        elseif(UNIX)
+            # A V8 the system or the embedder provides: a distribution's Node.js development package
+            # (V8's headers in include/node and libnode, holding V8), found here, or a build of V8 itself.
+            find_path(V8_INCLUDE_DIR NAMES v8.h PATH_SUFFIXES node
+                DOC "Directory holding V8's headers (v8.h, libplatform/libplatform.h)")
+            find_library(V8_LIBRARIES NAMES node
+                DOC "V8's libraries: a libnode holding them, or v8, v8_libplatform and v8_libbase")
+            set(V8_COMPILE_DEFINITIONS "" CACHE STRING "Definitions V8 was built with that its headers need: none for Node.js's V8, V8_COMPRESS_POINTERS;V8_31BIT_SMIS_ON_64BIT_ARCH;V8_ENABLE_SANDBOX for V8's default 64-bit build")
+            if(NOT V8_INCLUDE_DIR OR NOT V8_LIBRARIES)
+                message(FATAL_ERROR "V8 wasn't found: install a Node.js development package (libnode-dev on "
+                    "Debian and Ubuntu, nodejs-devel on Fedora), or give V8_INCLUDE_DIR and V8_LIBRARIES, for example "
+                    "-D V8_INCLUDE_DIR=/usr/include/node -D V8_LIBRARIES=/usr/lib/x86_64-linux-gnu/libnode.so")
+            endif()
+            file(STRINGS "${V8_INCLUDE_DIR}/v8-version.h" V8_VERSION_LINES REGEX "^#define V8_(MAJOR|MINOR)_VERSION ")
+            string(REGEX REPLACE ".*V8_MAJOR_VERSION ([0-9]+).*" "\\1" V8_VERSION_MAJOR "${V8_VERSION_LINES}")
+            string(REGEX REPLACE ".*V8_MINOR_VERSION ([0-9]+).*" "\\1" V8_VERSION_MINOR "${V8_VERSION_LINES}")
+            message(STATUS "V8 ${V8_VERSION_MAJOR}.${V8_VERSION_MINOR}: ${V8_INCLUDE_DIR}, ${V8_LIBRARIES}")
+            if(V8_VERSION_MAJOR LESS 11)
+                message(WARNING "V8 ${V8_VERSION_MAJOR}.${V8_VERSION_MINOR} builds, but its async WebAssembly promises "
+                    "(WebAssembly.instantiate) don't settle: use V8 11 or newer")
+            endif()
+            if(JSRUNTIMEHOST_CORE_APPRUNTIME_V8_INSPECTOR)
+                message(FATAL_ERROR "The V8 inspector doesn't build on Linux yet: "
+                    "-D JSRUNTIMEHOST_CORE_APPRUNTIME_V8_INSPECTOR=OFF")
+            endif()
+
+            # An imported target, so its headers are system headers to the targets that treat warnings as errors.
+            # NAPI_V8_CONFIG_FROM_BUILD stops our headers from assuming the Windows and Android packages'
+            # configuration (pointer compression and the sandbox); V8_COMPILE_DEFINITIONS gives this V8's.
+            add_library(v8 INTERFACE IMPORTED)
+            target_include_directories(v8 INTERFACE ${V8_INCLUDE_DIR})
+            target_link_libraries(v8 INTERFACE ${V8_LIBRARIES})
+            target_compile_definitions(v8 INTERFACE NAPI_V8_CONFIG_FROM_BUILD ${V8_COMPILE_DEFINITIONS})
+
+            set(LINK_LIBRARIES ${LINK_LIBRARIES}
+                PUBLIC v8)
         else()
             message(FATAL_ERROR "Unsupported JavaScript engine: ${NAPI_JAVASCRIPT_ENGINE}")
         endif()

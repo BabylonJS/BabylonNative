@@ -16,7 +16,8 @@ if(NAPI_JAVASCRIPT_ENGINE STREQUAL "V8")
         "Source/V8ForegroundTaskRunner.h"
         "Source/V8ForegroundTaskRunner.cpp"
         "Source/V8Platform.h"
-        "Source/V8Platform.cpp")
+        "Source/V8Platform.cpp"
+        "Source/V8Version.h")
 endif()
 
 add_library(AppRuntime ${SOURCES})

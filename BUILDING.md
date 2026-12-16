@@ -396,7 +396,7 @@ cmake -B build/linux -G Ninja
 
 ### V8
 
-Install the following package:
+Install the following package, which installs Node.js's V8 (`libnode-dev`):
 
 ```
 sudo apt-get install libv8-dev
@@ -407,6 +407,15 @@ Then, run cmake targetting a Ninja make file:
 ```
 cmake -B build/linux -G Ninja -D NAPI_JAVASCRIPT_ENGINE=V8
 ```
+
+CMake finds V8's headers in `/usr/include/node` and `libnode`.
+
+- It needs V8 11 to 13.x, which Debian 13 and Ubuntu 26.04 have. Ubuntu 24.04's V8 10.2 builds,
+  but its async WebAssembly promises (`WebAssembly.instantiate`) don't settle.
+- For a V8 elsewhere, give `-D V8_INCLUDE_DIR=<headers>` and `-D V8_LIBRARIES=<libnode, or libv8,
+  libv8_libplatform and libv8_libbase>`, and `-D V8_COMPILE_DEFINITIONS=...` for a V8 built with
+  pointer compression or the sandbox (see `Dependencies/JsRuntimeHost/README.md`).
+- The V8 inspector doesn't build on Linux yet, so it's off there.
 
 And finally, for any JavaScript engine, run a build:
 

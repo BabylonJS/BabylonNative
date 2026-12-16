@@ -16,8 +16,9 @@
 // [BABYLON-NATIVE-ADDITION]: For INTPTR_MAX and INT64_MAX
 #include <stdint.h>
 
-// [BABYLON-NATIVE-ADDITION]: Enable V8 Pointer Compression and Sandbox for 64-bit architecture
-#if INTPTR_MAX == INT64_MAX
+// [BABYLON-NATIVE-ADDITION]: Enable V8 Pointer Compression and Sandbox for 64-bit architecture,
+// unless the build gives V8's own configuration (NAPI_V8_CONFIG_FROM_BUILD)
+#if INTPTR_MAX == INT64_MAX && !defined(NAPI_V8_CONFIG_FROM_BUILD)
 #ifndef V8_COMPRESS_POINTERS
 #define V8_COMPRESS_POINTERS 1
 #endif
@@ -76,7 +77,6 @@ public:
 #endif
 
 // [BABYLON-NATIVE-ADDITION]: Increase perf by using internal field instead of private property
-//#define NAPI_PRIVATE_KEY(context)                                      \
-//  (v8::Private::New(context->GetIsolate()))
+// #define NAPI_PRIVATE_KEY(context) (v8::Private::New(context->GetIsolate()))
 
 #endif  // SRC_JS_NATIVE_API_V8_INTERNALS_H_
