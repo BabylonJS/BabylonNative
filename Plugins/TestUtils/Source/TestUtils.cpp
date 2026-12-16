@@ -365,6 +365,10 @@ namespace Babylon::Plugins::Internal
             throw Napi::Error::New(info.Env(), "Unable to open text report for writing: " + filename + ": " + FormatBxError(error));
         }
         bx::write(&writer, contents.data(), static_cast<int32_t>(contents.size()), &error);
+        if (error.isOk())
+        {
+            bx::flush(&writer, &error);
+        }
         writer.close();
         if (!error.isOk())
         {

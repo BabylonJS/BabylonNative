@@ -72,6 +72,8 @@ is safe to read between frames and never waits for a new frame. Before the first
 snapshot is available it returns `{ ready: false }`; completed snapshots return `ready: true`.
 Performance mode treats the not-ready result as an unmeasured warm-up frame and accounts for
 bgfx's buffered frame handoff.
+CPU frame intervals are captured with their submitted frame; renderer counters are read from
+the following snapshot because bgfx publishes them one frame later.
 GPU timestamp queries can complete several submissions later, so the report accepts a GPU result
 only when its bgfx frame number is at least the first measured submission's frame number. Short
 runs may therefore report no GPU sample rather than attribute a pre-measurement result.

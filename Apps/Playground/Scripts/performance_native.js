@@ -393,6 +393,7 @@
                                     throw new Error("bgfx did not report the submitted frame number.");
                                 }
                                 latestPendingFrame.submittedFrameNum = completedFrame.submittedFrameNum;
+                                latestPendingFrame.cpuFrameMs = completedFrame.metrics.cpuFrameMs;
                                 if (latestPendingFrame.measured && firstMeasuredSubmissionFrameNum === null) {
                                     firstMeasuredSubmissionFrameNum = completedFrame.submittedFrameNum;
                                 }
@@ -415,8 +416,13 @@
                                 throw new Error("Render dimensions changed during " + definition.name + ".");
                             }
 
-                            addSample(runAccumulators, completedFrame.metrics);
-                            addSample(sceneAccumulators, completedFrame.metrics);
+                            var attributedMetrics = {};
+                            metricNames.forEach(function (name) {
+                                attributedMetrics[name] = completedFrame.metrics[name];
+                            });
+                            attributedMetrics.cpuFrameMs = pendingFrame.cpuFrameMs;
+                            addSample(runAccumulators, attributedMetrics);
+                            addSample(sceneAccumulators, attributedMetrics);
                             measuredSamples++;
                         }
 
@@ -445,6 +451,7 @@
                         pendingFrames.push({
                             measured: measured,
                             submittedFrameNum: null,
+                            cpuFrameMs: null,
                             renderWidth: safeNonNegativeInteger(engine.getRenderWidth()),
                             renderHeight: safeNonNegativeInteger(engine.getRenderHeight())
                         });

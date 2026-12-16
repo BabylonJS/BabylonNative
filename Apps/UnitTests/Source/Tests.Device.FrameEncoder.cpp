@@ -8,16 +8,17 @@
 #include "DeviceImplTestAccess.h"
 #ifdef HAS_TEST_UTILS
 #include <Babylon/Plugins/TestUtils.h>
-#include <bx/file.h>
 #endif
 
 #include <chrono>
 #include <array>
 #include <atomic>
 #include <cstdlib>
+#include <filesystem>
 #include <future>
 #include <gsl/gsl>
 #include <memory>
+#include <stdexcept>
 #include <thread>
 
 extern Babylon::Graphics::Configuration g_deviceConfig;
@@ -56,11 +57,42 @@ namespace
         std::promise<void> completed;
         auto future = completed.get_future();
         runtime.Dispatch([&completed, &callback](Napi::Env env) {
-            callback(env);
-            completed.set_value();
+            try
+            {
+                callback(env);
+                completed.set_value();
+            }
+            catch (...)
+            {
+                completed.set_exception(std::current_exception());
+            }
         });
-        future.wait();
+        future.get();
     }
+
+#ifdef HAS_TEST_UTILS
+    std::filesystem::path CreateUniqueTemporaryDirectory()
+    {
+        static std::atomic<uint64_t> nextId{};
+        const auto root = std::filesystem::temp_directory_path();
+        const auto timestamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        for (uint32_t attempt = 0; attempt < 100; ++attempt)
+        {
+            const auto candidate = root /
+                                   ("BabylonNative-TestUtils-" + std::to_string(timestamp) + "-" + std::to_string(nextId++));
+            std::error_code error;
+            if (std::filesystem::create_directory(candidate, error))
+            {
+                return candidate;
+            }
+            if (error)
+            {
+                throw std::filesystem::filesystem_error{"Unable to create TestUtils fixture", candidate, error};
+            }
+        }
+        throw std::runtime_error{"Unable to create a unique TestUtils fixture."};
+    }
+#endif
 }
 
 // The state the crash depended on: between frames there is no encoder to dereference.
@@ -91,12 +123,20 @@ TEST(Device, ActiveEncoderIsNullOutsideFrame)
 
 TEST(Device, FrameBufferMultisamplingTracksItsOwnTarget)
 {
+#ifdef HAS_TEST_UTILS
+    const auto writeErrorRoot = CreateUniqueTemporaryDirectory();
+    const auto removeWriteErrorRoot = gsl::finally([&writeErrorRoot] {
+        std::error_code error;
+        std::filesystem::remove_all(writeErrorRoot, error);
+        EXPECT_FALSE(error) << error.message();
+    });
+#endif
     auto config = g_deviceConfig;
     config.MSAASamples = 4;
     Babylon::Graphics::Device device{config};
     device.StartRenderingCurrentFrame();
     Babylon::AppRuntime runtime{};
-    RunOnRuntimeThread(runtime, [&device](Napi::Env env) {
+    RunOnRuntimeThread(runtime, [&](Napi::Env env) {
         device.AddToJavaScript(env);
         auto& context = Babylon::Graphics::DeviceContext::GetFromJavaScript(env);
         Babylon::Graphics::FrameBuffer backBuffer{context, BGFX_INVALID_HANDLE, 0, 0, true, true, true};
@@ -128,9 +168,7 @@ TEST(Device, FrameBufferMultisamplingTracksItsOwnTarget)
                 testUtils,
                 {Napi::String::New(env, std::string{"invalid\0name", 12}), Napi::String::New(env, "data")}),
             Napi::Error);
-        const auto outputDirectory = testUtils.Get("getOutputDirectory").As<Napi::Function>().Call(testUtils, {}).As<Napi::String>().Utf8Value();
-        const auto errorParent = outputDirectory + "/TestUtilsWriteErrorParent";
-        bx::removeAll(bx::FilePath{errorParent.c_str()});
+        const auto errorParent = (writeErrorRoot / "report-blocker").generic_string();
         writeTextFile.Call(
             testUtils,
             {Napi::String::New(env, errorParent), Napi::String::New(env, "blocks directory creation")});
@@ -145,7 +183,6 @@ TEST(Device, FrameBufferMultisamplingTracksItsOwnTarget)
         {
             EXPECT_NE(error.Message().find("code 0x"), std::string::npos) << error.Message();
         }
-        bx::remove(bx::FilePath{errorParent.c_str()});
 #endif
         for (const uint8_t samples : {0, 1, 2, 4, 8, 16})
         {
