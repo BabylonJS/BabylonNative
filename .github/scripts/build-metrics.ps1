@@ -5,7 +5,8 @@ param(
     [string] $Phase,
     [string] $JobName,
     [string] $BuildDirectory,
-    [string] $OutputFile = 'build-metrics.json'
+    [string] $OutputFile = 'build-metrics.json',
+    [ValidateSet('Default', 'Android')][string] $PhaseProfile = 'Default'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -116,6 +117,7 @@ function Format-Size($Bytes) {
 }
 
 if ($Action -eq 'Initialize') {
+    if ([string]::IsNullOrWhiteSpace($JobName)) { throw '-JobName is required for Initialize.' }
     $parent = Split-Path -Parent $StateFile
     [IO.Directory]::CreateDirectory($parent) | Out-Null
     $dependencyLog = Join-Path $parent 'dependency-timings.tsv'
@@ -148,23 +150,31 @@ import org.gradle.api.artifacts.DependencyResolutionListener
 import org.gradle.api.artifacts.ResolvableDependencies
 def path = System.getenv('BABYLON_NATIVE_DEPENDENCY_METRICS')
 if (path) {
-    def lock = new Object()
-    def starts = Collections.synchronizedMap(new IdentityHashMap())
-    def write = { kind, start, end ->
-        synchronized (lock) { new File(path).append("${kind}\t-\t${start}\t${end}\n", 'UTF-8') }
-    }
-    def configureStart = System.currentTimeMillis()
-    def taskStart = null
-    gradle.addListener(new DependencyResolutionListener() {
-        void beforeResolve(ResolvableDependencies value) { starts.put(value, System.currentTimeMillis()) }
-        void afterResolve(ResolvableDependencies value) {
-            def start = starts.remove(value)
-            if (start != null) write('gradle', start, System.currentTimeMillis())
+    try {
+        def lock = new Object()
+        def starts = Collections.synchronizedMap(new IdentityHashMap())
+        def write = { kind, start, end ->
+            try {
+                synchronized (lock) { new File(path).append("${kind}\t-\t${start}\t${end}\n", 'UTF-8') }
+            } catch (Throwable error) {
+                logger.warn("Build metrics collection failed: ${error.message}")
+            }
         }
-    })
-    gradle.projectsEvaluated { write('phase.configure', configureStart, System.currentTimeMillis()) }
-    gradle.taskGraph.whenReady { taskStart = System.currentTimeMillis() }
-    gradle.buildFinished { if (taskStart != null) write('phase.build', taskStart, System.currentTimeMillis()) }
+        def configureStart = System.currentTimeMillis()
+        def taskStart = null
+        gradle.addListener(new DependencyResolutionListener() {
+            void beforeResolve(ResolvableDependencies value) { starts.put(value, System.currentTimeMillis()) }
+            void afterResolve(ResolvableDependencies value) {
+                def start = starts.remove(value)
+                if (start != null) write('gradle', start, System.currentTimeMillis())
+            }
+        })
+        gradle.projectsEvaluated { write('phase.configure', configureStart, System.currentTimeMillis()) }
+        gradle.taskGraph.whenReady { taskStart = System.currentTimeMillis() }
+        gradle.buildFinished { if (taskStart != null) write('phase.build', taskStart, System.currentTimeMillis()) }
+    } catch (Throwable error) {
+        logger.warn("Build metrics initialization failed: ${error.message}")
+    }
 }
 '@
     return
@@ -221,9 +231,25 @@ if ($state.npmLogs -and (Test-Path $state.npmLogs -PathType Container)) {
     foreach ($file in Get-ChildItem $state.npmLogs -File -Filter '*-timing.json') {
         if ([DateTimeOffset]$file.LastWriteTimeUtc -lt $initialized) { continue }
         try { $timing = Get-Content $file.FullName -Raw | ConvertFrom-Json -AsHashtable } catch { continue }
-        if ($timing['metadata']['command'][0] -notin @('ci', 'install') -or !$timing['timers'].Contains('npm')) { continue }
+        $metadata = $timing['metadata']
+        $timers = $timing['timers']
+        $npmMilliseconds = 0L
+        if ($metadata -isnot [System.Collections.IDictionary] -or $timers -isnot [System.Collections.IDictionary] -or
+            !$timers.Contains('npm') -or ![long]::TryParse([string]$timers['npm'], [ref]$npmMilliseconds)) { continue }
+        $command = $metadata['command']
+        $commandParts = @(
+            if ($command -is [string]) {
+                $command -split '\s+' | Where-Object { $_ }
+            } elseif ($command -is [System.Collections.IList] -and $command.Count) {
+                $command | ForEach-Object { [string]$_ } | Where-Object { $_ }
+            }
+        )
+        $subcommand = if ($commandParts.Count -gt 1 -and $commandParts[0] -match '(^|[\\/])npm(\.cmd)?$') {
+            $commandParts[1]
+        } elseif ($commandParts.Count) { $commandParts[0] } else { $null }
+        if ($subcommand -notin @('ci', 'install')) { continue }
         $end = ([DateTimeOffset]$file.LastWriteTimeUtc).ToUnixTimeMilliseconds()
-        $dependencyIntervals += @{ kind = 'npm'; start = $end - [long]$timing['timers']['npm']; end = $end }
+        $dependencyIntervals += @{ kind = 'npm'; start = $end - $npmMilliseconds; end = $end }
     }
 }
 
@@ -236,7 +262,7 @@ foreach ($entry in $automaticPhases.GetEnumerator()) {
 $disk = Get-BuildUsage $BuildDirectory $state.initializedAtUtc
 $dependencyIntervals += @($disk.fetch)
 $phases = [ordered]@{}
-foreach ($name in @('configure', 'build', 'test')) {
+foreach ($name in @('configure', 'build', 'artifacts', 'test')) {
     $phases[$name] = if ($state.phases.Contains($name)) {
         [Math]::Round([long]$state.phases[$name].milliseconds / 1000.0, 3)
     } else { $null }
@@ -252,17 +278,34 @@ foreach ($kind in @('fetchcontent', 'npm', 'gradle')) {
 }
 
 $cache = Get-CcacheStats
+$phaseLabels = if ($PhaseProfile -eq 'Android') {
+    [ordered]@{
+        configure = 'Gradle project configuration (included in invocation timings)'
+        build = 'Playground/native plugin Gradle invocation (includes configuration)'
+        artifacts = 'Unit-test artifact pipeline'
+        test = 'Test time'
+    }
+} else {
+    [ordered]@{
+        configure = 'Configure time'
+        build = 'Build time'
+        artifacts = 'Artifact pipeline time'
+        test = 'Test time'
+    }
+}
 $report = [ordered]@{
     schemaVersion = 1
     generatedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
     job = @{ name = $state.jobName; workflow = $env:GITHUB_WORKFLOW; runnerOs = $env:RUNNER_OS; commit = $env:GITHUB_SHA }
     phases = $phases
+    phaseLabels = $phaseLabels
     compilerCache = $cache
     dependencies = [ordered]@{
         seconds = if ($dependencyIntervals.Count) { [Math]::Round((Get-UnionMilliseconds $dependencyIntervals) / 1000.0, 3) } else { $null }
         fetchContentSeconds = $dependencySeconds.fetchcontent
         npmSeconds = $dependencySeconds.npm
         gradleSeconds = $dependencySeconds.gradle
+        gradleScope = 'dependency graph resolution only; artifact download time unavailable'
     }
     diskUsage = [ordered]@{
         buildDirectory = $disk.path
@@ -278,18 +321,23 @@ Write-Text $OutputFile ($report | ConvertTo-Json -Depth 6)
 Save-State $state
 
 $hitRate = if ($null -ne $cache.hitRatePercent) { "$($cache.hitRatePercent)%" } else { 'not available' }
+$artifactRow = if ($null -ne $phases.artifacts) {
+    "| $($phaseLabels.artifacts) | $(Format-Duration $phases.artifacts) |`n"
+} else {
+    ''
+}
 $summary = @"
 ## Build metrics
 
 | Metric | Value |
 | --- | ---: |
-| Configure time | $(Format-Duration $phases.configure) |
-| Build time | $(Format-Duration $phases.build) |
-| Test time | $(Format-Duration $phases.test) |
+| $($phaseLabels.configure) | $(Format-Duration $phases.configure) |
+| $($phaseLabels.build) | $(Format-Duration $phases.build) |
+$artifactRow| $($phaseLabels.test) | $(Format-Duration $phases.test) |
 | Dependency time (all) | $(Format-Duration $report.dependencies.seconds) |
 | FetchContent downloads | $(Format-Duration $dependencySeconds.fetchcontent) |
 | npm install | $(Format-Duration $dependencySeconds.npm) |
-| Gradle dependency resolution | $(Format-Duration $dependencySeconds.gradle) |
+| Gradle dependency graph resolution | $(Format-Duration $dependencySeconds.gradle) |
 | Compiler cache hits | $($cache.hits ?? 'not available') |
 | Compiler cache misses | $($cache.misses ?? 'not available') |
 | Compiler cache hit rate | $hitRate |
@@ -297,7 +345,7 @@ $summary = @"
 | Build directory | $(Format-Size $disk.bytes) |
 | Build directory _deps | $(Format-Size $disk.dependencyBytes) |
 
-FetchContent download time comes from CMake population stamps; npm and Gradle cover their dependency-resolution calls. Build-directory usage includes intermediates and is not a produced-binary size measurement.
+FetchContent download time comes from CMake population stamps. Gradle measures dependency graph resolution; artifact download time is unavailable. Build-directory usage includes intermediates and is not a produced-binary size measurement.
 
 "@
 if ($env:GITHUB_STEP_SUMMARY) { Write-Text $env:GITHUB_STEP_SUMMARY $summary -Append }

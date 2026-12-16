@@ -142,6 +142,8 @@ jobs:
         if: ${{ inputs.nativewebgpu }}
         env:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_MAXSIZE: 500M
         run: |
           ccache --zero-stats
           pwsh -NoProfile -File "$GITHUB_WORKSPACE/.github/scripts/build-metrics.ps1" Start -Phase Configure
@@ -161,6 +163,10 @@ jobs:
 
       - name: Build NativeWebGPU
         if: ${{ inputs.nativewebgpu }}
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_MAXSIZE: 500M
         run: |
           pwsh -NoProfile -File "$GITHUB_WORKSPACE/.github/scripts/build-metrics.ps1" Start -Phase Build
           set +e

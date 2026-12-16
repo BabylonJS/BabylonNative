@@ -29,6 +29,7 @@ jobs:
 
       - name: Initialize build metrics
         shell: pwsh
+        continue-on-error: true
         env:
           METRICS_JOB_NAME: Android-${{ runner.os }}-${{ inputs.js-engine }}
         run: ./.github/scripts/build-metrics.ps1 Initialize -JobName "$env:METRICS_JOB_NAME"
@@ -90,9 +91,11 @@ jobs:
       - name: Start build metrics
         id: build-metrics-start
         shell: pwsh
+        continue-on-error: true
         run: ./.github/scripts/build-metrics.ps1 Start -Phase Build
 
       - name: Build Playground ${{ inputs.js-engine }}
+        id: build-playground
         if: ${{ !inputs.nativewebgpu }}
         working-directory: Apps/Playground/Android
         env:
@@ -118,10 +121,15 @@ jobs:
       # gradle property, which also restricts the CMake `targets`) to validate it
       # compiles/links; the full APK is not assembled.
       - name: Build NativeWebGPU ${{ inputs.js-engine }}
+        id: build-nativewebgpu
         if: ${{ inputs.nativewebgpu }}
         working-directory: Apps/Playground/Android
         env:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_MAXSIZE: 500M
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: |
           ccache --zero-stats
           chmod +x gradlew
@@ -135,30 +143,54 @@ jobs:
       - name: Stop build metrics
         if: ${{ always() && steps.build-metrics-start.outcome == 'success' }}
         shell: pwsh
+        continue-on-error: true
         run: ./.github/scripts/build-metrics.ps1 Stop -Phase Build
+
+      - name: Start unit-test artifact metrics
+        id: artifact-metrics-start
+        if: ${{ !cancelled() && ((inputs.nativewebgpu && steps.build-nativewebgpu.outcome == 'success') || (!inputs.nativewebgpu && steps.build-playground.outcome == 'success')) }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Start -Phase Artifacts
+
+      - name: Build unit-test artifacts
+        id: build-unit-test-artifacts
+        if: ${{ !cancelled() && ((inputs.nativewebgpu && steps.build-nativewebgpu.outcome == 'success') || (!inputs.nativewebgpu && steps.build-playground.outcome == 'success')) }}
+        uses: ./.github/actions/build-mobile-tests
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_MAXSIZE: 500M
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        with:
+          component: JsRuntimeHost
+          platform: Android
+          js-engine: ${{ inputs.js-engine }}
+
+      - name: Stop unit-test artifact metrics
+        if: ${{ always() && steps.artifact-metrics-start.outcome == 'success' }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Stop -Phase Artifacts
 
       - name: Report build metrics
         if: ${{ always() }}
         shell: pwsh
+        continue-on-error: true
         env:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
-        run: ./.github/scripts/build-metrics.ps1 Finalize -BuildDirectory Build/Android
+        run: ./.github/scripts/build-metrics.ps1 Finalize -BuildDirectory Build/Android -PhaseProfile Android
 
       - name: Upload build metrics
-        if: ${{ always() }}
+        if: ${{ always() && hashFiles('build-metrics.json') != '' }}
+        continue-on-error: true
         uses: actions/upload-artifact@v6
         with:
           name: build-metrics-Android-${{ runner.os }}-${{ inputs.js-engine }}-${{ inputs.nativewebgpu && 'NativeWebGPU' || 'NativeEngine' }}
           path: build-metrics.json
           if-no-files-found: error
           retention-days: 7
-
-      - name: Build unit-test artifacts
-        uses: ./.github/actions/build-mobile-tests
-        with:
-          component: JsRuntimeHost
-          platform: Android
-          js-engine: ${{ inputs.js-engine }}
 
       - name: Save ccache
         if: ${{ github.event_name == 'push' && success() }}

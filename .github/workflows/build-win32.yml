@@ -139,7 +139,9 @@ jobs:
             -D ENABLE_SANITIZERS=${{ steps.vars.outputs.sanitizer_flag }}
           set "build_exit_code=%ERRORLEVEL%"
           pwsh -NoProfile -File "%GITHUB_WORKSPACE%\.github\scripts\build-metrics.ps1" Stop -Phase Configure
-          exit /b %build_exit_code%
+          set "metrics_exit_code=%ERRORLEVEL%"
+          if not "%build_exit_code%"=="0" exit /b %build_exit_code%
+          exit /b %metrics_exit_code%
 
       - name: Build
         shell: cmd
@@ -149,7 +151,9 @@ jobs:
           cmake --build build/${{ steps.vars.outputs.solution_name }} --config RelWithDebInfo ${{ steps.vars.outputs.build_target }} -- /m
           set "build_exit_code=%ERRORLEVEL%"
           pwsh -NoProfile -File "%GITHUB_WORKSPACE%\.github\scripts\build-metrics.ps1" Stop -Phase Build
-          exit /b %build_exit_code%
+          set "metrics_exit_code=%ERRORLEVEL%"
+          if not "%build_exit_code%"=="0" exit /b %build_exit_code%
+          exit /b %metrics_exit_code%
 
       - name: Save ccache
         if: ${{ github.event_name == 'push' && success() }}
