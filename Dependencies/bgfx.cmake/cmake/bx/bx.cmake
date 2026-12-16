@@ -28,6 +28,7 @@ file(
 
 if(BX_AMALGAMATED)
 	list(APPEND BX_NOBUILD "${BX_DIR}/src/allocator.cpp")
+    list(APPEND BX_NOBUILD "${BX_DIR}/src/base64.cpp")
 	list(APPEND BX_NOBUILD "${BX_DIR}/src/bitarray.cpp")
 	list(APPEND BX_NOBUILD "${BX_DIR}/src/blk.cpp")
 	list(APPEND BX_NOBUILD "${BX_DIR}/src/blockstorage.cpp")

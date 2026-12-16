@@ -293,9 +293,16 @@ namespace Babylon::Plugins
 
         static void GetInfo(Graphics::TextureT ptr, std::optional<Graphics::TextureFormatT> overrideFormat, Info& info)
         {
-            if (ptr->textureType() != MTL::TextureType2D && ptr->textureType() != MTL::TextureType2DMultisample)
+            switch (ptr->textureType())
             {
-                throw std::runtime_error{"Unsupported texture type"};
+                case MTL::TextureType2D:
+                case MTL::TextureType2DArray:
+                    break;
+                case MTL::TextureType2DMultisample:
+                case MTL::TextureType2DMultisampleArray:
+                    throw std::runtime_error{"Multisampled Metal textures are not supported"};
+                default:
+                    throw std::runtime_error{"Unsupported Metal texture type"};
             }
 
             const auto usage = ptr->usage();

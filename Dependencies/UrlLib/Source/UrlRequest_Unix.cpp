@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <cassert>
 #include <sstream>
+#include <thread>
 
 namespace
 {
@@ -179,7 +180,17 @@ namespace UrlLib
         {
             if (m_thread.has_value())
             {
-                m_thread->join();
+                // A completion handler can hold the last reference to the request, so the request
+                // can be destroyed on its own worker thread. The worker doesn't touch `this` after
+                // completing the task, so let it finish on its own instead of joining itself.
+                if (m_thread->get_id() == std::this_thread::get_id())
+                {
+                    m_thread->detach();
+                }
+                else
+                {
+                    m_thread->join();
+                }
                 m_thread = {};
             }
 
