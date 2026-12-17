@@ -10,6 +10,13 @@ on:
         required: false
         type: string
         default: direct
+      install-consumer:
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 # Absorb transient npm registry / CDN flakes during `npm install` in Apps/CMakeLists.txt.
 # npm's default fetch-retries is 2; bump to 5 (npm's own exponential backoff handles spacing).
@@ -56,3 +63,51 @@ jobs:
         shell: cmd
         run: |
           cmake --build build/UWP_${{ inputs.platform }}${{ steps.napi.outputs.suffix }} --config RelWithDebInfo -- /m /p:AppxPackageSigningEnabled=false
+
+      - name: Install UWP
+        if: inputs.install-consumer
+        shell: cmd
+        env:
+          BUILD_SUFFIX: ${{ steps.napi.outputs.suffix }}
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          cmake --install "build/UWP_%PLATFORM%%BUILD_SUFFIX%" ^
+            --prefix="build/UWP_%PLATFORM%%BUILD_SUFFIX%/Install" ^
+            --config RelWithDebInfo
+
+      - name: Configure installed-package consumer
+        if: inputs.install-consumer
+        shell: cmd
+        env:
+          BUILD_SUFFIX: ${{ steps.napi.outputs.suffix }}
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          cmake Install/Test ^
+            -B "build/TestInstall_UWP_%PLATFORM%%BUILD_SUFFIX%" ^
+            -G "Visual Studio 17 2022" ^
+            -D CMAKE_SYSTEM_NAME=WindowsStore ^
+            -D CMAKE_SYSTEM_VERSION=10.0 ^
+            -A "%PLATFORM%" ^
+            -D "INSTALL_DIR=%GITHUB_WORKSPACE%\build\UWP_%PLATFORM%%BUILD_SUFFIX%\Install"
+
+      - name: Build installed-package consumer
+        if: inputs.install-consumer
+        shell: cmd
+        env:
+          BUILD_SUFFIX: ${{ steps.napi.outputs.suffix }}
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          cmake --build "build/TestInstall_UWP_%PLATFORM%%BUILD_SUFFIX%" ^
+            --target TestInstallEmbedding ^
+            --config RelWithDebInfo ^
+            -- /m
+
+      - name: Report install coverage
+        if: inputs.install-consumer && always()
+        shell: bash
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          | Platform | Generator | Configuration | Architecture | JavaScript engine | Graphics API | Install | Consumer build | Consumer run |
+          |---|---|---|---|---|---|---|---|---|
+          | UWP | Visual Studio 17 2022 | RelWithDebInfo | x64 | Chakra | D3D11 | yes | `TestInstallEmbedding` | unsupported (UWP package deployment required) |
+          EOF

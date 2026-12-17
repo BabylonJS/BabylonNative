@@ -154,6 +154,11 @@ if(TARGET NativeCapture)
     install_include(NativeCapture)
 endif()
 
+if(TARGET NativeDraco)
+    install_lib(NativeDraco draco)
+    install_include(NativeDraco)
+endif()
+
 if(TARGET NativeEncoding)
     install_lib(NativeEncoding)
     install_include(NativeEncoding)
@@ -167,6 +172,11 @@ endif()
 if(TARGET NativeInput)
     install_lib(NativeInput)
     install_include(NativeInput)
+endif()
+
+if(TARGET NativeMeshopt)
+    install_lib(NativeMeshopt meshoptimizer)
+    install_include(NativeMeshopt)
 endif()
 
 if(TARGET NativeOptimizations)

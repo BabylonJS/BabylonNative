@@ -102,6 +102,7 @@ jobs:
     uses: ./.github/workflows/build-uwp.yml
     with:
       platform: x64
+      install-consumer: true
 
   UWP_x64_JSI:
     uses: ./.github/workflows/build-uwp.yml
