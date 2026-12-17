@@ -1,4 +1,5 @@
 This page describes the Continuous Integration (CI) used for BabylonNative.
+[The CI coverage map](CICoverage.md) lists every job by trigger, platform, engine, graphics backend, build configuration, and tests.
 The CI helps improve the quality of code for all platforms and avoid regression by testing the engine against various test scenes. Idealy, there is one test scene for every single feature of babylonjs.
 Validation works by running the engine with a JS script that creates a scene. The rendering is captured and compared with a reference image.
 If the rendered and reference images are too different, the test fails, an error will raise in the CI (failed build) and rendered/error images are stored as an download artefact than can help debug.
