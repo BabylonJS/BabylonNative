@@ -118,6 +118,55 @@ endif()
 
 target_link_libraries(TestInstall ${INSTALL_TEST_LIBS})
 
+# JavaScript.All and ShaderCache.SaveAndLoad load scripts and data from app:///Assets next to
+# TestInstall. Stage them the way Apps/UnitTests/CMakeLists.txt does: the Babylon.js bundles come
+# from Apps/node_modules, and webpack builds the test scripts from Apps/UnitTests/JavaScript.
+set(APPS_DIR "${CMAKE_CURRENT_LIST_DIR}/../../Apps")
+set(UNIT_TESTS_DIR "${APPS_DIR}/UnitTests")
+set(ASSET_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_CFG_INTDIR}/Assets")
+
+npm(install WORKING_DIRECTORY "${APPS_DIR}")
+if(CMAKE_HOST_WIN32)
+    find_program(TEST_INSTALL_NPM_EXECUTABLE NAMES npm.cmd REQUIRED)
+else()
+    find_program(TEST_INSTALL_NPM_EXECUTABLE NAMES npm REQUIRED)
+endif()
+
+set(STAGED_ASSETS)
+foreach(ASSET
+        "${APPS_DIR}/node_modules/babylonjs/babylon.es5.js"
+        "${APPS_DIR}/node_modules/babylonjs-materials/babylonjs.materials.es5.js"
+        "${APPS_DIR}/Dependencies/Arimo-Regular.ttf"
+        "${UNIT_TESTS_DIR}/Assets/image-reload.png")
+    get_filename_component(ASSET_NAME "${ASSET}" NAME)
+    add_custom_command(
+        OUTPUT "${ASSET_DIRECTORY}/${ASSET_NAME}"
+        COMMAND "${CMAKE_COMMAND}" -E copy "${ASSET}" "${ASSET_DIRECTORY}/${ASSET_NAME}"
+        DEPENDS "${ASSET}"
+        VERBATIM)
+    list(APPEND STAGED_ASSETS "${ASSET_DIRECTORY}/${ASSET_NAME}")
+endforeach()
+
+file(GLOB TEST_SCRIPTS CONFIGURE_DEPENDS "${UNIT_TESTS_DIR}/JavaScript/src/*.ts")
+set(TEST_SCRIPT_BUNDLES
+    "${ASSET_DIRECTORY}/tests.javaScript.all.js"
+    "${ASSET_DIRECTORY}/tests.shaderCache.basicScene.js")
+add_custom_command(
+    OUTPUT ${TEST_SCRIPT_BUNDLES}
+    COMMAND "${TEST_INSTALL_NPM_EXECUTABLE}" run build -- --output-path "${ASSET_DIRECTORY}" --no-output-compare-before-emit
+    WORKING_DIRECTORY "${UNIT_TESTS_DIR}/JavaScript"
+    DEPENDS ${TEST_SCRIPTS}
+        "${UNIT_TESTS_DIR}/JavaScript/webpack.config.js"
+        "${UNIT_TESTS_DIR}/JavaScript/.babelrc"
+        "${UNIT_TESTS_DIR}/JavaScript/babel-plugin-replace-bigint.js"
+        "${UNIT_TESTS_DIR}/JavaScript/package.json"
+        "${APPS_DIR}/package.json"
+        "${APPS_DIR}/package-lock.json"
+    VERBATIM)
+
+add_custom_target(TestInstallAssets DEPENDS ${STAGED_ASSETS} ${TEST_SCRIPT_BUNDLES})
+add_dependencies(TestInstall TestInstallAssets)
+
 if(EXISTS "${INSTALL_LIBS_DIR}/${CMAKE_STATIC_LIBRARY_PREFIX}Embedding${CMAKE_STATIC_LIBRARY_SUFFIX}")
     add_executable(TestInstallEmbedding Embedding.cpp)
     target_include_directories(TestInstallEmbedding PRIVATE "${INSTALL_DIR}/include")
