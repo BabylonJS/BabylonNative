@@ -196,8 +196,31 @@ namespace
 
     std::string FileUrl(const std::filesystem::path& path)
     {
-        const auto generic = path.generic_string();
-        return generic.front() == '/' ? "file://" + generic : "file:///" + generic;
+        const auto generic = path.generic_u8string();
+        std::string encoded;
+        encoded.reserve(generic.size());
+        constexpr char HEX_DIGITS[]{"0123456789ABCDEF"};
+        for (const char8_t character : generic)
+        {
+            const auto byte = static_cast<uint8_t>(character);
+            const bool unreserved =
+                (byte >= 'A' && byte <= 'Z') ||
+                (byte >= 'a' && byte <= 'z') ||
+                (byte >= '0' && byte <= '9') ||
+                byte == '-' || byte == '.' || byte == '_' || byte == '~';
+            if (unreserved || byte == '/' || byte == ':')
+            {
+                encoded.push_back(static_cast<char>(byte));
+            }
+            else
+            {
+                encoded.push_back('%');
+                encoded.push_back(HEX_DIGITS[byte >> 4]);
+                encoded.push_back(HEX_DIGITS[byte & 0x0F]);
+            }
+        }
+
+        return encoded.front() == '/' ? "file://" + encoded : "file:///" + encoded;
     }
 }
 
@@ -373,8 +396,12 @@ TEST(Shutdown, PendingLocalFileXMLHttpRequest)
         std::atomic_size_t callbackCount{};
     };
 
+    EXPECT_EQ(
+        FileUrl(std::filesystem::path{"C:/folder name/a#b?c%d.txt"}),
+        "file:///C:/folder%20name/a%23b%3Fc%25d.txt");
+
     const auto path = std::filesystem::current_path() /
-                      ("shutdown-xhr-" +
+                      ("shutdown xhr #% " +
                           std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
                           ".txt");
     {
