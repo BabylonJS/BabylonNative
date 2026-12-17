@@ -31,6 +31,30 @@ function sessionStartTimeoutMs(env = process.env) {
     return seconds * 1000;
 }
 
+// Runs start one session per worker in this process, so sessions overlap. console.error is
+// wrapped once and restored only after the last overlapping session stops.
+const consoleRedactions = new Set();
+let unredactedConsoleError;
+
+function redactConsoleErrors(redact) {
+    const redaction = { redact };
+    if (consoleRedactions.size === 0) {
+        unredactedConsoleError = console.error;
+        console.error = (...values) => unredactedConsoleError(...values.map(value => {
+            for (const active of consoleRedactions) {
+                value = active.redact(value);
+            }
+            return value;
+        }));
+    }
+    consoleRedactions.add(redaction);
+    return () => {
+        if (consoleRedactions.delete(redaction) && consoleRedactions.size === 0) {
+            console.error = unredactedConsoleError;
+        }
+    };
+}
+
 function waitForRetry(delayMs, signal) {
     return new Promise((resolve, reject) => {
         let settled = false;
@@ -116,8 +140,7 @@ async function startSession({ controller, platform, deviceName, osVersion, app, 
     let heartbeat;
     let stopped = false;
     let starting = true;
-    const originalError = console.error;
-    console.error = (...values) => originalError(...values.map(value => auth.redact(value)));
+    const restoreConsoleError = redactConsoleErrors(auth.redact);
     async function api(url, options = {}, timeoutMs = 180_000) {
         return requestJSON(url, options, auth, starting ? signal : undefined, timeoutMs);
     }
@@ -161,7 +184,7 @@ async function startSession({ controller, platform, deviceName, osVersion, app, 
             errors.push(new Error(`Cannot remove private Local log: ${error.code}`));
         }
         measurements.finishedAtMs = Date.now();
-        console.error = originalError;
+        restoreConsoleError();
         if (errors.length) {
             measurements.cleanupErrors = errors.map(error => auth.redact(error.message));
             throw new AggregateError(errors, "Mobile cloud cleanup failed");

@@ -11,7 +11,8 @@ function fixture(t, { rejectAllocation = false, rejectAllocationStatus, queueErr
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const calls = [];
     const requestTimeouts = [];
-    const sink = () => {};
+    const logged = [];
+    const sink = (...values) => logged.push(values);
     const console = { error: sink };
     let running = false;
     let clockMs = 0;
@@ -122,7 +123,7 @@ function fixture(t, { rejectAllocation = false, rejectAllocationStatus, queueErr
         auth: { key: "fixture-secret", authorization: "Basic fixture",
             redact: value => String(value).split("fixture-secret").join("[REDACTED]") }
     };
-    return { startSession: module.exports.startSession, uploadApp: module.exports.uploadApp, options, calls, requestTimeouts, root, output, console, sink,
+    return { startSession: module.exports.startSession, uploadApp: module.exports.uploadApp, options, calls, requestTimeouts, root, output, console, sink, logged,
         isRunning: () => running, elapsedMs: () => clockMs };
 }
 
@@ -140,6 +141,17 @@ test("successful session cleanup deletes only its cloud session and owned tunnel
     assert.equal(session.measurements.deviceSeconds, 7);
     assert.equal(session.measurements.sessionDeleted, true);
     assert.equal(session.measurements.localStopped, true);
+});
+
+test("overlapping sessions keep console errors redacted until the last session stops", async t => {
+    const f = fixture(t);
+    const first = await f.startSession(f.options);
+    const second = await f.startSession(f.options);
+    await first.stop();
+    f.console.error("fixture-secret");
+    await second.stop();
+    assert.deepEqual(f.logged, [["[REDACTED]"]]);
+    assert.equal(f.console.error, f.sink);
 });
 
 test("App Automate queues session creation and the runner retries only queue-overflow errors", async t => {

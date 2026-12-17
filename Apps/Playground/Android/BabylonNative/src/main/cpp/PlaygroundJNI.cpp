@@ -167,6 +167,21 @@ Java_com_android_babylonnative_playground_PlaygroundActivity_loadBootstrapScript
     return scripts;
 }
 
+// Compiled in every build because BabylonView.setRenderSize, which calls it, is public.
+JNIEXPORT void JNICALL
+Java_com_library_babylonnative_BabylonView_resizeTestSurface(
+    JNIEnv*, jclass, jlong viewHandle, jint width, jint height)
+{
+    auto* view = Babylon::Embedding::Android::ViewFromHandle(viewHandle);
+    if (view == nullptr)
+    {
+        return;
+    }
+    view->Resize(static_cast<uint32_t>(width),
+        static_cast<uint32_t>(height),
+        Babylon::Embedding::CoordinateUnits::Logical);
+}
+
 #if BABYLON_NATIVE_PLAYGROUND_MOBILE_TESTS
 JNIEXPORT void JNICALL
 Java_com_android_babylonnative_playground_PlaygroundActivity_loadMobileTestScripts(
@@ -185,20 +200,6 @@ Java_com_android_babylonnative_playground_PlaygroundActivity_loadMobileTestScrip
     },
         true);
     runtime->LoadScript("app:///Scripts/mobilePlaywright.js");
-}
-
-JNIEXPORT void JNICALL
-Java_com_library_babylonnative_BabylonView_resizeTestSurface(
-    JNIEnv*, jclass, jlong viewHandle, jint width, jint height)
-{
-    auto* view = Babylon::Embedding::Android::ViewFromHandle(viewHandle);
-    if (view == nullptr)
-    {
-        return;
-    }
-    view->Resize(static_cast<uint32_t>(width),
-        static_cast<uint32_t>(height),
-        Babylon::Embedding::CoordinateUnits::Logical);
 }
 #endif
 
