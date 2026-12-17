@@ -38,15 +38,36 @@ namespace Babylon::Plugins::Internal
                 }
             }
 
-            auto runtimeScheduler{std::make_unique<JsRuntimeScheduler>(JsRuntime::GetFromJavaScript(env))};
-            MediaStream::NewAsync(env, videoConstraints).then(*runtimeScheduler, arcana::cancellation::none(), [runtimeScheduler = std::move(runtimeScheduler), env, deferred](const arcana::expected<Napi::Object, std::exception_ptr>& result) {
+            JsRuntimeScheduler runtimeScheduler{JsRuntime::GetFromJavaScript(env)};
+            struct JavaScriptState final
+            {
+                Napi::Env Env;
+                Napi::Promise::Deferred Deferred;
+                Napi::Object MediaStream;
+            };
+            auto streamTask = MediaStream::NewAsync(env, videoConstraints);
+            // If the upstream task is abandoned, retain the JavaScript state rather than release it on the camera thread.
+            auto* jsState = new JavaScriptState{env, deferred, {}};
+            streamTask.then(arcana::inline_scheduler, arcana::cancellation::none(), [runtimeScheduler{std::move(runtimeScheduler)}, jsState](arcana::expected<Napi::Object, std::exception_ptr> result) mutable {
+                auto jsStateOwner = std::unique_ptr<JavaScriptState>{jsState};
+                std::exception_ptr error{};
                 if (result.has_error())
                 {
-                    deferred.Reject(Napi::Error::New(env, result.error()).Value());
-                    return;
+                    error = result.error();
                 }
+                else
+                {
+                    jsStateOwner->MediaStream = result.value();
+                }
+                runtimeScheduler.DispatchWithJavaScriptState(std::move(jsStateOwner), [error{std::move(error)}](JavaScriptState& jsState) {
+                    if (error)
+                    {
+                        jsState.Deferred.Reject(Napi::Error::New(jsState.Env, error).Value());
+                        return;
+                    }
 
-                deferred.Resolve(result.value());
+                    jsState.Deferred.Resolve(jsState.MediaStream);
+                });
             });
 
             return promise;

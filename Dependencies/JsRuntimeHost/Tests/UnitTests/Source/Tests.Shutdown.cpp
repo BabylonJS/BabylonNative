@@ -9,10 +9,13 @@
 #endif
 
 #include <Babylon/AppRuntime.h>
+#include <Babylon/JsRuntime.h>
+#include <Babylon/JsRuntimeScheduler.h>
 #include <Babylon/Polyfills/XMLHttpRequest.h>
 #include <Babylon/ScriptLoader.h>
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
@@ -23,6 +26,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -449,4 +453,54 @@ TEST(Shutdown, XMLHttpRequestCompletionReleasesAnchor)
     bool referenceEmpty{};
     ASSERT_TRUE(anchorRelease.Wait(referenceEmpty)) << "the XMLHttpRequest anchor was not released";
     EXPECT_TRUE(referenceEmpty) << "the completed request retained its engine handle";
+}
+
+TEST(Shutdown, JsRuntimeSchedulerDropRetainsOnlyJavaScriptState)
+{
+    Watchdog watchdog{};
+    DroppedDispatchObserver dropped{};
+    std::optional<Babylon::JsRuntimeScheduler> scheduler{};
+    std::promise<void> schedulerCreated{};
+    auto schedulerCreatedFuture = schedulerCreated.get_future();
+    {
+        Babylon::AppRuntime runtime{};
+        runtime.Dispatch([&](Napi::Env env) {
+            scheduler.emplace(Babylon::JsRuntime::GetFromJavaScript(env));
+            schedulerCreated.set_value();
+        });
+        ASSERT_EQ(schedulerCreatedFuture.wait_for(10s), std::future_status::ready);
+    }
+
+    struct TrackedState final
+    {
+        std::shared_ptr<std::atomic_bool> Destroyed;
+
+        explicit TrackedState(std::shared_ptr<std::atomic_bool> destroyed)
+            : Destroyed{std::move(destroyed)}
+        {
+        }
+
+        ~TrackedState()
+        {
+            Destroyed->store(true);
+        }
+    };
+
+    auto javascriptStateDestroyed = std::make_shared<std::atomic_bool>(false);
+    auto nativeStateDestroyed = std::make_shared<std::atomic_bool>(false);
+    auto javascriptState = std::make_unique<TrackedState>(javascriptStateDestroyed);
+    auto* javascriptStatePtr = javascriptState.get();
+    auto nativeState = std::make_unique<TrackedState>(nativeStateDestroyed);
+
+    const size_t droppedBeforeDispatch = dropped.Count();
+    scheduler->DispatchWithJavaScriptState(
+        std::move(javascriptState),
+        [nativeState{std::move(nativeState)}](TrackedState&) {});
+
+    ASSERT_TRUE(dropped.WaitForCountAbove(droppedBeforeDispatch));
+    EXPECT_TRUE(nativeStateDestroyed->load()) << "native captures were retained after dispatch was dropped";
+    EXPECT_FALSE(javascriptStateDestroyed->load()) << "JavaScript state was released after runtime shutdown";
+
+    delete javascriptStatePtr;
+    EXPECT_TRUE(javascriptStateDestroyed->load());
 }

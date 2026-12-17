@@ -27,6 +27,12 @@ namespace Babylon::Plugins
     bool NativeEngineDisposeDrainTestWaitForDisposeReturned(uint32_t timeoutMilliseconds);
     void NativeEngineDisposeDrainTestReleaseTask();
     bool NativeEngineDisposeDrainTestTaskFinishedBeforeDisposeReturned();
+#ifdef BABYLON_NATIVE_NATIVEENGINE_NAPI_REMOVE_WRAP_TEST_HOOK
+    bool NativeEngineTextureContinuationTestWaitForStarted(uint32_t timeoutMilliseconds);
+    bool NativeEngineTextureContinuationTestWaitForDispatched(uint32_t timeoutMilliseconds);
+    void NativeEngineTextureContinuationTestRelease();
+    napi_status NativeEngineTextureContinuationTestDestroy(Napi::Env env, Napi::Object engine);
+#endif
 }
 
 // Regression test for the loadTexture async-teardown race. NativeEngine::Dispose must drain
@@ -92,6 +98,62 @@ TEST(NativeEngineTeardown, DisposeDrainsInFlightAsyncTask)
     EXPECT_TRUE(Babylon::Plugins::NativeEngineDisposeDrainTestTaskFinishedBeforeDisposeReturned())
         << "NativeEngine::Dispose returned while an async task was still in flight (drain missing)";
 }
+
+#if defined(HAS_NATIVE_IMAGE_LOADING) && defined(BABYLON_NATIVE_NATIVEENGINE_NAPI_REMOVE_WRAP_TEST_HOOK)
+TEST(NativeEngineTeardown, TextureCompletionSurvivesOwnerDestruction)
+{
+    Babylon::Graphics::Device device{g_deviceConfig};
+    device.StartRenderingCurrentFrame();
+
+    Babylon::AppRuntime::Options options{};
+    options.UnhandledExceptionHandler = [](const Napi::Error& error) {
+        std::cerr << "[Uncaught Error] " << Napi::GetErrorString(error) << std::endl;
+        std::quick_exit(1);
+    };
+
+    Babylon::AppRuntime runtime{options};
+    const auto finishFrame = gsl::finally([&] { device.FinishRenderingCurrentFrame(); });
+    const auto releaseContinuation = gsl::finally([] { Babylon::Plugins::NativeEngineTextureContinuationTestRelease(); });
+
+    auto scheduled = std::make_shared<std::promise<void>>();
+    runtime.Dispatch([&device, scheduled](Napi::Env env) {
+        device.AddToJavaScript(env);
+        Babylon::Plugins::NativeEngine::Initialize(env);
+
+        auto engine = env.Global().Get("_native").As<Napi::Object>().Get("Engine").As<Napi::Function>().New({});
+        engine.Get("_textureContinuationTestArm").As<Napi::Function>().Call(engine, {});
+        auto texture = engine.Get("createTexture").As<Napi::Function>().Call(engine, {});
+        auto invalidImage = Napi::Uint8Array::New(env, 1);
+        auto settled = Napi::Function::New(env, [](const Napi::CallbackInfo&) {});
+        engine.Get("loadTexture").As<Napi::Function>().Call(engine, {texture, invalidImage, Napi::Boolean::New(env, false), Napi::Boolean::New(env, false), Napi::Boolean::New(env, false), settled, settled});
+        env.Global().Set("_testEngine", engine);
+        scheduled->set_value();
+    });
+
+    ASSERT_EQ(scheduled->get_future().wait_for(std::chrono::seconds{30}), std::future_status::ready);
+    ASSERT_TRUE(Babylon::Plugins::NativeEngineTextureContinuationTestWaitForStarted(30000))
+        << "texture completion never reached the continuation gate";
+
+    auto destroyed = std::make_shared<std::promise<napi_status>>();
+    runtime.Dispatch([destroyed](Napi::Env env) {
+        auto engine = env.Global().Get("_testEngine").As<Napi::Object>();
+        const auto status = Babylon::Plugins::NativeEngineTextureContinuationTestDestroy(env, engine);
+        if (status == napi_ok)
+        {
+            env.Global().Set("_testEngine", env.Undefined());
+        }
+        destroyed->set_value(status);
+    });
+
+    auto destroyedFuture = destroyed->get_future();
+    ASSERT_EQ(destroyedFuture.wait_for(std::chrono::seconds{30}), std::future_status::ready);
+    ASSERT_EQ(destroyedFuture.get(), napi_ok);
+
+    Babylon::Plugins::NativeEngineTextureContinuationTestRelease();
+    EXPECT_TRUE(Babylon::Plugins::NativeEngineTextureContinuationTestWaitForDispatched(30000))
+        << "texture completion was not dispatched after its NativeEngine owner was destroyed";
+}
+#endif
 
 #ifdef HAS_SHADER_COMPILER
 // A program deleted (and submitted) in the same JS turn as createProgramAsync must not be compiled
