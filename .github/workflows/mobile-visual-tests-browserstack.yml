@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   prepare-check:
-    # A fork build still awaiting maintainer approval has not run yet.
+    # A fork build waiting for maintainer approval has no package to test.
     if: >-
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.conclusion != 'action_required'
