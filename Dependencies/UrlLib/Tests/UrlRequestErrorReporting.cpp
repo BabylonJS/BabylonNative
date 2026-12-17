@@ -9,11 +9,13 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <regex>
@@ -27,6 +29,7 @@
 #include <process.h>
 #else
 #include <netinet/in.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -62,6 +65,16 @@ namespace
         ::shutdown(socket, SD_BOTH);
     }
 
+    void ShutdownSendSocket(NativeSocket socket)
+    {
+        ::shutdown(socket, SD_SEND);
+    }
+
+    int SelectDescriptorCount(NativeSocket)
+    {
+        return 0;
+    }
+
     bool EnsureSocketsInitialized()
     {
         static const bool initialized = [] {
@@ -90,6 +103,16 @@ namespace
     void ShutdownSocket(NativeSocket socket)
     {
         ::shutdown(socket, SHUT_RDWR);
+    }
+
+    void ShutdownSendSocket(NativeSocket socket)
+    {
+        ::shutdown(socket, SHUT_WR);
+    }
+
+    int SelectDescriptorCount(NativeSocket socket)
+    {
+        return socket + 1;
     }
 
     bool EnsureSocketsInitialized()
@@ -203,6 +226,181 @@ namespace
 
         NativeSocket m_fd;
         uint16_t m_port;
+    };
+
+    class RespondingServer
+    {
+    public:
+        explicit RespondingServer(std::string response)
+        {
+            if (!EnsureSocketsInitialized())
+            {
+                return;
+            }
+
+            NativeSocket listener = ::socket(AF_INET, SOCK_STREAM, 0);
+            if (listener == InvalidSocket)
+            {
+                return;
+            }
+
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            address.sin_port = 0;
+            SocketLength addressLength = static_cast<SocketLength>(sizeof(address));
+            if (::bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 ||
+                ::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &addressLength) != 0 ||
+                ::listen(listener, 1) != 0)
+            {
+                CloseSocket(listener);
+                return;
+            }
+
+            m_listener = listener;
+            m_port = ntohs(address.sin_port);
+            m_thread = std::thread{[this, response = std::move(response)]() {
+                if (!WaitForReadable(m_listener, std::chrono::steady_clock::now() + SocketTimeout))
+                {
+                    return;
+                }
+
+                NativeSocket connection = ::accept(m_listener, nullptr, nullptr);
+                if (connection == InvalidSocket)
+                {
+                    return;
+                }
+
+                std::string requestHeaders{};
+                char buffer[1024];
+                const auto requestDeadline = std::chrono::steady_clock::now() + SocketTimeout;
+                while (requestHeaders.find("\r\n\r\n") == std::string::npos &&
+                    requestHeaders.size() < MaxRequestHeaderSize)
+                {
+                    if (!WaitForReadable(connection, requestDeadline))
+                    {
+                        CloseSocket(connection);
+                        return;
+                    }
+
+                    const std::size_t remainingCapacity = MaxRequestHeaderSize - requestHeaders.size();
+                    const int receiveCapacity = static_cast<int>(
+                        remainingCapacity < sizeof(buffer) ? remainingCapacity : sizeof(buffer));
+                    const auto received = ::recv(connection, buffer, receiveCapacity, 0);
+                    if (received <= 0)
+                    {
+                        CloseSocket(connection);
+                        return;
+                    }
+                    requestHeaders.append(buffer, static_cast<std::size_t>(received));
+                }
+
+                if (requestHeaders.find("\r\n\r\n") == std::string::npos)
+                {
+                    CloseSocket(connection);
+                    return;
+                }
+
+                std::size_t offset = 0;
+                while (offset < response.size())
+                {
+                    constexpr auto MaxSendSize = static_cast<std::size_t>((std::numeric_limits<int>::max)());
+                    const std::size_t remaining = response.size() - offset;
+                    const int chunkSize = static_cast<int>(remaining > MaxSendSize ? MaxSendSize : remaining);
+                    const auto sent = ::send(connection, response.data() + offset,
+                        chunkSize, 0);
+                    if (sent <= 0)
+                    {
+                        break;
+                    }
+                    offset += static_cast<std::size_t>(sent);
+                }
+
+                ShutdownSendSocket(connection);
+
+                const auto closeDeadline = std::chrono::steady_clock::now() + SocketTimeout;
+                while (WaitForReadable(connection, closeDeadline))
+                {
+                    const auto received = ::recv(connection, buffer, static_cast<int>(sizeof(buffer)), 0);
+                    if (received <= 0)
+                    {
+                        break;
+                    }
+                }
+                CloseSocket(connection);
+            }};
+        }
+
+        RespondingServer(const RespondingServer&) = delete;
+        RespondingServer& operator=(const RespondingServer&) = delete;
+        RespondingServer(RespondingServer&&) = delete;
+        RespondingServer& operator=(RespondingServer&&) = delete;
+
+        ~RespondingServer()
+        {
+            m_stopRequested.store(true, std::memory_order_relaxed);
+            if (m_thread.joinable())
+            {
+                m_thread.join();
+            }
+            if (m_listener != InvalidSocket)
+            {
+                CloseSocket(m_listener);
+            }
+        }
+
+        bool Valid() const
+        {
+            return m_listener != InvalidSocket;
+        }
+
+        std::string Url() const
+        {
+            return "http://127.0.0.1:" + std::to_string(m_port) + "/";
+        }
+
+    private:
+        bool WaitForReadable(NativeSocket socket, std::chrono::steady_clock::time_point deadline) const
+        {
+            while (!m_stopRequested.load(std::memory_order_relaxed))
+            {
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= deadline)
+                {
+                    return false;
+                }
+
+                const auto pollDeadline = now + PollInterval;
+                const auto waitUntil = pollDeadline < deadline ? pollDeadline : deadline;
+                const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(waitUntil - now);
+                timeval timeout{};
+                timeout.tv_sec = static_cast<decltype(timeout.tv_sec)>(remaining.count() / 1'000'000);
+                timeout.tv_usec = static_cast<decltype(timeout.tv_usec)>(remaining.count() % 1'000'000);
+                fd_set readSet;
+                FD_ZERO(&readSet);
+                FD_SET(socket, &readSet);
+
+                const int result = ::select(SelectDescriptorCount(socket), &readSet, nullptr, nullptr, &timeout);
+                if (result > 0)
+                {
+                    return FD_ISSET(socket, &readSet);
+                }
+                if (result < 0)
+                {
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        static constexpr auto SocketTimeout = std::chrono::seconds{5};
+        static constexpr auto PollInterval = std::chrono::milliseconds{50};
+        static constexpr std::size_t MaxRequestHeaderSize = 16 * 1024;
+
+        NativeSocket m_listener{InvalidSocket};
+        uint16_t m_port{0};
+        std::atomic_bool m_stopRequested{false};
+        std::thread m_thread{};
     };
 
     // A loopback TCP server that accepts connections but never responds, so an HTTP request to it
@@ -524,6 +722,22 @@ TEST(UrlRequestErrorReporting, SuccessfulLocalFileReportsNoError)
     EXPECT_TRUE(request.ErrorString().empty()) << request.ErrorString();
     EXPECT_TRUE(request.ErrorSymbol().empty()) << request.ErrorSymbol();
     EXPECT_EQ(request.ErrorCode(), 0);
+}
+
+TEST(UrlRequestErrorReporting, SuccessfulResponseWithoutContentType)
+{
+    RespondingServer server{
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"};
+    ASSERT_TRUE(server.Valid());
+
+    UrlLib::UrlRequest request{};
+    request.Open(UrlLib::UrlMethod::Get, server.Url());
+    request.ResponseType(UrlLib::UrlResponseType::String);
+    ASSERT_TRUE(SendAndWait(request));
+
+    EXPECT_EQ(request.StatusCode(), UrlLib::UrlStatusCode::Ok);
+    EXPECT_EQ(request.ResponseString(), "ok");
+    EXPECT_FALSE(request.GetResponseHeader("content-type").has_value());
 }
 
 TEST(UrlRequestErrorReporting, MissingLocalFileReportsError)
