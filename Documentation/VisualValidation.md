@@ -7,18 +7,20 @@ checked-in PNG from `Apps/Playground/ReferenceImages`. The catalog is
 
 ## Reference provenance
 
-Use the Babylon.js reference for a scene that exists in the Babylon.js visual
-test catalog. Copy it from `tests/validation/ReferenceImages` at a named
-Babylon.js commit or release, and record that revision in the pull request.
-Reference-sync changes must preserve Native-only catalog settings unless their
-change is separately justified.
+Use the reference from the Babylon.js release pinned by
+`Apps/package-lock.json` for a scene that exists in the Babylon.js visual test
+catalog. At that release, copy it from
+`packages/tools/tests/test/visualization/ReferenceImages`, and record the
+release in the pull request. Reference-sync changes must preserve Native-only
+catalog settings unless their change is separately justified.
 
 A Native-specific reference is acceptable only when the test has no Babylon.js
 reference or intentionally validates Native-only output, such as a Native-only
 scene or capture size. Record the scene revision, Babylon Native commit,
 graphics API, platform, JavaScript engine, dimensions, and the reason a
-Babylon.js reference cannot be used. A locally generated image must not replace
-the Babylon.js reference merely because Native misses it.
+Babylon.js reference cannot be used, with a public tracking issue. A locally
+generated image must not replace the pinned Babylon.js reference merely because
+Native misses it.
 
 ## Scene selection and exclusions
 
@@ -42,11 +44,12 @@ tests; keep it excluded and track the state leak or ordering dependency.
 
 ## Comparison and tolerance
 
-For each pixel, the runner compares red, green, and blue channels. A pixel is
-different when any channel's absolute difference is greater than or equal to
-`threshold`. The default threshold is 25 on the 0-255 channel scale. The test
-fails when the percentage of different pixels is greater than `errorRatio`;
-the default error ratio is 2.5 percent.
+For each pixel, the runner compares red, green, and blue channels. A channel
+matches only when its absolute difference is strictly less than `threshold`;
+therefore, a pixel is different when any channel's difference is greater than
+or equal to `threshold`. The default threshold is 25 on the 0-255 channel
+scale. The test fails when the percentage of different pixels is greater than
+`errorRatio`; the default error ratio is 2.5 percent.
 
 Never raise `threshold` or `errorRatio` to make a newly failing test pass.
 First verify the reference provenance, inspect the rendered and error images,
@@ -66,6 +69,35 @@ include:
   removed; and
 - the smallest value that covers the measured stable result, plus a tracking
   issue when the override represents a gap.
+
+### Local regression demonstration
+
+The following check demonstrates that a visible change fails without changing
+the default threshold or error ratio. Build the Win32 x64 V8/D3D11 Playground,
+then run these three scenes from the directory containing `Playground.exe`.
+Indices 20-22 are `Visibility`, `Edges`, and `Outline` in the current catalog;
+use `Playground.exe --list` to confirm them after a catalog sync.
+
+```powershell
+.\Playground.exe --headless --test-timeout=120 --test-index=20,21,22 app:///Scripts/validation_native.js
+```
+
+The baseline result is `ran=3 passed=3 failed=0`. In the built copy of
+`Scripts/validation_native.js` only, temporarily add this at the start of
+`processCurrentScene`:
+
+```javascript
+if (test.title === "Visibility") {
+    currentScene.clearColor = new BABYLON.Color4(1, 0, 1, 1);
+}
+```
+
+Re-run the same command. At the defaults (`threshold=25`,
+`errorRatio=2.5`), `Visibility` fails with 154694 of 240000 pixels different
+(64.456%), while `Edges` passes with 53 pixels different (0.022%) and
+`Outline` has no difference. The summary is
+`ran=3 passed=2 failed=1`. Do not commit the temporary change; restore the
+built script or delete the build directory.
 
 ## Reviewing reference updates
 
