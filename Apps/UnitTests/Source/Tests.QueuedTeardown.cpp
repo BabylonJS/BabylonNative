@@ -155,14 +155,15 @@ TEST(QueuedTeardown, AppRuntimeDropsDispatchQueuedBehindRunningCallback)
 #endif
 }
 
-TEST(QueuedTeardown, NativeEngineCancelsRequestAnimationFrameQueuedForNextFrame)
+TEST(QueuedTeardown, NativeEngineDisposeCancelsRequestAnimationFrameQueuedForNextFrame)
 {
     Watchdog watchdog{};
     Babylon::Graphics::Device device{g_deviceConfig};
     device.StartRenderingCurrentFrame();
     bool frameOpen{true};
 
-    std::atomic_size_t callbackCount{};
+    std::atomic_size_t controlCallbackCount{};
+    std::atomic_size_t disposedCallbackCount{};
     auto scheduled = std::make_shared<std::promise<void>>();
     auto runtime = std::make_unique<Babylon::AppRuntime>();
     const auto finishFrame = gsl::finally([&] {
@@ -172,24 +173,35 @@ TEST(QueuedTeardown, NativeEngineCancelsRequestAnimationFrameQueuedForNextFrame)
         }
     });
 
-    runtime->Dispatch([&device, scheduled, &callbackCount](Napi::Env env) {
+    runtime->Dispatch([&device, scheduled, &controlCallbackCount, &disposedCallbackCount](Napi::Env env) {
         device.AddToJavaScript(env);
         Babylon::Plugins::NativeEngine::Initialize(env);
-        auto engine = env.Global().Get("_native").As<Napi::Object>().Get("Engine").As<Napi::Function>().New({});
-        engine.Get("requestAnimationFrame").As<Napi::Function>().Call(engine, {Napi::Function::New(env, [&callbackCount](const Napi::CallbackInfo&) {
-            ++callbackCount;
+        const auto engineConstructor = env.Global().Get("_native").As<Napi::Object>().Get("Engine").As<Napi::Function>();
+        auto controlEngine = engineConstructor.New({});
+        auto disposedEngine = engineConstructor.New({});
+        controlEngine.Get("requestAnimationFrame").As<Napi::Function>().Call(controlEngine, {Napi::Function::New(env, [&controlCallbackCount](const Napi::CallbackInfo&) {
+            ++controlCallbackCount;
         })});
-        env.Global().Set("queuedTeardownEngine", engine);
+        disposedEngine.Get("requestAnimationFrame").As<Napi::Function>().Call(disposedEngine, {Napi::Function::New(env, [&disposedCallbackCount](const Napi::CallbackInfo&) {
+            ++disposedCallbackCount;
+        })});
+        disposedEngine.Get("dispose").As<Napi::Function>().Call(disposedEngine, {});
+        env.Global().Set("queuedTeardownControlEngine", controlEngine);
+        env.Global().Set("queuedTeardownDisposedEngine", disposedEngine);
         scheduled->set_value();
     });
     ASSERT_EQ(scheduled->get_future().wait_for(10s), std::future_status::ready);
 
     device.FinishRenderingCurrentFrame();
     frameOpen = false;
-    DestroyRuntime(runtime);
+    device.StartRenderingCurrentFrame();
+    frameOpen = true;
+    device.FinishRenderingCurrentFrame();
+    frameOpen = false;
 
-    device.DisableRendering();
-    EXPECT_EQ(callbackCount.load(), 0u) << "requestAnimationFrame callback ran after NativeEngine teardown";
+    EXPECT_EQ(controlCallbackCount.load(), 1u) << "requestAnimationFrame control did not run";
+    EXPECT_EQ(disposedCallbackCount.load(), 0u) << "requestAnimationFrame callback ran after NativeEngine disposal";
+    DestroyRuntime(runtime);
 }
 
 TEST(QueuedTeardown, DeviceDestructionCancelsPendingTextureReadback)
@@ -212,6 +224,7 @@ TEST(QueuedTeardown, DeviceDestructionCancelsPendingTextureReadback)
             [completed](const arcana::expected<void, std::exception_ptr>& result) {
                 completed->set_value(result.has_error() ? result.error() : nullptr);
             });
+    bgfx::destroy(texture);
     ASSERT_EQ(Babylon::Graphics::DeviceImplTestAccess::PendingReadbacks(*device), 1u);
 
     device.reset();
