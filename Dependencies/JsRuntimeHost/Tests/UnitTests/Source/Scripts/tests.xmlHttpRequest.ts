@@ -185,6 +185,19 @@ describe("XMLHTTPRequest", function () {
         expect(() => xhr.responseText).to.throw().with.property("name", "InvalidStateError");
     });
 
+    it("should parse and cache primitive JSON responses", async function () {
+        for (const [source, expected] of [["null", null], ["42", 42], ["true", true], ["\"value\"", "value"]]) {
+            const url = URL.createObjectURL(new Blob([source], { type: "application/json" }));
+            try {
+                const xhr = await createRequest("GET", url, undefined, "json");
+                expect(xhr.response, source).to.equal(expected);
+                expect(xhr.response, source).to.equal(expected);
+            } finally {
+                URL.revokeObjectURL(url);
+            }
+        }
+    });
+
     it("should make abort before send inert", function () {
         const xhr = new XMLHttpRequest();
         const events = recordEvents(xhr, ["readystatechange", "abort", "loadend"]);
@@ -325,6 +338,54 @@ describe("XMLHTTPRequest", function () {
         await complete;
 
         expect(events).to.eql(["load:4", "loadend:0"]);
+        expect(xhr.readyState).to.equal(XMLHttpRequest.UNSENT);
+    });
+
+    it("should abort a replacement request started from a load handler", async function () {
+        const xhr = new XMLHttpRequest();
+        const events: string[] = [];
+        let replacementStarted = false;
+        let staleRequestCount = 0;
+        let finish: () => void;
+        const settled = new Promise<void>((resolve, reject) => {
+            const guard = setTimeout(() => reject(new Error("Replacement request did not settle within 10s")), 10000);
+            finish = () => {
+                clearTimeout(guard);
+                resolve();
+            };
+        });
+
+        xhr.addEventListener("__jsRuntimeHostStaleRequestSettled", () => {
+            if (++staleRequestCount === 2) {
+                finish();
+            }
+        });
+        xhr.addEventListener("load", () => {
+            if (!replacementStarted) {
+                events.push("initial-load");
+                replacementStarted = true;
+                xhr.open("GET", "app:///Assets/Halo_Believe.ply");
+                xhr.send();
+                xhr.abort();
+            } else {
+                events.push("replacement-load");
+                finish();
+            }
+        });
+        xhr.addEventListener("error", () => {
+            if (replacementStarted) {
+                events.push("replacement-error");
+                finish();
+            }
+        });
+        xhr.addEventListener("abort", () => events.push("abort"));
+        xhr.addEventListener("loadend", () => events.push("loadend"));
+
+        xhr.open("GET", "app:///Assets/symlink_target.js");
+        xhr.send();
+        await settled;
+
+        expect(events).to.eql(["initial-load", "abort", "loadend"]);
         expect(xhr.readyState).to.equal(XMLHttpRequest.UNSENT);
     });
 

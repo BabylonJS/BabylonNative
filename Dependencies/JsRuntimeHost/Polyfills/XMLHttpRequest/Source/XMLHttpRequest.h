@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -55,18 +56,19 @@ namespace Babylon::Polyfills::Internal
         void Open(const Napi::CallbackInfo& info);
         void Send(const Napi::CallbackInfo& info);
 
-        void SetReadyState(ReadyState readyState);
-        void RaiseEvent(const char* eventType);
+        void SetReadyState(const Napi::Object& target, ReadyState readyState);
+        void RaiseEvent(const Napi::Object& target, const char* eventType);
+        Napi::Array GetEventListenerStore(const Napi::Object& target);
         std::shared_ptr<UrlLib::UrlRequest> CreateRequest() const;
 
         struct EventListener
         {
-            explicit EventListener(const Napi::Function& callback)
-                : Callback{Napi::Persistent(callback)}
+            explicit EventListener(uint32_t id)
+                : Id{id}
             {
             }
 
-            Napi::FunctionReference Callback;
+            uint32_t Id;
             bool Active{true};
         };
 
@@ -75,13 +77,14 @@ namespace Babylon::Polyfills::Internal
         XMLHttpResponseType m_responseType{XMLHttpResponseType::Text};
         JsRuntimeScheduler m_runtimeScheduler;
         Napi::FunctionReference m_parseJson;
-        Napi::Reference<Napi::Value> m_jsonResponse;
+        Napi::ObjectReference m_jsonResponse;
         ReadyState m_readyState{ReadyState::Unsent};
         uint32_t m_statusCode{};
         std::string m_statusText{};
         uint64_t m_sendId{};
         bool m_sendActive{};
-        bool m_dispatchingTerminalEvent{};
+        std::optional<uint64_t> m_terminalEventSendId{};
+        uint32_t m_nextEventListenerId{};
         std::unordered_map<std::string, std::vector<std::shared_ptr<EventListener>>> m_eventListeners;
     };
 }

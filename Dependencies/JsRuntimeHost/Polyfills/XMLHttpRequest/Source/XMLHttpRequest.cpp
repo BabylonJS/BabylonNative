@@ -106,6 +106,7 @@ namespace Babylon::Polyfills::Internal
         }
 
         constexpr const char* JSON_PARSER_NAME = "__jsRuntimeHostParseXHRJson";
+        constexpr const char* EVENT_LISTENER_STORE_NAME = "__jsRuntimeHostXMLHttpRequestEventListeners";
     }
 
     void XMLHttpRequest::Initialize(Napi::Env env)
@@ -161,6 +162,7 @@ namespace Babylon::Polyfills::Internal
         // XHR performs the UTF-8 decode itself so it can remove a BOM exactly once. Some UrlLib
         // string backends return raw bytes while Windows HTTP and UWP files return decoded text.
         m_request->ResponseType(UrlLib::UrlResponseType::Buffer);
+        info.This().As<Napi::Object>().DefineProperty(Napi::PropertyDescriptor::Value(EVENT_LISTENER_STORE_NAME, Napi::Array::New(info.Env()), napi_default));
     }
 
     Napi::Value XMLHttpRequest::GetReadyState(const Napi::CallbackInfo&)
@@ -191,9 +193,11 @@ namespace Babylon::Polyfills::Internal
 
         if (m_jsonResponse.IsEmpty())
         {
-            m_jsonResponse = Napi::Persistent(m_parseJson.Value().Call({response}));
+            Napi::Object responseCache{Napi::Array::New(Env(), 1)};
+            responseCache.Set(0u, m_parseJson.Value().Call({response}));
+            m_jsonResponse = Napi::Persistent(responseCache);
         }
-        return m_jsonResponse.Value();
+        return m_jsonResponse.Value().Get(0u);
     }
 
     Napi::Value XMLHttpRequest::GetResponseText(const Napi::CallbackInfo&)
@@ -339,32 +343,39 @@ namespace Babylon::Polyfills::Internal
     {
         const std::string eventType = info[0].As<Napi::String>().Utf8Value();
         const Napi::Function eventHandler = info[1].As<Napi::Function>();
+        auto eventListenerStore = GetEventListenerStore(info.This().As<Napi::Object>());
 
         const auto& eventListeners = m_eventListeners[eventType];
         for (const auto& listener : eventListeners)
         {
-            if (listener->Active && listener->Callback.Value() == eventHandler)
+            const auto callback = eventListenerStore.Get(listener->Id);
+            if (listener->Active && callback.IsFunction() && callback.As<Napi::Function>() == eventHandler)
             {
                 return;
             }
         }
 
-        m_eventListeners[eventType].push_back(std::make_shared<EventListener>(eventHandler));
+        auto listener = std::make_shared<EventListener>(m_nextEventListenerId++);
+        eventListenerStore.Set(listener->Id, eventHandler);
+        m_eventListeners[eventType].push_back(std::move(listener));
     }
 
     void XMLHttpRequest::RemoveEventListener(const Napi::CallbackInfo& info)
     {
         const std::string eventType = info[0].As<Napi::String>().Utf8Value();
         const Napi::Function eventHandler = info[1].As<Napi::Function>();
+        auto eventListenerStore = GetEventListenerStore(info.This().As<Napi::Object>());
         const auto itType = m_eventListeners.find(eventType);
         if (itType != m_eventListeners.end())
         {
             auto& eventListeners = itType->second;
             for (auto it = eventListeners.begin(); it != eventListeners.end(); ++it)
             {
-                if ((*it)->Active && (*it)->Callback.Value() == eventHandler)
+                const auto callback = eventListenerStore.Get((*it)->Id);
+                if ((*it)->Active && callback.IsFunction() && callback.As<Napi::Function>() == eventHandler)
                 {
                     (*it)->Active = false;
+                    eventListenerStore.Delete((*it)->Id);
                     eventListeners.erase(it);
                     break;
                 }
@@ -372,7 +383,7 @@ namespace Babylon::Polyfills::Internal
         }
     }
 
-    void XMLHttpRequest::Abort(const Napi::CallbackInfo&)
+    void XMLHttpRequest::Abort(const Napi::CallbackInfo& info)
     {
         if (!m_sendActive && m_readyState != ReadyState::Done)
         {
@@ -380,7 +391,8 @@ namespace Babylon::Polyfills::Internal
         }
 
         auto request = CreateRequest();
-        const auto abortedSendId = m_dispatchingTerminalEvent ? m_sendId : ++m_sendId;
+        const bool abortingTerminalSend = m_terminalEventSendId && *m_terminalEventSendId == m_sendId;
+        const auto abortedSendId = abortingTerminalSend ? m_sendId : ++m_sendId;
         m_statusCode = 0;
         m_statusText.clear();
         m_jsonResponse.Reset();
@@ -396,17 +408,18 @@ namespace Babylon::Polyfills::Internal
         m_request->Abort();
         m_request = std::move(request);
 
-        SetReadyState(ReadyState::Done);
+        const auto target = info.This().As<Napi::Object>();
+        SetReadyState(target, ReadyState::Done);
         if (m_sendId != abortedSendId)
         {
             return;
         }
-        RaiseEvent(EventType::Abort);
+        RaiseEvent(target, EventType::Abort);
         if (m_sendId != abortedSendId)
         {
             return;
         }
-        RaiseEvent(EventType::LoadEnd);
+        RaiseEvent(target, EventType::LoadEnd);
         if (m_sendId == abortedSendId)
         {
             m_readyState = ReadyState::Unsent;
@@ -450,7 +463,7 @@ namespace Babylon::Polyfills::Internal
 
         if (m_readyState != ReadyState::Opened)
         {
-            SetReadyState(ReadyState::Opened);
+            SetReadyState(info.This().As<Napi::Object>(), ReadyState::Opened);
         }
     }
 
@@ -534,7 +547,7 @@ namespace Babylon::Polyfills::Internal
                     if (sendId != m_sendId)
                     {
 #ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
-                        RaiseEvent(EventType::StaleRequestSettled);
+                        RaiseEvent(self.Value(), EventType::StaleRequestSettled);
 #endif
                         return;
                     }
@@ -547,49 +560,49 @@ namespace Babylon::Polyfills::Internal
                     const bool failed = result.has_error() || statusCode == 0;
                     m_statusCode = failed ? 0 : statusCode;
                     m_statusText = failed ? "" : std::string{request->StatusText()};
-                    SetReadyState(ReadyState::Done);
+                    SetReadyState(self.Value(), ReadyState::Done);
                     if (sendId != m_sendId)
                     {
 #ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
-                        RaiseEvent(EventType::StaleRequestSettled);
+                        RaiseEvent(self.Value(), EventType::StaleRequestSettled);
 #endif
                         return;
                     }
-                    m_dispatchingTerminalEvent = true;
+                    m_terminalEventSendId = sendId;
                     {
                         const auto resetTerminalEvent = gsl::finally([this] {
-                            m_dispatchingTerminalEvent = false;
+                            m_terminalEventSendId.reset();
                         });
                         if (failed)
                         {
-                            RaiseEvent(EventType::Error);
+                            RaiseEvent(self.Value(), EventType::Error);
                         }
                         else
                         {
-                            RaiseEvent(EventType::Load);
+                            RaiseEvent(self.Value(), EventType::Load);
                         }
                     }
                     if (sendId == m_sendId)
                     {
-                        RaiseEvent(EventType::LoadEnd);
+                        RaiseEvent(self.Value(), EventType::LoadEnd);
                     }
 #ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
                     else
                     {
-                        RaiseEvent(EventType::StaleRequestSettled);
+                        RaiseEvent(self.Value(), EventType::StaleRequestSettled);
                     }
 #endif
                 });
             });
     }
 
-    void XMLHttpRequest::SetReadyState(ReadyState readyState)
+    void XMLHttpRequest::SetReadyState(const Napi::Object& target, ReadyState readyState)
     {
         m_readyState = readyState;
-        RaiseEvent(EventType::ReadyStateChange);
+        RaiseEvent(target, EventType::ReadyStateChange);
     }
 
-    void XMLHttpRequest::RaiseEvent(const char* eventType)
+    void XMLHttpRequest::RaiseEvent(const Napi::Object& target, const char* eventType)
     {
         std::string traceName = (std::ostringstream{} << "XMLHttpRequest::RaiseEvent [" << eventType << "] [" << m_url << "]").str();
         arcana::trace_region raiseEventRegion{traceName.c_str()};
@@ -604,10 +617,18 @@ namespace Babylon::Polyfills::Internal
         {
             if (listener->Active)
             {
-                auto callback = Napi::Persistent(listener->Callback.Value());
-                callback.Call({});
+                auto callback = GetEventListenerStore(target).Get(listener->Id);
+                if (callback.IsFunction())
+                {
+                    callback.As<Napi::Function>().Call({});
+                }
             }
         }
+    }
+
+    Napi::Array XMLHttpRequest::GetEventListenerStore(const Napi::Object& target)
+    {
+        return target.Get(EVENT_LISTENER_STORE_NAME).As<Napi::Array>();
     }
 
     std::shared_ptr<UrlLib::UrlRequest> XMLHttpRequest::CreateRequest() const
