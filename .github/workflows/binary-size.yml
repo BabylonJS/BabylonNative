@@ -21,6 +21,7 @@ on:
         required: false
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -402,12 +403,65 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Download size reports
-        continue-on-error: true
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/test-binary-size-comment.py
+            .github/workflows/binary-size-comment.yml
+          sparse-checkout-cone-mode: false
+
+      - name: Test privileged comment validation
+        run: python3 .github/scripts/test-binary-size-comment.py --work-dir "$RUNNER_TEMP/binary-size-comment-test"
+
+      - name: Find available size reports
+        id: reports
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+            > "$RUNNER_TEMP/artifacts.json"
+          python3 - "$RUNNER_TEMP/artifacts.json" "$GITHUB_OUTPUT" <<'PY'
+          import json
+          import sys
+
+          expected = ("binary-size", "binary-size-android-arm64", "binary-size-linux-x64")
+          with open(sys.argv[1], encoding="utf-8") as source:
+              response = json.load(source)
+          artifacts = response.get("artifacts")
+          if response.get("total_count", 0) > 100 or not isinstance(artifacts, list):
+              raise SystemExit("The workflow artifact list is invalid.")
+          names = [artifact.get("name") for artifact in artifacts if isinstance(artifact, dict) and artifact.get("expired") is False]
+          with open(sys.argv[2], "a", encoding="utf-8") as output:
+              for name in expected:
+                  count = names.count(name)
+                  if count > 1:
+                      raise SystemExit(f"The workflow has more than one {name} artifact.")
+                  output.write(f"{name}={'true' if count == 1 else 'false'}\n")
+          PY
+
+      - name: Download Win32 size report
+        if: steps.reports.outputs['binary-size'] == 'true'
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          pattern: binary-size*
-          path: ${{ runner.temp }}/binary-size-reports
+          name: binary-size
+          path: ${{ runner.temp }}/binary-size-reports/binary-size
+
+      - name: Download Android size report
+        if: steps.reports.outputs['binary-size-android-arm64'] == 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: binary-size-android-arm64
+          path: ${{ runner.temp }}/binary-size-reports/binary-size-android-arm64
+
+      - name: Download Linux size report
+        if: steps.reports.outputs['binary-size-linux-x64'] == 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: binary-size-linux-x64
+          path: ${{ runner.temp }}/binary-size-reports/binary-size-linux-x64
 
       - name: Assemble comment data
         shell: pwsh

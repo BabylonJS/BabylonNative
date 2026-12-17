@@ -69,6 +69,9 @@ Linux CI configurations turn on `BX_CONFIG_DEBUG` and `BABYLON_DEBUG_TRACE`, so 
 their deltas rather than the absolute sizes. The Win32 and Android jobs can also be run
 manually (`workflow_dispatch`) to compare any two commits; Linux and the comment-data
 job run only for pull requests, and manual runs do not post pull-request comments.
+The comment-data job lists the current run's artifacts, downloads each available fixed
+report name into its own directory, and fails if a listed download fails; configurations
+that did not produce an artifact remain omitted without hiding successful partial data.
 
 The comment workflow has `pull-requests: write`, but never checks out or executes pull
 request code. Its other permission is `actions: read`. It downloads only the exact
@@ -88,6 +91,9 @@ by a trusted inline script. The workflow updates only a marker comment owned by
 the NDK compiler and verifies that case-distinct ELF symbol labels remain separate in
 the rendered report. `.github/scripts/test-binary-size-linux.ps1` verifies
 extensionless ELF reporting with GNU binutils and runs in the Linux size job.
+`.github/scripts/test-binary-size-comment.py` extracts the privileged workflow's inline
+validators and runs malformed ZIP, strict schema, stale pull-request and sticky-comment
+fixtures in the unprivileged comment-data job.
 
 Hermes jobs free disk space before building by removing unused hosted-runner
 toolchains through `.github/scripts/free-disk-space.ps1`. This applies to
