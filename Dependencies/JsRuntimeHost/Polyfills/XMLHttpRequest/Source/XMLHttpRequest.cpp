@@ -244,6 +244,12 @@ namespace Babylon::Polyfills::Internal
         {
             throw Napi::TypeError::New(Env(), "XMLHttpRequest responseType must be a string");
         }
+        if (m_readyState == ReadyState::Done)
+        {
+            auto error = Napi::Error::New(Env(), "responseType cannot be changed after XMLHttpRequest completes");
+            error.Value().Set("name", "InvalidStateError");
+            throw error;
+        }
 
         m_responseType = ResponseType::StringToEnum(value.As<Napi::String>().Utf8Value());
     }
@@ -452,7 +458,9 @@ namespace Babylon::Polyfills::Internal
     {
         if (m_readyState != ReadyState::Opened || m_sendActive)
         {
-            throw Napi::Error::New(info.Env(), "XMLHttpRequest must be opened before it can be sent");
+            auto error = Napi::Error::New(info.Env(), "XMLHttpRequest must be opened before it can be sent");
+            error.Value().Set("name", "InvalidStateError");
+            throw error;
         }
 
         if (info.Length() > 0)

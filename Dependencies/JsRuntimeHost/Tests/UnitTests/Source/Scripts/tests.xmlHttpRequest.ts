@@ -235,7 +235,7 @@ describe("XMLHTTPRequest", function () {
         const xhr = new XMLHttpRequest();
         xhr.open("GET", "app:///Assets/Halo_Believe.ply");
         xhr.send();
-        expect(() => xhr.send()).to.throw();
+        expect(() => xhr.send()).to.throw().with.property("name", "InvalidStateError");
         xhr.abort();
     });
 
@@ -245,6 +245,11 @@ describe("XMLHTTPRequest", function () {
         xhr.send();
         expect(() => { xhr.responseType = "arraybuffer"; }).not.to.throw();
         xhr.abort();
+    });
+
+    it("should reject changing responseType after completion", async function () {
+        const xhr = await createRequest("GET", "app:///Assets/symlink_target.js");
+        expect(() => { xhr.responseType = "arraybuffer"; }).to.throw().with.property("name", "InvalidStateError");
     });
 
     it("should cancel an active send when reopened without dispatching stale events", async function () {
