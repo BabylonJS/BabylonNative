@@ -61,6 +61,19 @@ namespace
         return true;
     }
 
+    // Accepts "WIDTHxHEIGHT", e.g. "1280x720", each from 1 to 16384.
+    bool ParseWindowSize(std::string_view spec, int& width, int& height)
+    {
+        const size_t x = spec.find_first_of("xX");
+        if (x == std::string_view::npos)
+        {
+            return false;
+        }
+        constexpr int maxSize = 16384;
+        return ParseIntStrict(spec.substr(0, x), width) && ParseIntStrict(spec.substr(x + 1), height) &&
+               width >= 1 && width <= maxSize && height >= 1 && height <= maxSize;
+    }
+
     // Accepts: "3", "3,5,7", "3-6", "3,5-7,9".
     bool ParseIndexList(std::string_view spec, std::vector<int>& out, std::string& err)
     {
@@ -210,6 +223,23 @@ namespace
         FlagSpec{"--perf-trace", "", FlagKind::ValueRequired, "LEVEL",
             "Set Babylon::PerfTrace level (None/Log).", "",
             [](PlaygroundOptions& o, std::string_view value, std::string&) { o.PerfTrace = std::string{value}; }},
+
+        FlagSpec{"--window-size", "", FlagKind::ValueRequired, "WxH",
+            "Size of the window's client area (the",
+            "                              render surface), e.g. 1280x720: pixels,\n"
+            "                              points on macOS. Applies to the X11,\n"
+            "                              Win32 and headless macOS Playgrounds.\n",
+            [](PlaygroundOptions& o, std::string_view value, std::string& err) {
+                int width = 0;
+                int height = 0;
+                if (!ParseWindowSize(value, width, height))
+                {
+                    err = "invalid --window-size value (expected WIDTHxHEIGHT, each 1-16384): '" + std::string{value} + "'";
+                    return;
+                }
+                o.WindowWidth = width;
+                o.WindowHeight = height;
+            }},
 
         FlagSpec{"--capture", "", FlagKind::ValueRequired, "N",
             "Trigger RenderDoc capture on the Nth",

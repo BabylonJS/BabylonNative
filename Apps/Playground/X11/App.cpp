@@ -111,8 +111,8 @@ int main(int _argc, const char* const* _argv)
     int32_t depth  = DefaultDepth(display, screen);
     Visual* visual = DefaultVisual(display, screen);
     Window root   = RootWindow(display, screen);
-    const int width = 600;
-    const int height = 400;
+    const int width = options.WindowWidth.value_or(600);
+    const int height = options.WindowHeight.value_or(400);
 
     XSetWindowAttributes windowAttrs;
     windowAttrs.background_pixel = 0;

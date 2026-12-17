@@ -34,6 +34,12 @@ struct PlaygroundOptions
     // logging (see --test-timeout).
     std::optional<int> TestTimeoutSeconds;
 
+    // The window's client area (the render surface) in pixels, points on
+    // macOS (see --window-size). Both are set or neither is; unset, each
+    // Playground keeps its own default size.
+    std::optional<int> WindowWidth;
+    std::optional<int> WindowHeight;
+
     std::vector<std::string> TestFilters;
     std::vector<int> TestIndices;
 
