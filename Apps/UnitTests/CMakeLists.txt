@@ -115,7 +115,9 @@ if(GRAPHICS_API STREQUAL "Metal")
 endif()
 
 if(APPLE)
-    set(SOURCES ${SOURCES} "Source/App.Apple.mm")
+    set(SOURCES ${SOURCES}
+        "Source/App.Apple.mm"
+        "Source/ProcessMemory.Apple.cpp")
     if(BABYLON_NATIVE_TESTS_USE_NOOP_METAL_DEVICE)
         set(ADDITIONAL_COMPILE_DEFINITIONS
             PRIVATE USE_NOOP_METAL_DEVICE
@@ -128,10 +130,13 @@ if(APPLE)
     find_library(JAVASCRIPTCORE_LIBRARY JavaScriptCore)
     set(ADDITIONAL_LIBRARIES PRIVATE ${JAVASCRIPTCORE_LIBRARY})
 elseif(UNIX AND NOT ANDROID)
-    set(SOURCES ${SOURCES} "Source/App.X11.cpp")
+    set(SOURCES ${SOURCES}
+        "Source/App.X11.cpp"
+        "Source/ProcessMemory.Linux.cpp")
 elseif(WIN32)
     set(SOURCES ${SOURCES}
         "Source/App.Win32.cpp"
+        "Source/ProcessMemory.Win32.cpp"
         "Source/RenderDoc.h"
         "Source/RenderDoc.cpp")
     set(ADDITIONAL_COMPILE_DEFINITIONS ${ADDITIONAL_COMPILE_DEFINITIONS} PRIVATE HAS_RENDERDOC)
@@ -168,6 +173,10 @@ target_link_libraries(UnitTests
     PRIVATE bimg_encode
     PRIVATE bimg
     ${ADDITIONAL_LIBRARIES})
+
+if(WIN32)
+    target_link_libraries(UnitTests PRIVATE psapi)
+endif()
 
 target_compile_definitions(UnitTests PRIVATE ${ADDITIONAL_COMPILE_DEFINITIONS})
 
