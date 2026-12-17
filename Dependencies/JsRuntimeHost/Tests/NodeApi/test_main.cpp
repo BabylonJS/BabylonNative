@@ -144,7 +144,7 @@ class NodeApiTestFixture : public TestFixtureBase {
         "garbage collection, when a result reference is requested";
     static constexpr Exclusion kExclusions[] = {
         {"test_date/",
-         kChakra || kJavaScriptCore,
+         kChakra,
          "the engine has no napi_create_date, napi_is_date or "
          "napi_get_date_value",
          kEngineIssue},
