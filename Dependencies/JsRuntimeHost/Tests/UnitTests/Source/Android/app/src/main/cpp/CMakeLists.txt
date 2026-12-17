@@ -9,6 +9,7 @@ get_filename_component(UNIT_TESTS_DIR "${CMAKE_CURRENT_LIST_DIR}/../../../../../
 get_filename_component(TESTS_DIR "${UNIT_TESTS_DIR}/.." ABSOLUTE)
 get_filename_component(REPO_ROOT_DIR "${TESTS_DIR}/.." ABSOLUTE)
 get_filename_component(BABYLON_NATIVE_DIR "${REPO_ROOT_DIR}/../.." ABSOLUTE)
+set(FOUNDATION_DIR "${REPO_ROOT_DIR}/Core/Foundation")
 
 if(UNIT_TEST_COMPONENT STREQUAL "UrlLib")
     set(URLLIB_TESTS ON CACHE BOOL "" FORCE)
@@ -16,7 +17,14 @@ if(UNIT_TEST_COMPONENT STREQUAL "UrlLib")
         "${BABYLON_NATIVE_DIR}/Dependencies/UrlLib"
         "${CMAKE_CURRENT_BINARY_DIR}/UrlLib")
 
-    add_library(UnitTestsJNI SHARED JNI.UrlLib.cpp)
+    add_library(UnitTestsJNI SHARED
+        JNI.UrlLib.cpp
+        "${FOUNDATION_DIR}/Source/StandardStreamLogger.cpp"
+        "${FOUNDATION_DIR}/Source/StandardStreamLogger_Android.cpp")
+    target_include_directories(UnitTestsJNI PRIVATE
+        "${FOUNDATION_DIR}/Include"
+        "${FOUNDATION_DIR}/Include/Babylon"
+        "${FOUNDATION_DIR}/Source")
     target_link_libraries(UnitTestsJNI
         PRIVATE log
         PRIVATE AndroidExtensions

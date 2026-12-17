@@ -1,5 +1,6 @@
 #include <AndroidExtensions/Globals.h>
 
+#include <Babylon/StandardStreamLogger.h>
 #include <android/log.h>
 #include <gtest/gtest.h>
 #include <jni.h>
@@ -35,12 +36,27 @@ Java_com_jsruntimehost_unittests_Native_javaScriptTests(JNIEnv* env, jclass, job
 
     SetTemporaryDirectory(env, context);
     android::global::Initialize(javaVM, context);
+    if (!Babylon::StandardStreamLogger::Start())
+    {
+        __android_log_write(ANDROID_LOG_ERROR, "UrlLibTests", "Failed to start standard-stream forwarding.");
+        return -1;
+    }
+
     testing::InitGoogleTest();
     const int testCount{testing::UnitTest::GetInstance()->total_test_count()};
     __android_log_print(ANDROID_LOG_INFO, "UrlLibTests", "Running %d tests", testCount);
     if (testCount == 0)
     {
+        (void)Babylon::StandardStreamLogger::Stop();
         return -1;
     }
-    return RUN_ALL_TESTS();
+
+    const int testResult{RUN_ALL_TESTS()};
+    const bool loggerStopped{Babylon::StandardStreamLogger::Stop()};
+    if (!loggerStopped)
+    {
+        __android_log_write(
+            ANDROID_LOG_ERROR, "UrlLibTests", "Failed to stop standard-stream forwarding.");
+    }
+    return loggerStopped ? testResult : -1;
 }
