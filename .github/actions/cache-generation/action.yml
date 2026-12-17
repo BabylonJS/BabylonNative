@@ -1,0 +1,18 @@
+name: Cache generation
+description: Selects the UTC ISO week used for bounded rolling caches.
+
+outputs:
+  value:
+    description: UTC ISO year and week.
+    value: ${{ steps.generation.outputs.value }}
+
+runs:
+  using: composite
+  steps:
+    - id: generation
+      shell: pwsh
+      run: |
+        $now = [DateTime]::UtcNow
+        $year = [Globalization.ISOWeek]::GetYear($now)
+        $week = [Globalization.ISOWeek]::GetWeekOfYear($now)
+        "value=$year-W$($week.ToString('00'))" >> $env:GITHUB_OUTPUT

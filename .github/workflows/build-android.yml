@@ -63,22 +63,11 @@ jobs:
             brew install ccache
           fi
 
-      # Compiler cache. PRs only restore (they can read the cache saved by master pushes);
-      # only master pushes save, so PR runs don't churn the repository cache quota.
-      - name: Restore ccache
-        id: ccache
-        uses: actions/cache/restore@v5
-        with:
-          path: ${{ github.workspace }}/.ccache
-          key: ccache-android-${{ runner.os }}-${{ inputs.js-engine }}-${{ github.sha }}
-          restore-keys: |
-            ccache-android-${{ runner.os }}-${{ inputs.js-engine }}-
-
       # Gradle dependency cache (Android Gradle plugin and Maven artifacts), to reduce how often
       # the build downloads from Maven Central and hits its rate limit (#2183). Dependencies don't
       # depend on the JavaScript engine, so all Android jobs share one cache. The key includes the
-      # wrapper properties, since a Gradle upgrade can change the cache's metadata format. Same
-      # policy as ccache: PRs only restore.
+      # wrapper properties, since a Gradle upgrade can change the cache's metadata format. PRs only
+      # restore; only master pushes save.
       - name: Restore Gradle dependencies
         id: gradle-cache
         uses: actions/cache/restore@v5
@@ -196,13 +185,6 @@ jobs:
           path: build-metrics.json
           if-no-files-found: error
           retention-days: 7
-
-      - name: Save ccache
-        if: ${{ github.event_name == 'push' && success() }}
-        uses: actions/cache/save@v5
-        with:
-          path: ${{ github.workspace }}/.ccache
-          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       # The NativeWebGPU job resolves only the native plugin's dependencies, so it doesn't save.
       # Gradle's lock and GC files aren't cached, as Gradle's caching guidance recommends.

@@ -6,9 +6,11 @@ This is done for various platforms when a PR is opened, for nightly build and wh
 To keep PR feedback fast, the slow or runner-scarce jobs run only in Azure nightly pipelines (at the repo root; both can also be queued manually): Hermes builds and the macOS-hosted Android builds run in `nightly.yml`, and the Win32 and macOS sanitizer builds run in `nightly-extended.yml`. Pushing a new commit to a PR cancels that PR's in-flight CI run.
 CI will also take care of code quality: Warnings are treated as error and will break the build. A PR can't be merged if the build fails.
 
-PR and master-push checks run through `.github/workflows/ci.yml`. The Linux,
-Android and Win32 builds use ccache; PR runs restore the cache saved by the latest
-master push, and only master pushes save it. Win32 builds keep the Visual Studio
+PR and master-push checks run through `.github/workflows/ci.yml`. The Linux and
+Win32 builds restore a weekly ccache generation saved by the first master push in
+that week; PR runs only restore it. Android uses ccache within each job, but does
+not persist compiler outputs because cross-run hit rates are too low to justify
+the repository cache quota. Win32 builds keep the Visual Studio
 generator and MSBuild. Following
 [ccache's MSVC guide](https://github.com/ccache/ccache/wiki/MS-Visual-Studio), MSBuild
 runs a copy of `ccache.exe` named `cl.exe` (`CLToolPath`, set through `CMAKE_VS_GLOBALS`)
@@ -30,12 +32,12 @@ the Win32 x64 D3D11 (Chakra) `RelWithDebInfo` executable, the Android arm64-v8a
 Clang JavaScriptCore OpenGL `RelWithDebInfo` CI build. Each job builds the PR's merge
 base and then its head. The Win32 build is configured like `Win32_x64_D3D11` plus `/MAP`;
 the Android and Linux builds use the same arguments as `Android_Ubuntu_V8` and
-`Ubuntu_Clang_JSC`, respectively. All jobs restore their matching CI ccache, and
-Android also restores the shared Gradle dependency cache, so keep their build settings
-and cache keys in sync with the regular CI jobs. The Android job clears the native
-CMake state before each side so cached option values from the base cannot affect the
-head; the Linux job reconfigures from a fresh CMake cache. Compiler outputs remain
-available to ccache, and the head builds incrementally from the base build tree.
+`Ubuntu_Clang_JSC`, respectively. The Win32 and Linux jobs restore their matching
+CI ccache, while Android restores the shared Gradle dependency cache, so keep their
+build settings and cache keys in sync with the regular CI jobs. The Android job clears
+the native CMake state before each side so cached option values from the base cannot
+affect the head; the Linux job reconfigures from a fresh CMake cache. Compiler outputs
+remain available to ccache, and the head builds incrementally from the base build tree.
 
 `.github/scripts/binary-size.ps1` compares PE or ELF file and section sizes. Win32
 linker maps attribute changes to static libraries and symbols. Android and Linux keep
