@@ -34,14 +34,14 @@
 #include <unistd.h>
 #endif
 
-// The Windows backend leaves the transport-error accessors empty (see the platform-support
-// note in README.md). Each test runs its status, response, reuse and cancellation checks on every
-// backend first, then skips the ErrorString/ErrorSymbol/ErrorCode assertions where they aren't
-// populated, so the gap stays visible in test output without hiding the shared checks. A test that
-// fails a shared check is still reported as failed.
-#if defined(_WIN32)
+// The Windows and Android backends leave the transport-error accessors empty (see the
+// platform-support note in README.md). Each test runs its status, response, reuse and cancellation
+// checks on every backend first, then skips the ErrorString/ErrorSymbol/ErrorCode assertions where
+// they aren't populated, so the gap stays visible without hiding the shared checks.
+// BabylonJS/BabylonNative#2258 tracks mobile coverage and platform-specific diagnostics.
+#if defined(_WIN32) || defined(__ANDROID__)
 #define SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL() \
-    GTEST_SKIP() << "the Windows backend does not populate transport-error detail yet"
+    GTEST_SKIP() << "this backend does not populate transport-error detail"
 #else
 #define SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL() (void)0
 #endif

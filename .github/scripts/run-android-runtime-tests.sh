@@ -28,21 +28,26 @@ if [[ "$ready" != true ]]; then
 fi
 
 shopt -s nullglob
+names=()
+for engine in "$@"; do
+    names+=("UnitTests-Android-JsRuntimeHost-$engine")
+done
+names+=("UnitTests-Android-UrlLib-JavaScriptCore")
+
 artifacts=("$artifact_root"/*)
-if [[ ${#artifacts[@]} -ne $# ]]; then
-    echo "::error::Expected exactly $# Android artifacts"
+if [[ ${#artifacts[@]} -ne ${#names[@]} ]]; then
+    echo "::error::Expected exactly ${#names[@]} Android artifacts"
     exit 1
 fi
-for engine in "$@"; do
-    directory="$artifact_root/UnitTests-Android-JsRuntimeHost-$engine"
+for name in "${names[@]}"; do
+    directory="$artifact_root/$name"
     test -f "$directory/app.apk"
     test -f "$directory/tests.apk"
 done
 
 failed=()
 application=com.jsruntimehost.unittests
-for engine in "$@"; do
-    name="UnitTests-Android-JsRuntimeHost-$engine"
+for name in "${names[@]}"; do
     directory="$artifact_root/$name"
     echo "::group::Running $name"
     set +e

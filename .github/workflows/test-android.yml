@@ -15,7 +15,7 @@ jobs:
         run: ./.github/scripts/build-metrics.ps1 Initialize -JobName Android-runtime-tests
       - uses: actions/download-artifact@v7
         with:
-          pattern: UnitTests-Android-JsRuntimeHost-*
+          pattern: UnitTests-Android-*
           path: test-artifacts
       - name: Enable emulator acceleration
         run: sudo chmod 0666 /dev/kvm

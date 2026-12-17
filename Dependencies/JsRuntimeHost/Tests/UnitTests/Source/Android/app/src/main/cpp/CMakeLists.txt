@@ -8,6 +8,22 @@ project(UnitTestsJNI)
 get_filename_component(UNIT_TESTS_DIR "${CMAKE_CURRENT_LIST_DIR}/../../../../../.." ABSOLUTE)
 get_filename_component(TESTS_DIR "${UNIT_TESTS_DIR}/.." ABSOLUTE)
 get_filename_component(REPO_ROOT_DIR "${TESTS_DIR}/.." ABSOLUTE)
+get_filename_component(BABYLON_NATIVE_DIR "${REPO_ROOT_DIR}/../.." ABSOLUTE)
+
+if(UNIT_TEST_COMPONENT STREQUAL "UrlLib")
+    set(URLLIB_TESTS ON CACHE BOOL "" FORCE)
+    add_subdirectory(
+        "${BABYLON_NATIVE_DIR}/Dependencies/UrlLib"
+        "${CMAKE_CURRENT_BINARY_DIR}/UrlLib")
+
+    add_library(UnitTestsJNI SHARED JNI.UrlLib.cpp)
+    target_link_libraries(UnitTestsJNI
+        PRIVATE log
+        PRIVATE AndroidExtensions
+        PRIVATE UrlLibTests
+        PRIVATE GTest::gtest)
+    return()
+endif()
 
 set(JSRUNTIMEHOST_TESTS ON CACHE BOOL "" FORCE)
 set(JSRUNTIMEHOST_NODE_API_TESTS ON CACHE BOOL "" FORCE)
