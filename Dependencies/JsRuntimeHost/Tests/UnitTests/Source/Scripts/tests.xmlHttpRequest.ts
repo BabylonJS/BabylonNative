@@ -252,6 +252,20 @@ describe("XMLHTTPRequest", function () {
         xhr.abort();
     });
 
+    it("should reject setting request headers outside OPENED before send", async function () {
+        const xhr = new XMLHttpRequest();
+        expect(() => xhr.setRequestHeader("X-Test", "unsent")).to.throw().with.property("name", "InvalidStateError");
+
+        xhr.open("GET", "app:///Assets/symlink_target.js");
+        expect(() => xhr.setRequestHeader("X-Test", "opened")).not.to.throw();
+        const complete = waitForEvent(xhr, "loadend");
+        xhr.send();
+        expect(() => xhr.setRequestHeader("X-Test", "sending")).to.throw().with.property("name", "InvalidStateError");
+        await complete;
+
+        expect(() => xhr.setRequestHeader("X-Test", "done")).to.throw().with.property("name", "InvalidStateError");
+    });
+
     it("should allow changing responseType while a send remains OPENED", function () {
         const xhr = new XMLHttpRequest();
         xhr.open("GET", "app:///Assets/Halo_Believe.ply");
@@ -341,6 +355,29 @@ describe("XMLHTTPRequest", function () {
         expect(xhr.readyState).to.equal(XMLHttpRequest.UNSENT);
     });
 
+    it("should preserve loadend when reopening from a load handler", async function () {
+        const xhr = new XMLHttpRequest();
+        const events: string[] = [];
+        const terminalSettled = new Promise<void>((resolve) => {
+            xhr.addEventListener("loadend", () => {
+                events.push("loadend");
+                resolve();
+            });
+            xhr.addEventListener("__jsRuntimeHostStaleRequestSettled", () => resolve());
+        });
+        xhr.addEventListener("load", () => {
+            events.push("load");
+            xhr.open("GET", "app:///Assets/Halo_Believe.ply");
+        });
+
+        xhr.open("GET", "app:///Assets/symlink_target.js");
+        xhr.send();
+        await terminalSettled;
+
+        expect(events).to.eql(["load", "loadend"]);
+        expect(xhr.readyState).to.equal(XMLHttpRequest.OPENED);
+    });
+
     it("should abort a replacement request started from a load handler", async function () {
         const xhr = new XMLHttpRequest();
         const events: string[] = [];
@@ -356,7 +393,7 @@ describe("XMLHTTPRequest", function () {
         });
 
         xhr.addEventListener("__jsRuntimeHostStaleRequestSettled", () => {
-            if (++staleRequestCount === 2) {
+            if (++staleRequestCount === 1) {
                 finish();
             }
         });
@@ -385,7 +422,7 @@ describe("XMLHTTPRequest", function () {
         xhr.send();
         await settled;
 
-        expect(events).to.eql(["initial-load", "abort", "loadend"]);
+        expect(events).to.eql(["initial-load", "abort", "loadend", "loadend"]);
         expect(xhr.readyState).to.equal(XMLHttpRequest.UNSENT);
     });
 

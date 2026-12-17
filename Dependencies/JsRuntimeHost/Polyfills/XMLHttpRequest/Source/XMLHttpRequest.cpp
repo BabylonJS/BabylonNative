@@ -327,9 +327,11 @@ namespace Babylon::Polyfills::Internal
 
     void XMLHttpRequest::SetRequestHeader(const Napi::CallbackInfo& info)
     {
-        if (m_sendActive)
+        if (m_readyState != ReadyState::Opened || m_sendActive)
         {
-            throw Napi::Error::New(Env(), "Cannot change request headers while XMLHttpRequest is sending");
+            auto error = Napi::Error::New(Env(), "Request headers can only be changed before XMLHttpRequest is sent");
+            error.Value().Set("name", "InvalidStateError");
+            throw error;
         }
         if (info.Length() < 2 || !info[0].IsString() || !info[1].IsString())
         {
@@ -582,16 +584,7 @@ namespace Babylon::Polyfills::Internal
                             RaiseEvent(self.Value(), EventType::Load);
                         }
                     }
-                    if (sendId == m_sendId)
-                    {
-                        RaiseEvent(self.Value(), EventType::LoadEnd);
-                    }
-#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
-                    else
-                    {
-                        RaiseEvent(self.Value(), EventType::StaleRequestSettled);
-                    }
-#endif
+                    RaiseEvent(self.Value(), EventType::LoadEnd);
                 });
             });
     }
