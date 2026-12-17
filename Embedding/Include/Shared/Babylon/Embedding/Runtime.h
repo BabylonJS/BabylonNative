@@ -35,9 +35,9 @@ namespace Babylon::Embedding
 
         // Non-copyable; movable. Cross-references point at the heap-allocated
         // pimpls, so move-construction is always safe and never invalidates a
-        // back-pointer. Move-assignment is safe only when the destination has
-        // no View attached -- it destroys the destination's pimpl, which
-        // ~RuntimeImpl guards with assert(m_currentView == nullptr).
+        // back-pointer. An attached View takes ownership of the pimpl if the
+        // outer Runtime is destroyed. Move-assignment is safe only when the
+        // destination has no View attached.
         Runtime(const Runtime&) = delete;
         Runtime& operator=(const Runtime&) = delete;
         Runtime(Runtime&&) noexcept;

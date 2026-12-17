@@ -31,7 +31,9 @@ namespace Babylon::Embedding
     // surface goes away. **At most one View may be attached to a Runtime
     // at a time**; multiple sequential Views may share one Runtime over
     // its lifetime. To switch surfaces, destroy the current View and
-    // construct a new one.
+    // construct a new one. A View retains the Runtime implementation, so
+    // destroying the outer Runtime first is safe; teardown completes when
+    // the View is destroyed.
     class View
     {
     public:

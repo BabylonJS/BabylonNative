@@ -208,13 +208,22 @@ namespace Babylon::Embedding
     // ViewImpl::Suspend/Resume toggle that frame on the 0↔1 transitions.
     struct ViewImpl
     {
-        explicit ViewImpl(RuntimeImpl& runtime) : m_runtime{runtime} {}
+        explicit ViewImpl(RuntimeImpl& runtime)
+            : m_runtime{runtime}
+        {
+        }
         ~ViewImpl();
 
         ViewImpl(const ViewImpl&) = delete;
         ViewImpl& operator=(const ViewImpl&) = delete;
 
+        std::unique_ptr<RuntimeImpl> m_runtimeOwner;
         RuntimeImpl& m_runtime;
+
+        void RetainRuntime(std::unique_ptr<RuntimeImpl> runtime)
+        {
+            m_runtimeOwner = std::move(runtime);
+        }
 
         // Captured at construction; used by InitializeIfReady to
         // construct (first-attach-ever) or rebind the Device.
