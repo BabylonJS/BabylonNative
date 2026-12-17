@@ -119,6 +119,23 @@ while GitHub-hosted macOS runners are unreliable; they still run on pushes to `m
 and `ci-complete` accepts `skipped` for exactly those jobs on pull requests only.
 See [BabylonJS/BabylonNative#2233](https://github.com/BabylonJS/BabylonNative/issues/2233).
 
+## Install Validation Coverage
+
+The install workflows validate the following configurations:
+
+| Platform | Generator / configuration | Engine / graphics API | Installed-package consumers |
+| --- | --- | --- | --- |
+| Win32 | Visual Studio 17 2022 / RelWithDebInfo | Chakra / D3D11 | Build and run `TestInstall` and `TestInstallEmbedding` |
+| Linux | Ninja / RelWithDebInfo | JavaScriptCore / OpenGL | Build and run `TestInstall` and `TestInstallEmbedding`; `TestInstall` runs under Xvfb |
+| macOS | Xcode / RelWithDebInfo | JavaScriptCore / Metal | None; `Install/Test` stops with `Unsupported platform` on Apple |
+| iOS | Xcode (iphoneos) / RelWithDebInfo | JavaScriptCore / Metal | None; `Install/Test` stops with `Unsupported platform` on Apple |
+
+The desktop consumers exercise the installed headers and libraries. `TestInstall`
+also includes the `JavaScript.All` and `ShaderCache.SaveAndLoad` tests and their
+staged assets. Android and UWP have no install-validation lane. Apple consumer
+coverage and the missing Android/UWP lanes remain follow-up work tracked by
+[BabylonJS/BabylonNative#2238](https://github.com/BabylonJS/BabylonNative/issues/2238).
+
 The Babylon Native build system is founded on a lateral dependency management strategy 
 implemented using Git Submodules and CMake build targets. This system is designed to be
 as extensible and flexible as possible: it should be easy to add new features/extensions,

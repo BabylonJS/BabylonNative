@@ -52,3 +52,19 @@ jobs:
         run: |
           ./TestInstallEmbedding
           xvfb-run --auto-servernum ./TestInstall
+
+      - name: Summarize install coverage
+        if: always()
+        run: |
+          {
+            echo "### Install validation coverage"
+            echo
+            echo "| Setting | Coverage |"
+            echo "| --- | --- |"
+            echo "| Generator | Ninja |"
+            echo "| Build configuration | RelWithDebInfo |"
+            echo "| JavaScript engine | JavaScriptCore |"
+            echo "| Graphics API | OpenGL |"
+            echo "| Consumer targets built | TestInstall, TestInstallEmbedding |"
+            echo "| Consumer targets run | TestInstall, TestInstallEmbedding (TestInstall under Xvfb) |"
+          } >> "$GITHUB_STEP_SUMMARY"
