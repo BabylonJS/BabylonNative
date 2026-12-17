@@ -86,7 +86,7 @@ namespace
         auto coordinates{info[0].As<Napi::Float32Array>()};
         // offset and length are optional in Babylon.js, defaulting to the whole array.
         const auto offset{info[2].IsUndefined() ? 0 : info[2].As<Napi::Number>().Uint32Value()};
-        const auto length{info[3].IsUndefined() ? static_cast<uint32_t>(coordinates.ElementLength()) : info[3].As<Napi::Number>().Uint32Value()};
+        const auto length{info[3].IsUndefined() ? coordinates.ElementLength() : size_t{info[3].As<Napi::Number>().Uint32Value()}};
         CheckRange(info.Env(), "transformVector3Coordinates", coordinates.ElementLength(), offset, (uint64_t{length} + 3 - 1) / 3, 3, 3);
 
         for (size_t index = offset; index < offset + length; index += 3)
@@ -110,7 +110,7 @@ namespace
         auto normals{info[0].As<Napi::Float32Array>()};
         // offset and length are optional in Babylon.js, defaulting to the whole array.
         const auto offset{info[2].IsUndefined() ? 0 : info[2].As<Napi::Number>().Uint32Value()};
-        const auto length{info[3].IsUndefined() ? static_cast<uint32_t>(normals.ElementLength()) : info[3].As<Napi::Number>().Uint32Value()};
+        const auto length{info[3].IsUndefined() ? normals.ElementLength() : size_t{info[3].As<Napi::Number>().Uint32Value()}};
         CheckRange(info.Env(), "transformVector3Normals", normals.ElementLength(), offset, (uint64_t{length} + 3 - 1) / 3, 3, 3);
 
         for (size_t index = offset; index < offset + length; index += 3)
@@ -130,7 +130,7 @@ namespace
         auto normals{info[0].As<Napi::Float32Array>()};
         // offset and length are optional in Babylon.js, defaulting to the whole array.
         const auto offset{info[2].IsUndefined() ? 0 : info[2].As<Napi::Number>().Uint32Value()};
-        const auto length{info[3].IsUndefined() ? static_cast<uint32_t>(normals.ElementLength()) : info[3].As<Napi::Number>().Uint32Value()};
+        const auto length{info[3].IsUndefined() ? normals.ElementLength() : size_t{info[3].As<Napi::Number>().Uint32Value()}};
         CheckRange(info.Env(), "transformVector4Normals", normals.ElementLength(), offset, (uint64_t{length} + 4 - 1) / 4, 4, 3);
 
         for (size_t index = offset; index < offset + length; index += 4)
@@ -222,7 +222,7 @@ namespace
     void ExtractMinAndMaxIndexedT(const Napi::Env& env, const Napi::Float32Array positions, const Napi::TypedArrayOf<IndexT> indices, uint32_t indexStart, uint32_t indexCount, Bounds& bounds)
     {
         CheckRange(env, "extractMinAndMaxIndexed", indices.ElementLength(), indexStart, indexCount, 1, 1);
-        for (auto index = indexStart; index < indexStart + indexCount; index++)
+        for (size_t index = indexStart; index < size_t{indexStart} + indexCount; index++)
         {
             const auto vertex{indices[index]};
             if constexpr (std::is_signed_v<IndexT>)
@@ -281,7 +281,7 @@ namespace
 
         const auto positions{info[0].As<Napi::Float32Array>()};
         CheckRange(info.Env(), "extractMinAndMax", positions.ElementLength(), uint64_t{start} * stride, count, stride, 3);
-        for (auto index = start, offset = start * stride; index < start + count; index++, offset += stride)
+        for (size_t index = start, offset = size_t{start} * stride; index < size_t{start} + count; index++, offset += stride)
         {
             ExtendBounds(bounds, positions[offset], positions[offset + 1], positions[offset + 2]);
         }
