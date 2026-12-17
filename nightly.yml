@@ -49,11 +49,7 @@ jobs:
       npm run getNightly
     displayName: 'Download nightly'
 
-  - task: MSBuild@1
-    inputs:
-      solution: 'build/BabylonNative.sln'
-      maximumCpuCount: true
-      configuration: 'RelWithDebInfo'
+  - script: cmake --build build --config RelWithDebInfo -- /m
     displayName: 'Build'
 
   - task: ArchiveFiles@2
