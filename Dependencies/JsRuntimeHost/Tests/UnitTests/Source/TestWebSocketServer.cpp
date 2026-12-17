@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <cstdint>
 #include <limits>
 #include <mutex>
@@ -212,8 +213,16 @@ namespace
 
     std::string HeaderValue(const std::string& request, std::string_view header)
     {
-        const std::string prefix{"\r\n" + std::string{header} + ":"};
-        const size_t start{request.find(prefix)};
+        std::string lowercaseRequest{request};
+        std::transform(lowercaseRequest.begin(), lowercaseRequest.end(), lowercaseRequest.begin(), [](unsigned char character) {
+            return static_cast<char>(std::tolower(character));
+        });
+        std::string lowercaseHeader{header};
+        std::transform(lowercaseHeader.begin(), lowercaseHeader.end(), lowercaseHeader.begin(), [](unsigned char character) {
+            return static_cast<char>(std::tolower(character));
+        });
+        const std::string prefix{"\r\n" + lowercaseHeader + ":"};
+        const size_t start{lowercaseRequest.find(prefix)};
         if (start == std::string::npos)
         {
             return {};
