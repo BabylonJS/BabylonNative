@@ -7,6 +7,7 @@
 #include <Babylon/Plugins/ExternalTexture.h>
 #include <Babylon/Plugins/NativeEngine.h>
 
+#include "DeviceImplTestAccess.h"
 #include "Helpers.h"
 
 #include <d3d12sdklayers.h>
@@ -15,6 +16,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <future>
 #include <stdexcept>
 #include <thread>
@@ -23,8 +26,40 @@ extern Babylon::Graphics::Configuration g_deviceConfig;
 
 namespace
 {
+    using namespace std::chrono_literals;
+
     constexpr GUID LifetimeTrackerGuid{
         0x024906f7, 0x7728, 0x468f, {0x8e, 0xe7, 0x2a, 0x27, 0xdb, 0xd4, 0x7f, 0xb9}};
+
+    class TestWatchdog final
+    {
+    public:
+        explicit TestWatchdog(std::chrono::seconds timeout)
+        {
+            auto completed = m_completed.get_future();
+            m_thread = std::thread{[timeout, completed = std::move(completed)]() mutable {
+                if (completed.wait_for(timeout) != std::future_status::ready)
+                {
+                    std::fputs("D3D12 ExternalTexture lifetime test timed out.\n", stderr);
+                    std::fflush(stderr);
+                    std::quick_exit(EXIT_FAILURE);
+                }
+            }};
+        }
+
+        ~TestWatchdog()
+        {
+            m_completed.set_value();
+            m_thread.join();
+        }
+
+        TestWatchdog(const TestWatchdog&) = delete;
+        TestWatchdog& operator=(const TestWatchdog&) = delete;
+
+    private:
+        std::promise<void> m_completed;
+        std::thread m_thread;
+    };
 
     class LifetimeTracker final : public IUnknown
     {
@@ -85,16 +120,28 @@ namespace
 
 TEST(ExternalTexture, D3D12UpdateRetainsInFlightResource)
 {
+    TestWatchdog watchdog{30s};
+    std::atomic_bool originalDestroyed{};
+
     winrt::com_ptr<ID3D12Debug> debugController;
     if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(debugController.put()))))
     {
         debugController->EnableDebugLayer();
     }
 
-    Babylon::Graphics::Device device{g_deviceConfig};
+    auto config = g_deviceConfig;
+    config.Window = {};
+    config.Width = 4;
+    config.Height = 4;
+    Babylon::Graphics::Device device{config};
     device.StartRenderingCurrentFrame();
 
     auto* d3dDevice = device.GetPlatformInfo().Device;
+    winrt::com_ptr<ID3D12CommandQueue> queue;
+    UINT queueSize = sizeof(ID3D12CommandQueue*);
+    winrt::check_hresult(d3dDevice->GetPrivateData(
+        __uuidof(ID3D12CommandQueue), &queueSize, queue.put()));
+
     std::atomic_uint32_t debugErrors{};
 #if defined(__ID3D12InfoQueue1_INTERFACE_DEFINED__)
     winrt::com_ptr<ID3D12InfoQueue1> infoQueue;
@@ -112,7 +159,6 @@ TEST(ExternalTexture, D3D12UpdateRetainsInFlightResource)
     });
 #endif
 
-    std::atomic_bool originalDestroyed{};
     auto original = Helpers::CreateTexture(d3dDevice, 4, 4);
     auto tracker = winrt::com_ptr<LifetimeTracker>{};
     tracker.attach(new LifetimeTracker{originalDestroyed});
@@ -124,13 +170,16 @@ TEST(ExternalTexture, D3D12UpdateRetainsInFlightResource)
 
     std::promise<void> readQueued;
     std::promise<void> readCompleted;
+    auto readQueuedFuture = readQueued.get_future();
     auto readFuture = readCompleted.get_future();
+    Babylon::Graphics::DeviceImpl* deviceImpl{};
     Babylon::AppRuntime runtime{};
     runtime.Dispatch([&](Napi::Env env) {
         try
         {
             env.Global().Set("globalThis", env.Global());
             device.AddToJavaScript(env);
+            deviceImpl = &Babylon::Graphics::DeviceImpl::GetFromJavaScript(env);
             Babylon::Polyfills::Console::Initialize(env, [](const char*, auto) {});
             Babylon::Polyfills::Window::Initialize(env);
             Babylon::Plugins::NativeEngine::Initialize(env);
@@ -166,8 +215,39 @@ TEST(ExternalTexture, D3D12UpdateRetainsInFlightResource)
         }
     });
 
-    ASSERT_NO_THROW(readQueued.get_future().get());
+    std::exception_ptr setupFailure;
+    try
+    {
+        readQueuedFuture.get();
+    }
+    catch (...)
+    {
+        setupFailure = std::current_exception();
+    }
     device.FinishRenderingCurrentFrame();
+    if (setupFailure)
+    {
+        std::rethrow_exception(setupFailure);
+    }
+    ASSERT_NE(deviceImpl, nullptr);
+
+    winrt::com_ptr<ID3D12Fence> gpuBlocker;
+    winrt::check_hresult(d3dDevice->CreateFence(
+        0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(gpuBlocker.put())));
+    bool gpuBlocked{};
+    const auto unblockGpu = gsl::finally([&] {
+        if (gpuBlocked)
+        {
+            gpuBlocker->Signal(1);
+        }
+    });
+
+    // Queue the blocker after bgfx submits this frame but before the owner's completion fence.
+    // The owner's fence is therefore guaranteed to remain pending until the test unblocks it.
+    arcana::make_task(deviceImpl->AfterRenderScheduler(), arcana::cancellation::none(), [&] {
+        winrt::check_hresult(queue->Wait(gpuBlocker.get(), 1));
+        gpuBlocked = true;
+    });
 
     device.StartRenderingCurrentFrame();
     auto replacement = Helpers::CreateTexture(d3dDevice, 4, 4);
@@ -175,12 +255,21 @@ TEST(ExternalTexture, D3D12UpdateRetainsInFlightResource)
     Helpers::DestroyTexture(replacement);
     EXPECT_FALSE(originalDestroyed.load(std::memory_order_acquire));
     device.FinishRenderingCurrentFrame();
+    ASSERT_TRUE(gpuBlocked);
+    ASSERT_EQ(Babylon::Graphics::DeviceImplTestAccess::RetiredNativeTextureOwners(*deviceImpl), 1u);
+    Babylon::Graphics::DeviceImplTestAccess::ReleaseCompletedNativeTextureOwners(*deviceImpl);
+    EXPECT_EQ(Babylon::Graphics::DeviceImplTestAccess::RetiredNativeTextureOwners(*deviceImpl), 1u);
+    EXPECT_FALSE(originalDestroyed.load(std::memory_order_acquire));
+
+    winrt::check_hresult(gpuBlocker->Signal(1));
+    gpuBlocked = false;
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
     while ((!originalDestroyed.load(std::memory_order_acquire) ||
                readFuture.wait_for(std::chrono::seconds{0}) != std::future_status::ready) &&
            std::chrono::steady_clock::now() < deadline)
     {
+        Babylon::Graphics::DeviceImplTestAccess::ReleaseCompletedNativeTextureOwners(*deviceImpl);
         device.StartRenderingCurrentFrame();
         device.FinishRenderingCurrentFrame();
         std::this_thread::sleep_for(std::chrono::milliseconds{1});

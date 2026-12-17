@@ -298,6 +298,13 @@ jobs:
           cd build\${{ steps.vars.outputs.solution_name }}\Apps\UnitTests\RelWithDebInfo
           UnitTests
 
+      - name: D3D12 ExternalTexture Unit Test
+        if: ${{ inputs.graphics-api == 'D3D12' && !inputs.nativewebgpu }}
+        shell: cmd
+        run: |
+          cd build\${{ steps.vars.outputs.solution_name }}\Apps\UnitTests\RelWithDebInfo
+          UnitTests --gtest_filter=ExternalTexture.D3D12UpdateRetainsInFlightResource
+
       - name: Module Load Test
         if: ${{ !inputs.enable-sanitizers && !inputs.nativewebgpu }}
         shell: cmd

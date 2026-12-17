@@ -65,14 +65,13 @@ namespace
 
         const bool depth = depthStencil && format != bgfx::TextureFormat::D0S8;
         const bool stencil = format == bgfx::TextureFormat::D24S8 ||
-            format == bgfx::TextureFormat::D32FS8 || format == bgfx::TextureFormat::D0S8;
-        const uint16_t clearFlags = depthStencil ?
-            (depth ? BGFX_CLEAR_DEPTH : 0) | (stencil ? BGFX_CLEAR_STENCIL : 0) : BGFX_CLEAR_COLOR;
+                             format == bgfx::TextureFormat::D32FS8 || format == bgfx::TextureFormat::D0S8;
+        const uint16_t clearFlags = depthStencil ? (depth ? BGFX_CLEAR_DEPTH : 0) | (stencil ? BGFX_CLEAR_STENCIL : 0) : BGFX_CLEAR_COLOR;
         bgfx::TextureInfo info{};
         bgfx::calcTextureSize(info, width, height, /*depth*/ 1, /*cubeMap*/ false, hasMips, numLayers, format);
         // BGFX_TEXTURE_MSAA_SAMPLE keeps the sampled image multisampled, so it has no resolve mip chain.
         const bool resolveMipChain = multisampled && !depthStencil && info.numMips > 1 &&
-            (flags & BGFX_TEXTURE_MSAA_SAMPLE) == 0;
+                                     (flags & BGFX_TEXTURE_MSAA_SAMPLE) == 0;
         // Cube faces are attached as layer * 6 + face.
         const uint32_t numSlices = uint32_t{info.numLayers} * (cubeMap ? 6 : 1);
         auto scope = context.AcquireFrameCompletionScope();
@@ -155,15 +154,16 @@ namespace Babylon::Graphics
         if (m_nativeTextureOwner)
         {
             auto owner = std::move(m_nativeTextureOwner);
-            const bool waitForGpu = std::exchange(m_waitForGpuBeforeReleasingNativeTextureOwner, false);
+            auto completion = std::move(m_nativeTextureOwnerCompletion);
             // Cross a full render boundary, even when Dispose is called from AfterRender.
             // Only the native owner is deferred; the Texture wrapper is never accessed.
             arcana::make_task(m_deviceContext.BeforeRenderScheduler(), arcana::cancellation::none(), [] {})
                 .then(m_deviceContext.AfterRenderScheduler(), arcana::cancellation::none(),
-                    [owner = std::move(owner), waitForGpu, &context = m_deviceContext]() mutable {
-                        if (waitForGpu)
+                    [owner = std::move(owner), completion = std::move(completion), &context = m_deviceContext]() mutable {
+                        if (completion)
                         {
-                            context.RetireNativeTextureOwnerAfterGpuCompletion(std::move(owner));
+                            context.RetireNativeTextureOwnerAfterGpuCompletion(
+                                std::move(owner), std::move(completion));
                         }
                     });
         }
@@ -258,7 +258,7 @@ namespace Babylon::Graphics
         std::shared_ptr<void> nativeTextureOwner,
         bgfx::TextureFormat::Enum blitFormat,
         uint64_t blitFlags,
-        bool waitForGpuBeforeReleasingNativeTextureOwner)
+        std::shared_ptr<NativeTextureOwnerCompletion> nativeTextureOwnerCompletion)
     {
         Dispose();
 
@@ -273,8 +273,7 @@ namespace Babylon::Graphics
 
         m_ownsHandle = true;
         m_nativeTextureOwner = std::move(nativeTextureOwner);
-        m_waitForGpuBeforeReleasingNativeTextureOwner =
-            waitForGpuBeforeReleasingNativeTextureOwner && static_cast<bool>(m_nativeTextureOwner);
+        m_nativeTextureOwnerCompletion = std::move(nativeTextureOwnerCompletion);
         if (nativeTextureHandle != 0 && !m_externalBinding)
         {
             m_externalBinding = std::make_shared<ExternalBinding>();
@@ -337,7 +336,8 @@ namespace Babylon::Graphics
     {
         // Keep the padding identical, including partial updates, for normalized filtering.
         const auto padding = m_depth == 1 && mip == 0 && z == 0 && depth == 1
-            ? bgfx::copy(mem->data, mem->size) : nullptr;
+                                 ? bgfx::copy(mem->data, mem->size)
+                                 : nullptr;
         bgfx::updateTexture3D(m_handle, mip, x, y, z, width, height, depth, mem);
         if (padding)
         {

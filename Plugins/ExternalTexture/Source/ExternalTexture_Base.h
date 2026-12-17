@@ -16,10 +16,16 @@ namespace Babylon::Plugins
     // name rather than the address of the wrapper holding it.
     uintptr_t NativeTextureHandle(Graphics::TextureT ptr);
 
+    struct NativeTextureOwnership
+    {
+        std::shared_ptr<void> Owner;
+        std::shared_ptr<Graphics::NativeTextureOwnerCompletion> Completion;
+    };
+
     // Optional ownership retained by Graphics::Texture while bgfx may reference the native
     // resource. D3D12 descriptors do not retain their resources, so that backend returns a
-    // strong COM reference; other backends preserve their existing lifetime contracts.
-    std::shared_ptr<void> NativeTextureOwner(Graphics::TextureT ptr);
+    // strong COM reference and a queue-fence completion object.
+    NativeTextureOwnership GetNativeTextureOwnership(Graphics::TextureT ptr);
 
     class ExternalTexture::ImplBase
     {
@@ -88,6 +94,7 @@ namespace Babylon::Plugins
                     continue;
                 }
 
+                auto ownership = GetNativeTextureOwnership(ptr);
                 texture->Create2D(
                     Width(),
                     Height(),
@@ -96,10 +103,10 @@ namespace Babylon::Plugins
                     Format(),
                     Flags(),
                     NativeTextureHandle(ptr),
-                    NativeTextureOwner(ptr),
+                    std::move(ownership.Owner),
                     BlitFormat(),
                     BlitFlags(),
-                    true);
+                    std::move(ownership.Completion));
                 texture->ViewFirstLayer(layerIndex.value_or(0));
                 texture->ViewNumLayers(layerIndex.has_value() ? 1 : 0);
                 ++it;

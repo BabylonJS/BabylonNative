@@ -49,6 +49,7 @@ namespace Babylon::Plugins
 
         const auto flags = Flags();
         const auto blitFlags = BlitFlags();
+        auto ownership = GetNativeTextureOwnership(static_cast<Impl*>(this)->Get());
         auto texture = std::make_unique<Graphics::Texture>(context);
         texture->Create2D(
             m_info.Width,
@@ -58,10 +59,10 @@ namespace Babylon::Plugins
             m_info.Format,
             flags,
             NativeTextureHandle(static_cast<Impl*>(this)->Get()),
-            NativeTextureOwner(static_cast<Impl*>(this)->Get()),
+            std::move(ownership.Owner),
             m_info.BlitFormat,
             blitFlags,
-            true);
+            std::move(ownership.Completion));
 
         DEBUG_TRACE("ExternalTexture [0x%p] CreateForJavaScript %d x %d %d mips %d layers. Format : %d Flags : %d. (bgfx handle id %d)",
             this, int(m_info.Width), int(m_info.Height), int(HasMips()), int(m_info.NumLayers), int(m_info.Format), int(flags), int(texture->Handle().idx));

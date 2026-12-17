@@ -9,6 +9,15 @@ namespace Babylon::Graphics
     class DeviceContext;
     class GeneratedDepthStencil;
 
+    class NativeTextureOwnerCompletion
+    {
+    public:
+        virtual ~NativeTextureOwnerCompletion() = default;
+        virtual void RetireAfterGpuSubmission() = 0;
+        virtual bool IsComplete() const = 0;
+        virtual void Wait() const = 0;
+    };
+
     // This class is not thread-safe. Callers must serialize all access.
     class Texture final
     {
@@ -30,8 +39,8 @@ namespace Babylon::Graphics
         bool IsValid() const;
         void GenerateMipMaps();
 
-        // nativeTextureOwner retains a borrowed resource through disposal. The final flag extends
-        // that ownership until bgfx reports the destruction frame complete on the GPU.
+        // nativeTextureOwner retains a borrowed resource through disposal. An optional completion
+        // object extends that ownership until the backend reports the destruction work complete.
         void Create2D(
             uint16_t width,
             uint16_t height,
@@ -43,7 +52,7 @@ namespace Babylon::Graphics
             std::shared_ptr<void> nativeTextureOwner = {},
             bgfx::TextureFormat::Enum blitFormat = bgfx::TextureFormat::Unknown,
             uint64_t blitFlags = BGFX_TEXTURE_NONE,
-            bool waitForGpuBeforeReleasingNativeTextureOwner = false);
+            std::shared_ptr<NativeTextureOwnerCompletion> nativeTextureOwnerCompletion = {});
         void Update2D(uint16_t layer, uint8_t mip, uint16_t x, uint16_t y, uint16_t width, uint16_t height, const bgfx::Memory* mem, uint16_t pitch = UINT16_MAX);
 
         void Create3D(uint16_t width, uint16_t height, uint16_t depth, bool hasMips, bgfx::TextureFormat::Enum format, uint64_t flags);
@@ -114,7 +123,7 @@ namespace Babylon::Graphics
         bgfx::TextureHandle m_handle{bgfx::kInvalidHandle};
         bool m_ownsHandle{false};
         std::shared_ptr<void> m_nativeTextureOwner{};
-        bool m_waitForGpuBeforeReleasingNativeTextureOwner{};
+        std::shared_ptr<NativeTextureOwnerCompletion> m_nativeTextureOwnerCompletion{};
         std::shared_ptr<ExternalBinding> m_externalBinding{};
         uint16_t m_width{0};
         uint16_t m_height{0};

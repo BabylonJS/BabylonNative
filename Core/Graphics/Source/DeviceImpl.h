@@ -54,7 +54,6 @@ namespace Babylon::Graphics
         DeviceImpl(DeviceImpl&&) noexcept = delete;
         DeviceImpl& operator=(DeviceImpl&&) noexcept = delete;
 
-
         /* ********** BEGIN DEVICE CONTRACT ********** */
         void UpdateWindow(WindowT window);
         void UpdateDevice(DeviceT device);
@@ -101,7 +100,9 @@ namespace Babylon::Graphics
         size_t GetWidth() const { return m_state.Resolution.Width; }
         size_t GetHeight() const { return m_state.Resolution.Height; }
         uint32_t GetLastSubmittedFrameNumber() const { return m_lastSubmittedFrameNumber.load(); }
-        void RetireNativeTextureOwnerAfterGpuCompletion(std::shared_ptr<void> owner);
+        void RetireNativeTextureOwnerAfterGpuCompletion(
+            std::shared_ptr<void> owner,
+            std::shared_ptr<NativeTextureOwnerCompletion> completion);
 
         continuation_scheduler<>& BeforeRenderScheduler();
         continuation_scheduler<>& AfterRenderScheduler();
@@ -206,6 +207,7 @@ namespace Babylon::Graphics
         void ResetClearPalette();
         void CompleteReadTextureRequests(uint32_t frameNumber);
         void ReleaseCompletedNativeTextureOwners();
+        void WaitForNativeTextureOwners();
         void PerformMidFrameViewFlush();
         void CaptureCallback(const BgfxCallback::CaptureData&);
 
@@ -324,7 +326,7 @@ namespace Babylon::Graphics
 
             struct
             {
-                size_t Width{}; // in device-independent pixels
+                size_t Width{};  // in device-independent pixels
                 size_t Height{}; // in device-independent pixels
                 float HardwareScalingLevel{1.0f};
                 float DevicePixelRatio{1.0f};
@@ -397,7 +399,12 @@ namespace Babylon::Graphics
 
         std::queue<std::pair<uint32_t, arcana::task_completion_source<void, std::exception_ptr>>> m_readTextureRequests{};
         std::atomic<uint32_t> m_lastSubmittedFrameNumber{};
-        std::deque<std::pair<uint32_t, std::shared_ptr<void>>> m_retiredNativeTextureOwners{};
+        struct RetiredNativeTextureOwner
+        {
+            std::shared_ptr<void> Owner;
+            std::shared_ptr<NativeTextureOwnerCompletion> Completion;
+        };
+        std::deque<RetiredNativeTextureOwner> m_retiredNativeTextureOwners{};
 
         DeviceContext m_context;
         uintptr_t m_bgfxId = 0;

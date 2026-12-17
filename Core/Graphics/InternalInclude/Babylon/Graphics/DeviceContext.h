@@ -19,6 +19,7 @@ namespace Babylon::Graphics
 {
     class DeviceContext;
     class DeviceImpl;
+    class NativeTextureOwnerCompletion;
 
     struct TextureInfo final
     {
@@ -119,7 +120,9 @@ namespace Babylon::Graphics
         float GetDevicePixelRatio();
 
         // Called after a frame submission to retain an imported resource through GPU completion.
-        void RetireNativeTextureOwnerAfterGpuCompletion(std::shared_ptr<void> owner);
+        void RetireNativeTextureOwnerAfterGpuCompletion(
+            std::shared_ptr<void> owner,
+            std::shared_ptr<NativeTextureOwnerCompletion> completion);
 
         //Note: This is an index that changes when bgfx gets reset. It should be used to validate that resource handles created using bgfx remain valid on destruction.
         uintptr_t GetDeviceId() const;

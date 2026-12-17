@@ -53,6 +53,16 @@ namespace Babylon::Graphics
             return device.m_readTextureRequests.size();
         }
 
+        static size_t RetiredNativeTextureOwners(const DeviceImpl& device)
+        {
+            return device.m_retiredNativeTextureOwners.size();
+        }
+
+        static void ReleaseCompletedNativeTextureOwners(DeviceImpl& device)
+        {
+            device.ReleaseCompletedNativeTextureOwners();
+        }
+
         static void SetReleasedByCallerHook(std::function<void(DeviceImpl::CallerObject)> hook)
         {
             DeviceImpl::s_releasedByCallerHook = std::move(hook);

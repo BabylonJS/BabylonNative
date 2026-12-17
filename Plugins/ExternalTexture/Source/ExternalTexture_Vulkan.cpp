@@ -15,7 +15,7 @@ namespace Babylon::Plugins
         return reinterpret_cast<uintptr_t>(ptr);
     }
 
-    std::shared_ptr<void> NativeTextureOwner(Graphics::TextureT)
+    NativeTextureOwnership GetNativeTextureOwnership(Graphics::TextureT)
     {
         return {};
     }
