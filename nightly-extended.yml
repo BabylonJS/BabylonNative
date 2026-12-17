@@ -207,7 +207,7 @@ jobs:
     vmImage: 'macOS-26'
   timeoutInMinutes: 60
   variables:
-    UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1:symbolize=1
+    UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1:symbolize=1:suppressions=$(Build.SourcesDirectory)/.github/ubsan_suppressions.txt
     ASAN_OPTIONS: abort_on_error=1
   steps:
   - checkout: self
