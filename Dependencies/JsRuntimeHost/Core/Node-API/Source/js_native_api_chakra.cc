@@ -477,8 +477,13 @@ napi_status DefineProperty(napi_env env,
                            bool enumerable,
                            bool configurable,
                            bool* defined) {
+  // ToPropertyDescriptor reads fields through the prototype chain, so a descriptor that inherits
+  // from Object.prototype would pick up, and store through, accessors that script defined there.
   JsValueRef descriptor;
   CHECK_JSRT(env, JsCreateObject(&descriptor));
+  JsValueRef null_value;
+  CHECK_JSRT(env, JsGetNullValue(&null_value));
+  CHECK_JSRT(env, JsSetPrototype(descriptor, null_value));
 
   auto setField = [&](const char* name, size_t len, JsValueRef v) -> napi_status {
     JsPropertyIdRef pid;
