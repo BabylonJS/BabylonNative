@@ -921,8 +921,9 @@
     }
 
     // Every completion path must stop rendering and clean up exactly once.
-    function makeTestDone(outerDone, test, index, resourceStartFrameNum) {
+    function makeTestDone(outerDone, test, index) {
         let finished = false;
+        let resourceStartFrameNum = null;
         let resourceFrameSubmitted = false;
         const done = function (status) {
             if (finished) {
@@ -947,6 +948,9 @@
         done.markResourceFrameSubmitted = function () {
             resourceFrameSubmitted = true;
         };
+        done.setResourceStartFrameNumber = function (frameNumber) {
+            resourceStartFrameNum = frameNumber;
+        };
         return done;
     }
 
@@ -964,7 +968,11 @@
         try {
             const stats = TestUtils.getBgfxStats();
             const frameNumber = resourceFrameNumber(stats);
-            return frameNumber === null ? resourceLastObservedFrameNum : frameNumber;
+            if (frameNumber !== null) {
+                resourceLastObservedFrameNum = frameNumber;
+                return frameNumber;
+            }
+            return resourceLastObservedFrameNum;
         } catch (error) {
             resourceProfileUnavailableReason = "Unable to read the starting bgfx statistics snapshot: " + (error.stack || error);
             console.warn("Resource profile: " + resourceProfileUnavailableReason);
@@ -992,6 +1000,10 @@
             recordMissingResourceSnapshot(index, test, status, "the test completed before its render loop submitted a frame");
             return;
         }
+        if (resourceStartFrameNum === null) {
+            recordMissingResourceSnapshot(index, test, status, "no completed bgfx frame was available before the test rendered");
+            return;
+        }
         try {
             const stats = TestUtils.getBgfxStats();
             if (!stats || stats.ready === false) {
@@ -1007,8 +1019,8 @@
                 recordMissingResourceSnapshot(index, test, status, "the bgfx snapshot has no valid submitted frame number");
                 return;
             }
-            if (resourceStartFrameNum !== null && submittedFrameNum === resourceStartFrameNum) {
-                recordMissingResourceSnapshot(index, test, status, "the test completed without a newly submitted bgfx frame");
+            if (submittedFrameNum <= resourceStartFrameNum) {
+                recordMissingResourceSnapshot(index, test, status, "the test completed without a newer completed bgfx frame");
                 return;
             }
             resourceLastObservedFrameNum = submittedFrameNum;
@@ -1070,7 +1082,11 @@
             settings: {
                 validationProfile: validationProfile,
                 testFilters: testFilters,
-                testIndices: testIndices
+                testIndices: testIndices,
+                includeExcluded: includeExcluded,
+                runOnce: justOnce,
+                stopOnFirstFailure: stopOnFirstFailure,
+                captureFrame: cliCaptureFrame
             },
             notes: [
                 "Advisory only: resource changes do not affect validation pass/fail.",
@@ -2232,7 +2248,7 @@
     function runTest(index, outerDone) {
         const test = config.tests[index];
         uncapturedErrorsAtTestStart = getUncapturedErrorCount();
-        const done = makeTestDone(outerDone, test, index, resourceStartFrameNumber());
+        const done = makeTestDone(outerDone, test, index);
         appliedWorkarounds = [];
         if (index >= config.tests.length) {
             done(false);
@@ -2259,6 +2275,7 @@
             failTest(done);
             return;
         }
+        done.setResourceStartFrameNumber(resourceStartFrameNumber());
 
         seed = 1;
         Math.random = seededRandom;

@@ -15,7 +15,15 @@ function report(revision, textureCount, textureBytes) {
             jsEngine: "V8",
             configuration: "RelWithDebInfo",
         },
-        settings: { validationProfile: "", testFilters: [], testIndices: [1] },
+        settings: {
+            validationProfile: "",
+            testFilters: [],
+            testIndices: [1],
+            includeExcluded: false,
+            runOnce: false,
+            stopOnFirstFailure: false,
+            captureFrame: 0,
+        },
         tests: [{
             index: 1,
             title: "Resource fixture",
@@ -58,6 +66,10 @@ const reorderedHead = JSON.parse(JSON.stringify(reorderedBase));
 reorderedHead.revision = "reordered-head";
 reorderedHead.tests.reverse();
 assert.match(buildMarkdown(reorderedHead, reorderedBase), /test execution order differs/);
+
+const includedExcluded = JSON.parse(JSON.stringify(head));
+includedExcluded.settings.includeExcluded = true;
+assert.match(buildMarkdown(includedExcluded, base), /test selections differ/);
 
 const unavailable = report("unavailable", 5, 3145728);
 unavailable.tests[0].resources = null;
