@@ -60,3 +60,19 @@ TEST(DeviceInitialization, AllowsRequestedNoopRenderer)
     });
     EXPECT_FALSE(device.IsDeviceLost());
 }
+
+TEST(DeviceInitialization, AllowsNoopFallbackDuringDeviceLoss)
+{
+#ifdef USE_NOOP_METAL_DEVICE
+    GTEST_SKIP() << "This configuration intentionally requests the Noop renderer";
+#else
+    Babylon::Graphics::DeviceImplTestAccess::SetRendererTypeGetter(&NoopRenderer);
+    const auto restoreRendererTypeGetter = gsl::finally(&RestoreRendererTypeGetter);
+
+    Babylon::Graphics::DeviceImpl device{g_deviceConfig};
+    Babylon::Graphics::DeviceImplTestAccess::LoseDevice(device);
+    EXPECT_NO_THROW(device.EnableRendering());
+    EXPECT_TRUE(device.IsDeviceLost());
+    device.DisableRendering();
+#endif
+}
