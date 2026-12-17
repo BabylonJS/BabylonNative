@@ -24,6 +24,15 @@ download from Maven. The JavaScript engines share one cache, keyed on the Playgr
 JsRuntimeHost test Gradle files and Gradle wrapper properties; the NativeWebGPU job only
 restores it.
 
+The Win32, Linux, and Android jobs publish advisory `build-metrics-*` JSON artifacts and
+job summaries. They report configure, build, test, dependency, ccache, and build-directory
+metrics. The representative Win32 x64 V8 D3D11 and Linux Clang JavaScriptCore OpenGL jobs
+also rerun CMake configure and the same build targets to record immediate incremental times.
+Build-directory usage includes intermediates, `_deps` reports the FetchContent subtree, and
+produced executables/libraries reports their aggregate on-disk footprint. These footprint
+metrics are distinct from final binary size, which is compared by `binary-size.yml`. Metrics
+collection and the incremental measurement cannot fail the build.
+
 `.github/workflows/binary-size.yml` reports how a PR changes three Playground binaries:
 the Win32 x64 D3D11 (Chakra) `RelWithDebInfo` executable, the Android arm64-v8a
 (V8) `libBabylonNativeEmbedding.so` from the release APK, and a stripped Linux x64

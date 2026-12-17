@@ -171,6 +171,17 @@ jobs:
         continue-on-error: true
         run: ./.github/scripts/build-metrics.ps1 Stop -Phase Build
 
+      - name: Measure incremental configure and build
+        if: ${{ inputs.platform == 'x64' && inputs.napi-type == 'V8' && inputs.graphics-api == 'D3D11' && !inputs.enable-sanitizers && !inputs.nativewebgpu }}
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $parameters = @{
+            BuildDirectory = "build/${{ steps.vars.outputs.solution_name }}"
+            BuildConfiguration = 'RelWithDebInfo'
+          }
+          ./.github/scripts/build-metrics.ps1 MeasureIncremental @parameters
+
       - name: Save ccache
         if: ${{ github.event_name == 'push' && success() }}
         uses: actions/cache/save@v5
