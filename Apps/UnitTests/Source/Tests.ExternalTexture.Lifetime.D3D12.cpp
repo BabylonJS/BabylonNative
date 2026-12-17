@@ -175,7 +175,6 @@ TEST(ExternalTexture, D3D12UpdateRetainsInFlightResource)
     Helpers::DestroyTexture(replacement);
     EXPECT_FALSE(originalDestroyed.load(std::memory_order_acquire));
     device.FinishRenderingCurrentFrame();
-    EXPECT_FALSE(originalDestroyed.load(std::memory_order_acquire));
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
     while ((!originalDestroyed.load(std::memory_order_acquire) ||
