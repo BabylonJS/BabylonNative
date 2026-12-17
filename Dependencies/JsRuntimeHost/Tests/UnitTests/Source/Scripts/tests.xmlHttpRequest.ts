@@ -23,6 +23,12 @@ describe("XMLHTTPRequest", function () {
         });
     }
 
+    function recordEvents(xhr: XMLHttpRequest, types: string[]) {
+        const events: string[] = [];
+        types.forEach((type) => xhr.addEventListener(type, () => events.push(`${type}:${xhr.readyState}`)));
+        return events;
+    }
+
     this.timeout(0);
 
     it("should have readyState=4 when load ends", async function () {
@@ -62,27 +68,27 @@ describe("XMLHTTPRequest", function () {
         expect(notFoundXhr.statusText).to.equal("Not Found");
     });
 
-    it("should fire 'error' event for a remote URL that returns HTTP 404", async function () {
-        // Regression test: previously the success-only continuation in XMLHttpRequest::Send
-        // skipped 'error' on async failures including non-2xx HTTP responses, so onerror
-        // observers never ran. See https://github.com/BabylonJS/JsRuntimeHost/pull/165.
+    it("should fire 'load' rather than 'error' for a completed HTTP 404 response", async function () {
         this.timeout(30000);
-        const result = await new Promise<{ errorFired: boolean; loadendFired: boolean; status: number; readyState: number }>((resolve, reject) => {
+        const result = await new Promise<{ loadFired: boolean; errorFired: boolean; loadendFired: boolean; status: number; readyState: number }>((resolve, reject) => {
             const xhr = new XMLHttpRequest();
+            let loadFired = false;
             let errorFired = false;
             let loadendFired = false;
             const guard = setTimeout(() => reject(new Error("XHR neither errored nor loadended within 25s")), 25000);
+            xhr.addEventListener("load", () => { loadFired = true; });
             xhr.addEventListener("error", () => { errorFired = true; });
             xhr.addEventListener("loadend", () => {
                 loadendFired = true;
                 clearTimeout(guard);
-                resolve({ errorFired, loadendFired, status: xhr.status, readyState: xhr.readyState });
+                resolve({ loadFired, errorFired, loadendFired, status: xhr.status, readyState: xhr.readyState });
             });
             xhr.open("GET", "https://github.com/babylonJS/BabylonNative404");
             xhr.send();
         });
         expect(result.status).to.equal(404);
-        expect(result.errorFired).to.equal(true);
+        expect(result.loadFired).to.equal(true);
+        expect(result.errorFired).to.equal(false);
         expect(result.loadendFired).to.equal(true);
         expect(result.readyState).to.equal(4);
     });
@@ -102,6 +108,144 @@ describe("XMLHTTPRequest", function () {
         const xhr: any = await createRequest("GET", "app:///Assets/symlink_target.js");
         expect(xhr.errorCode).to.equal("");
         expect(xhr.errorDetail).to.equal("");
+    });
+
+    it("should distinguish a completed local load from a missing local transport error", async function () {
+        async function run(url: string) {
+            const xhr = new XMLHttpRequest();
+            const events = recordEvents(xhr, ["readystatechange", "load", "error", "loadend"]);
+            const complete = new Promise<void>((resolve) => xhr.addEventListener("loadend", () => resolve()));
+            xhr.open("GET", url);
+            xhr.send();
+            await complete;
+            return { xhr, events };
+        }
+
+        const loaded = await run("app:///Assets/symlink_target.js");
+        expect(loaded.events).to.eql(["readystatechange:1", "readystatechange:4", "load:4", "loadend:4"]);
+        expect(loaded.xhr.status).to.equal(200);
+        for (const url of [
+            "app:///Assets/xhr_transport_error_missing.txt",
+            "file:///__jsruntimehost_missing__/xhr_transport_error_missing.txt",
+        ]) {
+            const failed = await run(url);
+            expect(failed.events, url).to.eql(["readystatechange:1", "readystatechange:4", "error:4", "loadend:4"]);
+            expect(failed.xhr.status, url).to.equal(0);
+            expect(failed.xhr.statusText, url).to.equal("");
+        }
+    });
+
+    it("should expose empty responses for each supported responseType after a transport error", async function () {
+        for (const responseType of ["text", "arraybuffer", "json"] as XMLHttpRequestResponseType[]) {
+            const xhr = await createRequest("GET", "app:///Assets/xhr_transport_error_missing.txt", undefined, responseType);
+            expect(xhr.status, responseType).to.equal(0);
+            expect(xhr.statusText, responseType).to.equal("");
+            if (responseType === "text") {
+                expect(xhr.response).to.equal("");
+                expect(xhr.responseText).to.equal("");
+            } else {
+                expect(xhr.response, responseType).to.equal(null);
+            }
+        }
+    });
+
+    it("should return null for an invalid JSON response", async function () {
+        const xhr = await createRequest("GET", "app:///Assets/symlink_target.js", undefined, "json");
+        expect(xhr.status).to.equal(200);
+        expect(xhr.response).to.equal(null);
+    });
+
+    it("should make abort before send inert", function () {
+        const xhr = new XMLHttpRequest();
+        const events = recordEvents(xhr, ["readystatechange", "abort", "loadend"]);
+
+        xhr.open("GET", "app:///Assets/symlink_target.js");
+        xhr.abort();
+        expect(events).to.eql(["readystatechange:1"]);
+        expect(xhr.readyState).to.equal(XMLHttpRequest.OPENED);
+        expect(xhr.status).to.equal(0);
+        expect(xhr.statusText).to.equal("");
+    });
+
+    it("should synchronously abort an active send in event order", async function () {
+        const xhr = new XMLHttpRequest();
+        const events = recordEvents(xhr, ["readystatechange", "load", "error", "abort", "loadend"]);
+
+        xhr.open("GET", "app:///Assets/Halo_Believe.ply");
+        xhr.send();
+        xhr.abort();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+
+        expect(events).to.eql(["readystatechange:1", "readystatechange:4", "abort:4", "loadend:4"]);
+        expect(xhr.readyState).to.equal(XMLHttpRequest.UNSENT);
+        expect(xhr.status).to.equal(0);
+        expect(xhr.statusText).to.equal("");
+    });
+
+    it("should reset without events when aborted after completion", async function () {
+        const xhr = new XMLHttpRequest();
+        const events = recordEvents(xhr, ["readystatechange", "load", "error", "abort", "loadend"]);
+        const complete = new Promise<void>((resolve) => xhr.addEventListener("loadend", () => resolve()));
+
+        xhr.open("GET", "app:///Assets/symlink_target.js");
+        xhr.send();
+        await complete;
+        const completedEvents = events.slice();
+        xhr.abort();
+
+        expect(events).to.eql(completedEvents);
+        expect(xhr.readyState).to.equal(XMLHttpRequest.UNSENT);
+        expect(xhr.status).to.equal(0);
+        expect(xhr.statusText).to.equal("");
+    });
+
+    it("should reject a second send while the first is active", function () {
+        const xhr = new XMLHttpRequest();
+        xhr.open("GET", "app:///Assets/Halo_Believe.ply");
+        xhr.send();
+        expect(() => xhr.send()).to.throw();
+        xhr.abort();
+    });
+
+    it("should cancel an active send when reopened without dispatching stale events", async function () {
+        const xhr = new XMLHttpRequest();
+        const events: string[] = [];
+        for (const type of ["load", "error", "abort", "loadend"]) {
+            xhr.addEventListener(type, () => events.push(type));
+        }
+
+        xhr.open("GET", "app:///Assets/Halo_Believe.ply");
+        xhr.send();
+        xhr.open("GET", "app:///Assets/symlink_target.js");
+        expect(xhr.readyState).to.equal(XMLHttpRequest.OPENED);
+        expect(xhr.status).to.equal(0);
+
+        const complete = new Promise<void>((resolve) => xhr.addEventListener("loadend", () => resolve()));
+        xhr.send();
+        await complete;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+
+        expect(events).to.eql(["load", "loadend"]);
+        expect(xhr.status).to.equal(200);
+        expect(xhr.responseText).to.equal("var symlink_target_js = true;");
+    });
+
+    it("should continue after a listener removes itself during dispatch", async function () {
+        const xhr = new XMLHttpRequest();
+        const calls: string[] = [];
+        const remover = () => {
+            calls.push("remover");
+            xhr.removeEventListener("loadend", remover);
+        };
+        xhr.addEventListener("loadend", remover);
+        xhr.addEventListener("loadend", () => calls.push("after"));
+
+        const complete = new Promise<void>((resolve) => xhr.addEventListener("loadend", () => resolve()));
+        xhr.open("GET", "app:///Assets/symlink_target.js");
+        xhr.send();
+        await complete;
+
+        expect(calls).to.eql(["remover", "after"]);
     });
 
     it("should throw something when opening //", async function () {

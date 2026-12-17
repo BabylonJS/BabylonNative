@@ -46,25 +46,30 @@ namespace Babylon::Polyfills::Internal
         {
             constexpr const char* Text = "text";
             constexpr const char* ArrayBuffer = "arraybuffer";
+            constexpr const char* Json = "json";
 
-            UrlLib::UrlResponseType StringToEnum(const std::string& value)
+            XMLHttpResponseType StringToEnum(const std::string& value)
             {
                 if (value == Text)
-                    return UrlLib::UrlResponseType::String;
+                    return XMLHttpResponseType::Text;
                 if (value == ArrayBuffer)
-                    return UrlLib::UrlResponseType::Buffer;
+                    return XMLHttpResponseType::ArrayBuffer;
+                if (value == Json)
+                    return XMLHttpResponseType::Json;
 
                 throw std::runtime_error{"Unsupported response type: " + value};
             }
 
-            const char* EnumToString(UrlLib::UrlResponseType value)
+            const char* EnumToString(XMLHttpResponseType value)
             {
                 switch (value)
                 {
-                    case UrlLib::UrlResponseType::String:
+                    case XMLHttpResponseType::Text:
                         return Text;
-                    case UrlLib::UrlResponseType::Buffer:
+                    case XMLHttpResponseType::ArrayBuffer:
                         return ArrayBuffer;
+                    case XMLHttpResponseType::Json:
+                        return Json;
                 }
 
                 throw std::runtime_error{"Invalid response type"};
@@ -92,7 +97,11 @@ namespace Babylon::Polyfills::Internal
             constexpr const char* ReadyStateChange = "readystatechange";
             constexpr const char* LoadEnd = "loadend";
             constexpr const char* Error = "error";
+            constexpr const char* Load = "load";
+            constexpr const char* Abort = "abort";
         }
+
+        constexpr const char* JSON_PARSER_NAME = "__jsRuntimeHostParseXHRJson";
     }
 
     void XMLHttpRequest::Initialize(Napi::Env env)
@@ -130,6 +139,7 @@ namespace Babylon::Polyfills::Internal
                 InstanceMethod("open", &XMLHttpRequest::Open),
                 InstanceMethod("send", &XMLHttpRequest::Send),
             });
+        func.Set(JSON_PARSER_NAME, Napi::Eval(env, "(function(parse) { return function(text) { try { return parse(text); } catch (error) { return null; } }; })(JSON.parse)", "XMLHttpRequestJson.js"));
 
         if (env.Global().Get(JS_XML_HTTP_REQUEST_CONSTRUCTOR_NAME).IsUndefined())
         {
@@ -142,10 +152,11 @@ namespace Babylon::Polyfills::Internal
     XMLHttpRequest::XMLHttpRequest(const Napi::CallbackInfo& info)
         : Napi::ObjectWrap<XMLHttpRequest>{info}
         , m_runtimeScheduler{JsRuntime::GetFromJavaScript(info.Env())}
+        , m_parseJson{Napi::Persistent(JsRuntime::NativeObject::GetFromJavaScript(info.Env()).Get("XMLHttpRequest").As<Napi::Function>().Get(JSON_PARSER_NAME).As<Napi::Function>())}
     {
         // XHR performs the UTF-8 decode itself so it can remove a BOM exactly once. Some UrlLib
         // string backends return raw bytes while Windows HTTP and UWP files return decoded text.
-        m_request.ResponseType(UrlLib::UrlResponseType::Buffer);
+        m_request->ResponseType(UrlLib::UrlResponseType::Buffer);
     }
 
     Napi::Value XMLHttpRequest::GetReadyState(const Napi::CallbackInfo&)
@@ -155,22 +166,32 @@ namespace Babylon::Polyfills::Internal
 
     Napi::Value XMLHttpRequest::GetResponse(const Napi::CallbackInfo& info)
     {
-        if (m_responseType == UrlLib::UrlResponseType::String)
+        if (m_readyState != ReadyState::Done || m_statusCode == 0)
         {
-            return GetResponseText(info);
+            return m_responseType == XMLHttpResponseType::Text ? Napi::String::New(Env(), "") : Env().Null();
         }
-        else
+
+        if (m_responseType == XMLHttpResponseType::ArrayBuffer)
         {
-            gsl::span<const std::byte> responseBuffer{m_request.ResponseBuffer()};
+            gsl::span<const std::byte> responseBuffer{m_request->ResponseBuffer()};
             auto arrayBuffer{Napi::ArrayBuffer::New(Env(), responseBuffer.size())};
             std::memcpy(arrayBuffer.Data(), responseBuffer.data(), arrayBuffer.ByteLength());
             return arrayBuffer;
         }
+
+        auto response = GetResponseText(info);
+        if (m_responseType == XMLHttpResponseType::Text)
+        {
+            return response;
+        }
+
+        return m_parseJson.Value().Call({response});
     }
 
     Napi::Value XMLHttpRequest::GetResponseText(const Napi::CallbackInfo&)
     {
-        if (m_responseType != UrlLib::UrlResponseType::String)
+        if (m_readyState != ReadyState::Done || m_statusCode == 0 ||
+            m_responseType == XMLHttpResponseType::ArrayBuffer)
         {
             return Napi::String::New(Env(), "");
         }
@@ -178,7 +199,7 @@ namespace Babylon::Polyfills::Internal
         // The body may legitimately contain embedded nulls: Emscripten's EXPORT_ES6 output, for
         // example, inlines the .wasm payload as a JavaScript string literal. Supply the byte
         // length explicitly so Napi does not truncate at the first null.
-        const gsl::span<const std::byte> responseBuffer{m_request.ResponseBuffer()};
+        const gsl::span<const std::byte> responseBuffer{m_request->ResponseBuffer()};
         const char* responseData = responseBuffer.empty() ? "" : reinterpret_cast<const char*>(responseBuffer.data());
         size_t responseSize = responseBuffer.size();
 
@@ -200,58 +221,75 @@ namespace Babylon::Polyfills::Internal
 
     void XMLHttpRequest::SetResponseType(const Napi::CallbackInfo&, const Napi::Value& value)
     {
+        if (m_sendActive)
+        {
+            throw Napi::Error::New(Env(), "Cannot change responseType while XMLHttpRequest is sending");
+        }
+        if (!value.IsString())
+        {
+            throw Napi::TypeError::New(Env(), "XMLHttpRequest responseType must be a string");
+        }
+
         m_responseType = ResponseType::StringToEnum(value.As<Napi::String>().Utf8Value());
     }
 
     Napi::Value XMLHttpRequest::GetResponseURL(const Napi::CallbackInfo&)
     {
-        return Napi::Value::From(Env(), m_request.ResponseUrl().data());
+        if (m_readyState != ReadyState::Done || m_statusCode == 0)
+        {
+            return Napi::String::New(Env(), "");
+        }
+
+        return Napi::Value::From(Env(), m_request->ResponseUrl().data());
     }
 
     Napi::Value XMLHttpRequest::GetStatus(const Napi::CallbackInfo&)
     {
-        return Napi::Value::From(Env(), arcana::underlying_cast(m_request.StatusCode()));
+        return Napi::Value::From(Env(), m_statusCode);
     }
 
     Napi::Value XMLHttpRequest::GetStatusText(const Napi::CallbackInfo&)
     {
         // Per the XHR spec, statusText is the empty string until a response is available
         // (status 0 means UNSENT/OPENED or a network error).
-        if (arcana::underlying_cast(m_request.StatusCode()) == 0)
-        {
-            return Napi::String::New(Env(), "");
-        }
-
-        return Napi::String::New(Env(), std::string{m_request.StatusText()});
+        return Napi::String::New(Env(), m_statusText);
     }
 
     Napi::Value XMLHttpRequest::GetErrorCode(const Napi::CallbackInfo&)
     {
         // Stable symbolic token for a transport failure (e.g. "CURLE_COULDNT_CONNECT",
         // "NSURLErrorTimedOut", "AppResourceNotFound"); empty when there was no transport failure.
-        return Napi::String::New(Env(), std::string{m_request.ErrorSymbol()});
+        return Napi::String::New(Env(), m_sendActive ? "" : std::string{m_request->ErrorSymbol()});
     }
 
     Napi::Value XMLHttpRequest::GetErrorDetail(const Napi::CallbackInfo&)
     {
         // Full normalized "<domain>:<symbol>(<code>): <detail>" string; empty when there was no
         // transport failure.
-        return Napi::String::New(Env(), std::string{m_request.ErrorString()});
+        return Napi::String::New(Env(), m_sendActive ? "" : std::string{m_request->ErrorString()});
     }
 
     Napi::Value XMLHttpRequest::GetResponseHeader(const Napi::CallbackInfo& info)
     {
         const auto headerName = info[0].As<Napi::String>().Utf8Value();
-        const auto header = m_request.GetResponseHeader(headerName);
+        if (m_readyState != ReadyState::Done || m_statusCode == 0)
+        {
+            return info.Env().Null();
+        }
+
+        const auto header = m_request->GetResponseHeader(headerName);
         return header ? Napi::Value::From(Env(), header.value()) : info.Env().Null();
     }
 
     Napi::Value XMLHttpRequest::GetAllResponseHeaders(const Napi::CallbackInfo&)
     {
-        auto responseHeaders = m_request.GetAllResponseHeaders();
         Napi::Object responseHeadersObject = Napi::Object::New(Env());
+        if (m_readyState != ReadyState::Done || m_statusCode == 0)
+        {
+            return responseHeadersObject;
+        }
 
-        for (auto& iter : responseHeaders)
+        for (auto& iter : m_request->GetAllResponseHeaders())
         {
             auto key = Napi::String::New(Env(), iter.first);
             auto value = Napi::String::New(Env(), iter.second);
@@ -263,7 +301,16 @@ namespace Babylon::Polyfills::Internal
 
     void XMLHttpRequest::SetRequestHeader(const Napi::CallbackInfo& info)
     {
-        m_request.SetRequestHeader(info[0].As<Napi::String>().Utf8Value(), info[1].As<Napi::String>().Utf8Value());
+        if (m_sendActive)
+        {
+            throw Napi::Error::New(Env(), "Cannot change request headers while XMLHttpRequest is sending");
+        }
+        if (info.Length() < 2 || !info[0].IsString() || !info[1].IsString())
+        {
+            throw Napi::TypeError::New(Env(), "XMLHttpRequest request headers must be strings");
+        }
+
+        m_request->SetRequestHeader(info[0].As<Napi::String>().Utf8Value(), info[1].As<Napi::String>().Utf8Value());
     }
 
     void XMLHttpRequest::AddEventListener(const Napi::CallbackInfo& info)
@@ -271,31 +318,32 @@ namespace Babylon::Polyfills::Internal
         const std::string eventType = info[0].As<Napi::String>().Utf8Value();
         const Napi::Function eventHandler = info[1].As<Napi::Function>();
 
-        const auto& eventHandlerRefs = m_eventHandlerRefs[eventType];
-        for (auto it = eventHandlerRefs.begin(); it != eventHandlerRefs.end(); ++it)
+        const auto& eventListeners = m_eventListeners[eventType];
+        for (const auto& listener : eventListeners)
         {
-            if (it->Value() == eventHandler)
+            if (listener->Active && listener->Callback.Value() == eventHandler)
             {
-                throw Napi::Error::New(info.Env(), "Cannot add the same event handler twice");
+                return;
             }
         }
 
-        m_eventHandlerRefs[eventType].push_back(Napi::Persistent(eventHandler));
+        m_eventListeners[eventType].push_back(std::make_shared<EventListener>(eventHandler));
     }
 
     void XMLHttpRequest::RemoveEventListener(const Napi::CallbackInfo& info)
     {
         const std::string eventType = info[0].As<Napi::String>().Utf8Value();
         const Napi::Function eventHandler = info[1].As<Napi::Function>();
-        const auto itType = m_eventHandlerRefs.find(eventType);
-        if (itType != m_eventHandlerRefs.end())
+        const auto itType = m_eventListeners.find(eventType);
+        if (itType != m_eventListeners.end())
         {
-            auto& eventHandlerRefs = itType->second;
-            for (auto it = eventHandlerRefs.begin(); it != eventHandlerRefs.end(); ++it)
+            auto& eventListeners = itType->second;
+            for (auto it = eventListeners.begin(); it != eventListeners.end(); ++it)
             {
-                if (it->Value() == eventHandler)
+                if ((*it)->Active && (*it)->Callback.Value() == eventHandler)
                 {
-                    eventHandlerRefs.erase(it);
+                    (*it)->Active = false;
+                    eventListeners.erase(it);
                     break;
                 }
             }
@@ -304,16 +352,69 @@ namespace Babylon::Polyfills::Internal
 
     void XMLHttpRequest::Abort(const Napi::CallbackInfo&)
     {
-        m_request.Abort();
+        if (!m_sendActive && m_readyState != ReadyState::Done)
+        {
+            return;
+        }
+
+        auto request = CreateRequest();
+        const auto abortedSendId = ++m_sendId;
+        m_statusCode = 0;
+        m_statusText.clear();
+
+        if (m_readyState == ReadyState::Done)
+        {
+            m_request = std::move(request);
+            m_readyState = ReadyState::Unsent;
+            return;
+        }
+
+        m_sendActive = false;
+        m_request->Abort();
+        m_request = std::move(request);
+
+        SetReadyState(ReadyState::Done);
+        if (m_sendId != abortedSendId)
+        {
+            return;
+        }
+        RaiseEvent(EventType::Abort);
+        if (m_sendId != abortedSendId)
+        {
+            return;
+        }
+        RaiseEvent(EventType::LoadEnd);
+        if (m_sendId == abortedSendId)
+        {
+            m_readyState = ReadyState::Unsent;
+            m_eventListeners.clear();
+        }
     }
 
     void XMLHttpRequest::Open(const Napi::CallbackInfo& info)
     {
-        m_url = info[1].As<Napi::String>();
+        if (info.Length() < 2 || !info[0].IsString() || !info[1].IsString())
+        {
+            throw Napi::TypeError::New(info.Env(), "XMLHttpRequest method and URL must be strings");
+        }
 
         try
         {
-            m_request.Open(MethodType::StringToEnum(info[0].As<Napi::String>().Utf8Value()), m_url);
+            auto url = info[1].As<Napi::String>().Utf8Value();
+            auto request = CreateRequest();
+            request->Open(MethodType::StringToEnum(info[0].As<Napi::String>().Utf8Value()), url);
+
+            if (m_sendActive)
+            {
+                m_request->Abort();
+                m_sendActive = false;
+            }
+
+            ++m_sendId;
+            m_request = std::move(request);
+            m_url = std::move(url);
+            m_statusCode = 0;
+            m_statusText.clear();
         }
         catch (const std::exception& e)
         {
@@ -324,12 +425,15 @@ namespace Babylon::Polyfills::Internal
             throw Napi::Error::New(info.Env(), "Unknown error opening URL");
         }
 
-        SetReadyState(ReadyState::Opened);
+        if (m_readyState != ReadyState::Opened)
+        {
+            SetReadyState(ReadyState::Opened);
+        }
     }
 
     void XMLHttpRequest::Send(const Napi::CallbackInfo& info)
     {
-        if (m_readyState != ReadyState::Opened)
+        if (m_readyState != ReadyState::Opened || m_sendActive)
         {
             throw Napi::Error::New(info.Env(), "XMLHttpRequest must be opened before it can be sent");
         }
@@ -343,7 +447,7 @@ namespace Babylon::Polyfills::Internal
 
             if (info[0].IsString())
             {
-                m_request.SetRequestBody(info[0].As<Napi::String>().Utf8Value());
+                m_request->SetRequestBody(info[0].As<Napi::String>().Utf8Value());
             }
         }
 
@@ -384,38 +488,58 @@ namespace Babylon::Polyfills::Internal
                 reference->SuppressDestruct();
                 ::operator delete(reference);
             }};
+        const auto request = m_request;
+        const auto sendId = ++m_sendId;
+        m_sendActive = true;
 
-        m_request.SendAsync()
+        request->SendAsync()
             .then(arcana::inline_scheduler, arcana::cancellation::none(), [sendRegion{std::move(sendRegion)}]() mutable {
                 sendRegion.reset();
             })
             // If the environment shuts down first, this object is destroyed while the request is in flight.
             // arcana keeps a reference to the scheduler passed to then(), so dispatch through a copy of
             // m_runtimeScheduler, and keep the shared request state alive until the continuation runs or is dropped.
-            .then(arcana::inline_scheduler, arcana::cancellation::none(), [runtimeScheduler{m_runtimeScheduler}, request{m_request}, this, anchor{std::move(anchor)}](const arcana::expected<void, std::exception_ptr>& result) mutable {
-                runtimeScheduler([request{std::move(request)}, this, anchor{std::move(anchor)}, result]() {
+            .then(arcana::inline_scheduler, arcana::cancellation::none(), [runtimeScheduler{m_runtimeScheduler}, request, sendId, this, anchor{std::move(anchor)}](const arcana::expected<void, std::exception_ptr>& result) mutable {
+                runtimeScheduler([request{std::move(request)}, sendId, this, anchor{std::move(anchor)}, result]() {
                     const Napi::ObjectReference self{std::move(*anchor)};
                     // Node-API-JSI's ObjectReference move constructor copies its
                     // source, so explicitly clear the anchor on the JavaScript
                     // thread. Other engines already leave it empty.
                     anchor->Reset();
-                    // Run on every outcome -- transport exception OR underlying request succeeded but ended in a non-2xx
-                    // status (e.g. a missing local file on UWP, where UrlLib silently retains status 0). The previous
-                    // success-only continuation here skipped readyState=Done / loadend / error and let the JS observer
-                    // hang.
-                    const auto statusCode = arcana::underlying_cast(m_request.StatusCode());
-                    const bool failed = result.has_error() || statusCode < 200 || statusCode >= 300;
+                    if (sendId != m_sendId)
+                    {
+                        return;
+                    }
 
+                    m_sendActive = false;
+                    // A completed HTTP response is a load even when its status is non-2xx. Status
+                    // zero is UrlLib's sentinel for a request that obtained no response, including
+                    // a missing local resource reported without an exception.
+                    const auto statusCode = arcana::underlying_cast(request->StatusCode());
+                    const bool failed = result.has_error() || statusCode == 0;
+                    m_statusCode = failed ? 0 : statusCode;
+                    m_statusText = failed ? "" : std::string{request->StatusText()};
                     SetReadyState(ReadyState::Done);
+                    if (sendId != m_sendId)
+                    {
+                        return;
+                    }
                     if (failed)
                     {
                         RaiseEvent(EventType::Error);
                     }
-                    RaiseEvent(EventType::LoadEnd);
-
-                    // Assume the XMLHttpRequest will only be used for a single request and clear the event handlers.
-                    // Single use seems to be the standard pattern, and we need to release our strong refs to event handlers.
-                    m_eventHandlerRefs.clear();
+                    else
+                    {
+                        RaiseEvent(EventType::Load);
+                    }
+                    if (sendId == m_sendId)
+                    {
+                        RaiseEvent(EventType::LoadEnd);
+                        if (sendId == m_sendId)
+                        {
+                            m_eventListeners.clear();
+                        }
+                    }
                 });
             });
     }
@@ -430,15 +554,28 @@ namespace Babylon::Polyfills::Internal
     {
         std::string traceName = (std::ostringstream{} << "XMLHttpRequest::RaiseEvent [" << eventType << "] [" << m_url << "]").str();
         arcana::trace_region raiseEventRegion{traceName.c_str()};
-        const auto it = m_eventHandlerRefs.find(eventType);
-        if (it != m_eventHandlerRefs.end())
+        std::vector<std::shared_ptr<EventListener>> listeners;
+        const auto it = m_eventListeners.find(eventType);
+        if (it != m_eventListeners.end())
         {
-            const auto& eventHandlerRefs = it->second;
-            for (const auto& eventHandlerRef : eventHandlerRefs)
+            listeners = it->second;
+        }
+
+        for (const auto& listener : listeners)
+        {
+            if (listener->Active)
             {
-                eventHandlerRef.Call({});
+                auto callback = Napi::Persistent(listener->Callback.Value());
+                callback.Call({});
             }
         }
+    }
+
+    std::shared_ptr<UrlLib::UrlRequest> XMLHttpRequest::CreateRequest() const
+    {
+        auto request = std::make_shared<UrlLib::UrlRequest>();
+        request->ResponseType(UrlLib::UrlResponseType::Buffer);
+        return request;
     }
 }
 
