@@ -164,6 +164,7 @@ namespace Babylon
         void SetViewPort(NativeDataStream::Reader& data);
         void SetScissor(NativeDataStream::Reader& data);
         void SetCommandDataStream(const Napi::CallbackInfo& info);
+        void SubmitCommandsIfPending(const Napi::CallbackInfo& info);
         void SubmitCommands(const Napi::CallbackInfo& info);
         void PopulateFrameStats(const Napi::CallbackInfo& info);
         void BeginFrame(const Napi::CallbackInfo&);
@@ -299,6 +300,8 @@ namespace Babylon
 
         // TODO: This should be changed to a non-owning ref once multi-update is available.
         NativeDataStream* m_commandStream{};
+        Napi::ObjectReference m_jsCommandStream{};
+        Napi::ObjectReference m_nativeCommandStream{};
 
         // JavaScript feature information used for backwards compatibility.
         struct
