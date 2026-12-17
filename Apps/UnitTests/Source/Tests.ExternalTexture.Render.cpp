@@ -212,8 +212,7 @@ TEST(ExternalTexture, RenderTextureArray)
 
 TEST(ExternalTexture, RenderTextureArrayLayerIndex)
 {
-    // OpenGL defines SKIP_EXTERNAL_TEXTURE_LAYER_VIEW_TESTS: https://github.com/BabylonJS/BabylonNative/issues/2187
-#if (defined(SKIP_EXTERNAL_TEXTURE_TESTS) && !defined(RUN_EXTERNAL_TEXTURE_ARRAY_TESTS)) || defined(SKIP_RENDER_TESTS) || defined(SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS) || defined(SKIP_EXTERNAL_TEXTURE_LAYER_VIEW_TESTS)
+#if (defined(SKIP_EXTERNAL_TEXTURE_TESTS) && !defined(RUN_EXTERNAL_TEXTURE_ARRAY_TESTS)) || defined(SKIP_RENDER_TESTS) || defined(SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS)
     GTEST_SKIP();
 #else
     RenderTextureArraySlices(true);
