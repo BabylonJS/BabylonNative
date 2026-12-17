@@ -77,6 +77,13 @@ jobs:
             echo "build_target=" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Initialize build metrics
+        shell: pwsh
+        continue-on-error: true
+        env:
+          METRICS_JOB_NAME: ${{ steps.vars.outputs.solution_name }}-${{ inputs.graphics-api }}
+        run: ./.github/scripts/build-metrics.ps1 Initialize -JobName "$env:METRICS_JOB_NAME"
+
       # MSBuild uses ccache through a copy of ccache.exe named cl.exe (see Generate solution). Invoked
       # under that name, ccache runs the real cl.exe from the PATH that MSBuild sets up.
       - name: Install ccache
@@ -110,6 +117,12 @@ jobs:
       #   The linker still produces PDBs.
       # - Precompiled headers (only used by the DirectXTK and glslang dependencies) are disabled;
       #   ccache can't cache them, and they don't speed up these single-config builds.
+      - name: Start configure metrics
+        id: configure-metrics-start
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Start -Phase Configure
+
       - name: Generate solution
         shell: cmd
         run: |
@@ -131,12 +144,32 @@ jobs:
             -D JSRUNTIMEHOST_NODE_API_TESTS=ON ^
             -D ENABLE_SANITIZERS=${{ steps.vars.outputs.sanitizer_flag }}
 
+      - name: Stop configure metrics
+        if: ${{ always() && steps.configure-metrics-start.outcome == 'success' }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Stop -Phase Configure
+
+      - name: Reset compiler cache metrics
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 ResetCache
+
+      - name: Start build metrics
+        id: build-metrics-start
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Start -Phase Build
+
       - name: Build
         shell: cmd
-        run: |
-          ccache --zero-stats
-          cmake --build build/${{ steps.vars.outputs.solution_name }} --config RelWithDebInfo ${{ steps.vars.outputs.build_target }} -- /m || exit /b 1
-          ccache --show-stats
+        run: cmake --build build/${{ steps.vars.outputs.solution_name }} --config RelWithDebInfo ${{ steps.vars.outputs.build_target }} -- /m
+
+      - name: Stop build metrics
+        if: ${{ always() && steps.build-metrics-start.outcome == 'success' }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Stop -Phase Build
 
       - name: Save ccache
         if: ${{ github.event_name == 'push' && success() }}
@@ -174,6 +207,12 @@ jobs:
             reg add HKCU\Software\Microsoft\VisualStudio\Debugger\JIT\{F200A7E7-DEA5-11D0-B854-00A0244A1DE2}\%%i /f /v Disabled /t REG_DWORD /d 1
           )
 
+      - name: Start test metrics
+        id: test-metrics-start
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Start -Phase Test
+
       # Visual validation runs only on V8 so results don't depend on engine-specific
       # quirks of Chakra/JSI/Hermes/QuickJS; the other engines still run UnitTests.
       # --test-timeout fails a stuck test (or a native hang, via the watchdog) in
@@ -200,6 +239,12 @@ jobs:
         run: |
           cd build\${{ steps.vars.outputs.solution_name }}\Apps\Playground\RelWithDebInfo
           Playground --headless --test-timeout=300 app:///Scripts/validation_native.js
+
+      - name: Pause test metrics
+        if: ${{ always() && steps.test-metrics-start.outcome == 'success' }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Stop -Phase Test
 
       - name: Upload Rendered Pictures (NativeWebGPU)
         if: ${{ inputs.nativewebgpu && !cancelled() }}
@@ -240,6 +285,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\Dumps" | Out-Null
           Copy-Item -Path "build\${{ steps.vars.outputs.solution_name }}\Apps\Playground\RelWithDebInfo\Playground.*" -Destination "$env:RUNNER_TEMP\Dumps\" -ErrorAction SilentlyContinue
 
+      - name: Continue test metrics
+        id: test-metrics-continue
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Start -Phase Test
+
       - name: Unit Tests
         if: ${{ inputs.graphics-api != 'D3D12' }}
         shell: cmd
@@ -272,6 +323,28 @@ jobs:
         run: |
           cd build\${{ steps.vars.outputs.solution_name }}\Dependencies\JsRuntimeHost\Tests\NodeApi\RelWithDebInfo
           NodeApiTests
+
+      - name: Stop test metrics
+        if: ${{ always() && steps.test-metrics-continue.outcome == 'success' }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Stop -Phase Test
+
+      - name: Report build metrics
+        if: ${{ always() }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Finalize -BuildDirectory "build/${{ steps.vars.outputs.solution_name }}"
+
+      - name: Upload build metrics
+        if: ${{ always() && hashFiles('build-metrics.json') != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-metrics-${{ steps.vars.outputs.solution_name }}-${{ inputs.graphics-api }}-${{ inputs.nativewebgpu && 'NativeWebGPU' || 'NativeEngine' }}
+          path: build-metrics.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Stage UnitTests Crash Dump
         if: failure()

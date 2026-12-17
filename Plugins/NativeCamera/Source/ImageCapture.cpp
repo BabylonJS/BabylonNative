@@ -5,13 +5,13 @@
 #include <Babylon/JsRuntimeScheduler.h>
 
 #ifdef _MSC_VER
-    #define DISABLE_UNREACHABLE_CODE_WARNINGS \
-        __pragma(warning(push)) \
+#define DISABLE_UNREACHABLE_CODE_WARNINGS \
+    __pragma(warning(push))               \
         __pragma(warning(disable : 4702))
-    #define ENABLE_UNREACHABLE_CODE_WARNINGS __pragma(warning(pop))
+#define ENABLE_UNREACHABLE_CODE_WARNINGS __pragma(warning(pop))
 #else
-    #define DISABLE_UNREACHABLE_CODE_WARNINGS
-    #define ENABLE_UNREACHABLE_CODE_WARNINGS
+#define DISABLE_UNREACHABLE_CODE_WARNINGS
+#define ENABLE_UNREACHABLE_CODE_WARNINGS
 #endif
 
 namespace Babylon::Plugins::Internal
@@ -20,16 +20,14 @@ namespace Babylon::Plugins::Internal
     {
         std::string RedEyeReductionToString(RedEyeReduction redEyeReduction)
         {
-            return
-                redEyeReduction == RedEyeReduction::Always ? "always" :
-                redEyeReduction == RedEyeReduction::Controllable ? "controllable" : "never";
+            return redEyeReduction == RedEyeReduction::Always ? "always" : redEyeReduction == RedEyeReduction::Controllable ? "controllable"
+                                                                                                                            : "never";
         }
 
         std::string FillLightModeToString(FillLightMode fillLightMode)
         {
-           return
-                fillLightMode == FillLightMode::Auto ? "auto" :
-                fillLightMode == FillLightMode::Flash ? "flash" : "off";
+            return fillLightMode == FillLightMode::Auto ? "auto" : fillLightMode == FillLightMode::Flash ? "flash"
+                                                                                                         : "off";
         }
 
         Napi::Array FillLightModesToNapi(const Napi::Env& env, const std::set<FillLightMode>& fillLightModes)
@@ -159,43 +157,50 @@ namespace Babylon::Plugins::Internal
                 }
             }
             //unreachable code is detected below in x86 Release build. Not obvious fix so Warning as error doesn't break the build. Disabling warning for now.
-DISABLE_UNREACHABLE_CODE_WARNINGS
+            DISABLE_UNREACHABLE_CODE_WARNINGS
             auto env = info.Env();
             auto deferred = Napi::Promise::Deferred::New(env);
+            struct JavaScriptState final
+            {
+                Napi::Env Env;
+                Napi::Promise::Deferred Deferred;
+            };
+            auto jsState{std::make_unique<JavaScriptState>(JavaScriptState{env, deferred})};
             // Take a photo and synchronously (via inline_scheduler) make a copy of the data (since we know nothing about its lifetime) before
             // transitioning back to the JavaScript thread to complete the promise.
             m_cameraDevice->TakePhotoAsync(m_photoSettings).then(arcana::inline_scheduler, arcana::cancellation::none(), [](gsl::span<const uint8_t> result) {
-                std::vector<uint8_t> bytes{};
-                bytes.resize(result.size());
-                std::memcpy(bytes.data(), result.data(), result.size());
-                return bytes;
-            }).then(m_runtimeScheduler, arcana::cancellation::none(), [env, deferred](const arcana::expected<std::vector<uint8_t>, std::exception_ptr>& result) {
-                if (result.has_error())
-                {
-                    deferred.Reject(Napi::Error::New(env, result.error()).Value());
-                    return;
-                }
+                                                               std::vector<uint8_t> bytes{};
+                                                               bytes.resize(result.size());
+                                                               std::memcpy(bytes.data(), result.data(), result.size());
+                                                               return bytes;
+                                                           })
+                .then(arcana::inline_scheduler, arcana::cancellation::none(), [runtimeScheduler{m_runtimeScheduler}, jsState{std::move(jsState)}](arcana::expected<std::vector<uint8_t>, std::exception_ptr> result) mutable {
+                    runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [result{std::move(result)}](JavaScriptState& jsState) mutable {
+                        if (result.has_error())
+                        {
+                            jsState.Deferred.Reject(Napi::Error::New(jsState.Env, result.error()).Value());
+                            return;
+                        }
 
-                // Create a JS ArrayBuffer and copy the image into the buffer.
-                auto arrayBuffer = Napi::ArrayBuffer::New(env, result.value().size());
-                std::memcpy(arrayBuffer.Data(), result.value().data(), result.value().size());
+                        // Create a JS ArrayBuffer and copy the image into the buffer.
+                        auto arrayBuffer = Napi::ArrayBuffer::New(jsState.Env, result.value().size());
+                        std::memcpy(arrayBuffer.Data(), result.value().data(), result.value().size());
 
-                // Ideally we'd have a real Blob polyfill, but we can also create a partial polyfill object inline here (enough to access the underlying ArrayBuffer).
-                auto arrayBufferDeferred = Napi::Promise::Deferred::New(env);
-                arrayBufferDeferred.Resolve(arrayBuffer);
+                        // Ideally we'd have a real Blob polyfill, but we can also create a partial polyfill object inline here (enough to access the underlying ArrayBuffer).
+                        auto arrayBufferDeferred = Napi::Promise::Deferred::New(jsState.Env);
+                        arrayBufferDeferred.Resolve(arrayBuffer);
 
-                auto arrayBufferFunction = Napi::Function::New(env, [arrayBufferDeferred](const Napi::CallbackInfo&) -> Napi::Value {
-                    return arrayBufferDeferred.Promise();
-                }, "arrayBuffer");
+                        auto arrayBufferFunction = Napi::Function::New(jsState.Env, [arrayBufferDeferred](const Napi::CallbackInfo&) -> Napi::Value { return arrayBufferDeferred.Promise(); }, "arrayBuffer");
 
-                auto blob = Napi::Object::New(env);
-                blob.Set("arrayBuffer", arrayBufferFunction);
-                blob.Set("size", arrayBuffer.ByteLength());
-                blob.Set("type", "image/jpeg");
+                        auto blob = Napi::Object::New(jsState.Env);
+                        blob.Set("arrayBuffer", arrayBufferFunction);
+                        blob.Set("size", arrayBuffer.ByteLength());
+                        blob.Set("type", "image/jpeg");
 
-                deferred.Resolve(blob);
-            });
-ENABLE_UNREACHABLE_CODE_WARNINGS
+                        jsState.Deferred.Resolve(blob);
+                    });
+                });
+            ENABLE_UNREACHABLE_CODE_WARNINGS
             return deferred.Promise();
         }
 

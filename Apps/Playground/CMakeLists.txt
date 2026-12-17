@@ -30,6 +30,7 @@ set(SCRIPTS
     "Scripts/native_env.js"
     "Scripts/experience.js"
     "Scripts/playground_runner.js"
+    "Scripts/performance_native.js"
     "Scripts/validation_native.js"
     "Scripts/dawn_playground.js"
     "Scripts/config.json")

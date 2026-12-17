@@ -152,6 +152,11 @@ Java_com_android_babylonnative_playground_PlaygroundActivity_loadBootstrapScript
     // completes engine init on the JS thread.
     Playground::LoadBootstrapScripts(*runtime);
 
+    if (g_options.Performance && g_options.Scripts.empty())
+    {
+        g_options.Scripts.emplace_back("app:///Scripts/performance_native.js");
+    }
+
     jobjectArray scripts = env->NewObjectArray(static_cast<jsize>(g_options.Scripts.size()), stringClass, nullptr);
     for (size_t i = 0; i < g_options.Scripts.size(); ++i)
     {

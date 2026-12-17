@@ -53,7 +53,12 @@ namespace
 
         if (options.Scripts.empty())
         {
-            g_runtime->LoadScript(options.ListTests ? "app:///Scripts/validation_native.js" : "app:///Scripts/experience.js");
+            const char* script = options.ListTests ? "app:///Scripts/validation_native.js" : "app:///Scripts/experience.js";
+            if (options.Performance)
+            {
+                script = "app:///Scripts/performance_native.js";
+            }
+            g_runtime->LoadScript(script);
         }
         else
         {

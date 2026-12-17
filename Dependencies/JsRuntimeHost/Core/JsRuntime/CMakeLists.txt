@@ -15,6 +15,12 @@ target_link_libraries(JsRuntime
     PUBLIC napi-extensions
     PRIVATE arcana)
 
+# Expose test-only hooks to test builds; excluded from consumer builds.
+if(JSRUNTIMEHOST_TESTS)
+    target_compile_definitions(JsRuntime
+        PUBLIC JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS)
+endif()
+
 set_property(TARGET JsRuntime PROPERTY FOLDER Core)
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${SOURCES})
 

@@ -27,6 +27,8 @@
 #include <utility>
 #include <vector>
 
+#include "StandardStreamLoggerLineChunker.h"
+
 namespace
 {
     enum class Stream
@@ -70,20 +72,13 @@ namespace
         return true;
     }
 
-    void EmitLine(Stream stream, std::string line)
+    void EmitLine(Stream stream, const std::string& line)
     {
-        if (!line.empty() && line.back() == '\r')
-        {
-            line.pop_back();
-        }
         OsWritePlatform(stream == Stream::Error, line);
     }
 
     void Drain(int readFd, int originalFd, Stream stream)
     {
-        // Cap mirrored lines below typical platform limits (~4 KiB for
-        // OutputDebugStringA / logcat / os_log). Leave headroom under 4096.
-        constexpr size_t MAX_PLATFORM_LINE_SIZE{3800};
         std::array<char, 1024> buffer{};
         std::string pending{};
 
@@ -111,36 +106,21 @@ namespace
 
             pending.append(buffer.data(), size);
 
-            // Consume complete lines via a start index so we only memmove once
-            // per read batch instead of on every newline.
-            size_t start = 0;
-            for (;;)
+            const size_t consumed = Babylon::StandardStreamLogger::Internal::ConsumePlatformLines(
+                pending, [stream](const std::string& line) { EmitLine(stream, line); });
+            if (consumed != 0)
             {
-                const size_t newline = pending.find('\n', start);
-                if (newline != std::string::npos)
-                {
-                    EmitLine(stream, pending.substr(start, newline - start));
-                    start = newline + 1;
-                }
-                else if (pending.size() - start >= MAX_PLATFORM_LINE_SIZE)
-                {
-                    EmitLine(stream, pending.substr(start, MAX_PLATFORM_LINE_SIZE));
-                    start += MAX_PLATFORM_LINE_SIZE;
-                }
-                else
-                {
-                    break;
-                }
-            }
-            if (start != 0)
-            {
-                pending.erase(0, start);
+                pending.erase(0, consumed);
             }
         }
 
         if (!pending.empty())
         {
-            EmitLine(stream, std::move(pending));
+            if (pending.back() == '\r')
+            {
+                pending.pop_back();
+            }
+            EmitLine(stream, pending);
         }
         (void)OsClose(readFd);
         if (originalFd >= 0)

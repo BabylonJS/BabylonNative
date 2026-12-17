@@ -49,8 +49,9 @@ The Windows PR matrix also covers x86 Chakra and Windows Store x64 JSI/V8
 builds. Windows Store coverage is build-only. Sanitizer coverage stays in
 `nightly-extended.yml`: the existing native Windows/macOS jobs run the component
 tests, with standalone runtime jobs for Linux address/undefined-behavior
-sanitizers and Linux/macOS thread sanitizer. The standalone jobs do not rebuild
-the renderer.
+sanitizers and Linux/macOS thread sanitizer. The standalone runtime jobs do not
+rebuild the renderer. Babylon Native's UnitTests run on Linux under
+ASan+UBSan (JavaScriptCore) and TSan (QuickJS) in separate jobs.
 
 Mobile builds publish installable test artifacts without booting a simulator.
 Each classic `build-android.yml` and `build-ios.yml` build job also builds
@@ -112,6 +113,11 @@ cross runners. `ci-complete` requires `AndroidTests`, `iOSTests`,
 and the ordinary build/install checks to succeed. It depends on `iOSTests`
 instead of redundantly depending on `iOS_Xcode26`, which is already required by `iOSTests`.
 Failures, cancellations and unexpected skips cannot pass the final gate.
+Temporarily, the macOS and iOS jobs (`MacOS*`, `iOS_Xcode26`, `iOSTests`,
+`iOS_NativeWebGPU`, `iOS_Installation` and `MacOS_Installation`) are skipped on pull requests
+while GitHub-hosted macOS runners are unreliable; they still run on pushes to `master`,
+and `ci-complete` accepts `skipped` for exactly those jobs on pull requests only.
+See [BabylonJS/BabylonNative#2233](https://github.com/BabylonJS/BabylonNative/issues/2233).
 
 The Babylon Native build system is founded on a lateral dependency management strategy 
 implemented using Git Submodules and CMake build targets. This system is designed to be

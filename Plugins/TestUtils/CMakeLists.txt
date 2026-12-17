@@ -14,7 +14,8 @@ target_link_libraries(TestUtils
     PUBLIC napi
     PRIVATE JsRuntimeInternal
     PUBLIC GraphicsDevice
-    PRIVATE GraphicsDeviceContext)
+    PRIVATE GraphicsDeviceContext
+    PRIVATE bgfx)
 
 if(BABYLON_NATIVE_PLUGIN_NATIVEENGINE_LOAD_IMAGES)
     target_compile_definitions(TestUtils

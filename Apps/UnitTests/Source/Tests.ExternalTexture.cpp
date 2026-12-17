@@ -170,7 +170,7 @@ TEST(ExternalTexture, AddToContextAsyncAndUpdate)
 
 TEST(ExternalTexture, AddToContextAsyncWithLayerIndex)
 {
-#if defined(SKIP_EXTERNAL_TEXTURE_TESTS) || defined(SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS)
+#if (defined(SKIP_EXTERNAL_TEXTURE_TESTS) && !defined(RUN_EXTERNAL_TEXTURE_ARRAY_TESTS)) || defined(SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS)
     GTEST_SKIP();
 #else
     Babylon::Graphics::Device device{g_deviceConfig};

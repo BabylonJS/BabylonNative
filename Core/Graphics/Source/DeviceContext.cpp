@@ -127,6 +127,11 @@ namespace Babylon::Graphics
         return m_graphicsImpl.GetHeight();
     }
 
+    uint32_t DeviceContext::GetLastSubmittedFrameNumber() const
+    {
+        return m_graphicsImpl.GetLastSubmittedFrameNumber();
+    }
+
     float DeviceContext::GetDevicePixelRatio()
     {
         return m_graphicsImpl.GetDevicePixelRatio();

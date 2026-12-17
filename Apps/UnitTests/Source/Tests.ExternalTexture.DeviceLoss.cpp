@@ -10,9 +10,12 @@
 
 #include "Helpers.h"
 
+#include <gsl/util>
+
 #include <cstdlib>
 #include <future>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -62,31 +65,42 @@ namespace
 }
 
 // End-to-end test for the wrapped-native-texture device-loss restore flow:
-//   1. Create explicit deviceA, wrap a texture on deviceA, render red, readback → expect red.
-//   2. DisableRendering -> UpdateDevice(deviceB) tears bgfx down and re-points the Graphics::Device
-//      at a fresh graphics device. The next StartRenderingCurrentFrame triggers EnableRendering
-//      which re-inits bgfx and fires the JS render-reset callback (BJS _restoreEngineAfterContextLost).
-//      BJS's rebuild walks skip InternalTextureSource.External, leaving the wrapped RT untouched.
-//   3. Create a NEW external texture on deviceB, call updateWrappedNativeTexture to repoint the
-//      wrapper at the new handle, render blue, readback → expect blue.
+//   1. Wrap a texture on the active device, render red, readback → expect red.
+//   2. DisableRendering tears bgfx down. Backends that support external devices switch to a fresh
+//      device; OpenGL lets bgfx create a fresh context. The next StartRenderingCurrentFrame fires
+//      the JS render-reset callback (BJS _restoreEngineAfterContextLost). BJS's rebuild walks skip
+//      InternalTextureSource.External, leaving the wrapped RT untouched.
+//   3. Create a NEW external texture on the restored device/context, call
+//      updateWrappedNativeTexture to repoint the wrapper, render blue, readback → expect blue.
 TEST(ExternalTexture, RestoreAfterDeviceLoss)
 {
 #if defined(SKIP_EXTERNAL_TEXTURE_TESTS) || defined(SKIP_RENDER_TESTS) || defined(SKIP_DEVICE_LOSS_TESTS)
     GTEST_SKIP();
 #else
+#if defined(BABYLON_NATIVE_GRAPHICS_API_OPENGL)
+    Babylon::Graphics::Device device{g_deviceConfig};
+#else
     Babylon::Graphics::DeviceT deviceA = Helpers::CreateDevice();
     ASSERT_NE(deviceA, nullptr);
     Babylon::Graphics::DeviceT deviceB = nullptr;
 
+    // Declared before the Graphics::Device so the graphics devices outlive it, as Device.h requires.
+    const auto destroyDevices = gsl::finally([&] {
+        Helpers::DestroyDevice(deviceB);
+        Helpers::DestroyDevice(deviceA);
+    });
+
     Babylon::Graphics::Configuration config = g_deviceConfig;
     config.Device = deviceA;
     Babylon::Graphics::Device device{config};
+#endif
 
     device.StartRenderingCurrentFrame();
 
     auto nativeTexture1 = Helpers::CreateTexture(
         device.GetPlatformInfo().Device, TEX_SIZE, TEX_SIZE, 1, true);
-    Babylon::Plugins::ExternalTexture externalTexture{nativeTexture1};
+    std::optional<Babylon::Plugins::ExternalTexture> externalTexture{
+        std::in_place, nativeTexture1};
 
     Babylon::AppRuntime::Options options{};
     options.UnhandledExceptionHandler = [](const Napi::Error& error) {
@@ -115,7 +129,7 @@ TEST(ExternalTexture, RestoreAfterDeviceLoss)
     loader.Dispatch([&externalTexture, &startupDone](Napi::Env env) {
         try
         {
-            auto jsNativeTexture = externalTexture.CreateForJavaScript(env);
+            auto jsNativeTexture = externalTexture->CreateForJavaScript(env);
             env.Global().Get("startup").As<Napi::Function>().Call({
                 jsNativeTexture,
                 Napi::Number::New(env, TEX_SIZE),
@@ -162,27 +176,38 @@ TEST(ExternalTexture, RestoreAfterDeviceLoss)
     EXPECT_GT(stats1.pureRed, 100u) << "Before restore: expected red plane pixels.";
     EXPECT_EQ(stats1.pureBlue, 0u) << "Before restore: no blue expected.";
 
-    // --- Simulate device loss: tear bgfx down on deviceA and re-point Graphics::Device at deviceB ---
+    // OpenGL texture names belong to the context that created them. Release the old texture while
+    // that context is still current, before bgfx tears it down and creates the replacement context.
+#if defined(BABYLON_NATIVE_GRAPHICS_API_OPENGL)
+    externalTexture.reset();
+    Helpers::DestroyTexture(nativeTexture1);
+    nativeTexture1 = nullptr;
+#endif
+
+    // --- Simulate device loss: tear bgfx down and, where supported, re-point Graphics::Device ---
     device.DisableRendering();
 
+#if !defined(BABYLON_NATIVE_GRAPHICS_API_OPENGL)
     deviceB = Helpers::CreateDevice();
     ASSERT_NE(deviceB, nullptr);
     device.UpdateDevice(deviceB);
+#endif
 
     // The next StartRenderingCurrentFrame (inside phase 2 below) triggers EnableRendering -> bgfx::init
-    // on deviceB -> render-reset callback -> BJS _restoreEngineAfterContextLost (Native override) ->
+    // on the restored device/context -> render-reset callback -> BJS _restoreEngineAfterContextLost ->
     // _rebuildGraphicsResources -> onContextRestoredObservable. External-source RT wrappers and
     // InternalTextures are skipped by the rebuild walks, leaving our wrapped RT intact and waiting
     // for updateWrappedNativeTexture below.
 
-    // --- Phase 2: simulate device restore with a NEW texture on deviceB, call restoreTexture, render blue, readback ---
-    // bgfx is torn down between DisableRendering and EnableRendering, so device.GetPlatformInfo().Device
-    // (which goes through bgfx::getInternalData) returns stale data in this window. Create the new texture
-    // directly on deviceB instead.
-    auto nativeTexture2 = Helpers::CreateTexture(deviceB, TEX_SIZE, TEX_SIZE, 1, true);
-    Babylon::Plugins::ExternalTexture externalTexture2{nativeTexture2};
-
+    // --- Phase 2: create a NEW texture on the restored device, call restoreTexture, render blue, readback ---
     device.StartRenderingCurrentFrame();
+
+    // OpenGL object allocation targets the current context. StartRenderingCurrentFrame has made
+    // bgfx's newly created context current, so the existing GL helper allocates in the replacement
+    // context rather than the context that was destroyed above.
+    auto nativeTexture2 = Helpers::CreateTexture(
+        device.GetPlatformInfo().Device, TEX_SIZE, TEX_SIZE, 1, true);
+    Babylon::Plugins::ExternalTexture externalTexture2{nativeTexture2};
 
     std::promise<void> restoreDone;
     loader.Dispatch([&externalTexture2, &restoreDone](Napi::Env env) {
@@ -231,11 +256,10 @@ TEST(ExternalTexture, RestoreAfterDeviceLoss)
     EXPECT_EQ(stats2.pureRed, 0u) << "After restore: red should be gone (color switched to blue).";
     EXPECT_GT(stats2.pureBlue, 100u) << "After restore: expected blue plane pixels.";
 
+    externalTexture.reset();
+#if !defined(BABYLON_NATIVE_GRAPHICS_API_OPENGL)
     Helpers::DestroyTexture(nativeTexture1);
+#endif
     Helpers::DestroyTexture(nativeTexture2);
-
-    // Graphics::Device destructs at scope exit; release the underlying graphics devices.
-    Helpers::DestroyDevice(deviceB);
-    Helpers::DestroyDevice(deviceA);
 #endif
 }
