@@ -33,7 +33,7 @@ jobs:
 - job: Nightly
   displayName: Nightly
   pool:
-    vmImage: 'windows-2022'
+    vmImage: 'windows-2025-vs2026'
   # Packaged VisualizationTests alone take ~40 min and grow as tests are enabled; the default
   # 60 min job limit cancels the run before the packages Babylon.js consumes are uploaded.
   timeoutInMinutes: 180
@@ -41,7 +41,7 @@ jobs:
   - checkout: self
 
   - script: |
-      cmake -G "Visual Studio 17 2022" -B build -A x64 -D NAPI_JAVASCRIPT_ENGINE=V8 -D BX_CONFIG_DEBUG=ON -D BABYLON_NATIVE_BGFX_TRACE=OFF -D BABYLON_DEBUG_TRACE=ON -D BABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON -D BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON
+      cmake -G "Visual Studio 18 2026" -B build -A x64 -D NAPI_JAVASCRIPT_ENGINE=V8 -D BX_CONFIG_DEBUG=ON -D BABYLON_NATIVE_BGFX_TRACE=OFF -D BABYLON_DEBUG_TRACE=ON -D BABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON -D BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON
     displayName: 'Generate solution'
 
   - script: |
@@ -169,7 +169,7 @@ jobs:
   displayName: Win32 x64 D3D11 Hermes
   timeoutInMinutes: 180
   pool:
-    vmImage: 'windows-2022'
+    vmImage: 'windows-2025-vs2026'
   steps:
   - checkout: self
 
@@ -198,7 +198,7 @@ jobs:
     displayName: Cache ccache
 
   - script: |
-      cmake -G "Visual Studio 17 2022" -B build/Win32_x64_Hermes -A x64 ^
+      cmake -G "Visual Studio 18 2026" -B build/Win32_x64_Hermes -A x64 ^
         -D "CMAKE_VS_GLOBALS=CLToolExe=cl.exe;CLToolPath=$(Agent.TempDirectory)\ccache-cl;UseMultiToolTask=true" ^
         -D CMAKE_POLICY_DEFAULT_CMP0141=NEW ^
         -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded ^

@@ -51,7 +51,7 @@ jobs:
         run: node .github/scripts/test-binary-size-comment.mjs
 
   Win32_x64_D3D11:
-    runs-on: windows-2022
+    runs-on: windows-2025-vs2026
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
@@ -124,7 +124,7 @@ jobs:
               $sha = if ($side -eq 'base') { $env:BASE_SHA } else { $env:HEAD_SHA }
               Write-Host "::group::Build $side ($sha)"
               git checkout --quiet --detach $sha
-              cmake -G "Visual Studio 17 2022" -B build/Win32_x64 -A x64 --fresh `
+              cmake -G "Visual Studio 18 2026" -B build/Win32_x64 -A x64 --fresh `
                   -D "CMAKE_VS_GLOBALS=CLToolExe=cl.exe;CLToolPath=$env:RUNNER_TEMP\ccache-cl;UseMultiToolTask=true" `
                   -D CMAKE_POLICY_DEFAULT_CMP0141=NEW `
                   -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `

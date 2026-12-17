@@ -7,7 +7,11 @@ This is done for various platforms when a PR is opened, for nightly build and wh
 To keep PR feedback fast, the slow or runner-scarce jobs run only in Azure nightly pipelines (at the repo root; both can also be queued manually): Hermes builds and the macOS-hosted Android builds run in `nightly.yml`, and the Win32 and macOS sanitizer builds run in `nightly-extended.yml`. Pushing a new commit to a PR cancels that PR's in-flight CI run.
 CI will also take care of code quality: Warnings are treated as error and will break the build. A PR can't be merged if the build fails.
 
-PR and master-push checks run through `.github/workflows/ci.yml`. The Linux and
+PR and master-push checks run through `.github/workflows/ci.yml`. The Windows jobs
+in GitHub Actions and Azure Pipelines use the `windows-2025-vs2026` image and
+CMake's `Visual Studio 18 2026` generator. Switch to `windows-2025` when its
+published image includes Visual Studio 2026 and CMake 4.2 or newer.
+The Linux and
 Win32 builds restore a weekly ccache generation saved by the first master push in
 that week; PR runs only restore it. Android uses ccache within each job, but does
 not persist compiler outputs because cross-run hit rates are too low to justify
