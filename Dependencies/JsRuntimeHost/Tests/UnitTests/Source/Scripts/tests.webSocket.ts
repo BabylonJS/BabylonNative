@@ -6,7 +6,7 @@ describe("WebSocket", function () {
     it("should connect correctly with one websocket connection", function (done) {
         const url = `${webSocketTestUrl}/echo`;
         const ws = new WebSocket(url);
-        const testMessage = "testMessage";
+        const testMessage = "test\u0000Message";
         let error: unknown;
 
         ws.onopen = () => {
@@ -126,6 +126,12 @@ describe("WebSocket", function () {
         ws1.onerror = () => {
             error = new Error("WebSocket failed");
         };
+    });
+
+    it("should release an open connection when the runtime shuts down", function (done) {
+        const ws = new WebSocket(`${webSocketTestUrl}/echo`);
+        ws.onopen = () => done();
+        ws.onerror = () => done(new Error("WebSocket failed"));
     });
 
     it("should trigger error callback with invalid server", function (done) {

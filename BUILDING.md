@@ -426,6 +426,9 @@ sudo apt-get install -y \
     libwayland-dev clang g++ cmake ninja-build xvfb xauth
 ```
 
+Linux embedders that link the installed static archives directly must also add the
+libsoup 3 linker flags, for example with `pkg-config --libs libsoup-3.0`.
+
 ### JavaScriptCore
 
 Configure and build the applications:
