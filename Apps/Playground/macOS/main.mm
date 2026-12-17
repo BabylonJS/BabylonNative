@@ -41,7 +41,12 @@ namespace
         Playground::LoadBootstrapScripts(runtime);
         if (options.Scripts.empty())
         {
-            runtime.LoadScript(options.ListTests ? "app:///Scripts/validation_native.js" : "app:///Scripts/experience.js");
+            const char* script = options.ListTests ? "app:///Scripts/validation_native.js" : "app:///Scripts/experience.js";
+            if (options.Performance)
+            {
+                script = "app:///Scripts/performance_native.js";
+            }
+            runtime.LoadScript(script);
         }
         else
         {

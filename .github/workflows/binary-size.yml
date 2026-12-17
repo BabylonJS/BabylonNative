@@ -1,8 +1,9 @@
 name: Binary Size
 
 # Builds Playground at the pull request's merge base and at its head, then reports how the size of
-# the binary changed, by section, static library and symbol. The report is advisory: it's in the job
-# summary, as annotations on the run, and in the binary-size artifact. It never fails the build.
+# the Win32 executable, Android arm64 shared library and Linux executable changed. The report is
+# advisory: it's in each job summary, as annotations on the run, and in binary-size artifacts. It
+# never fails the build because of a size change.
 on:
   pull_request:
     branches: [master]
@@ -34,6 +35,21 @@ env:
   CCACHE_MAXSIZE: 2G
 
 jobs:
+  Comment_renderer_tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/binary-size-comment.mjs
+            .github/scripts/test-binary-size-comment.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Test PR comment renderer
+        run: node .github/scripts/test-binary-size-comment.mjs
+
   Win32_x64_D3D11:
     runs-on: windows-2022
     timeout-minutes: 60
@@ -146,5 +162,252 @@ jobs:
         with:
           name: binary-size
           path: ${{ runner.temp }}/binary-size/report
+          retention-days: 14
+          if-no-files-found: ignore
+
+  Android_arm64_V8:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      NDK_VERSION: '28.2.13676358'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Select commits
+        id: commits
+        shell: pwsh
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          INPUT_BASE: ${{ inputs.base }}
+          INPUT_HEAD: ${{ inputs.head }}
+        run: |
+          function Resolve-Commit([string] $ref) {
+              if ($ref -notmatch '^\w[\w./^~-]*$') { throw "Invalid ref '$ref'." }
+              git rev-parse --verify --quiet "$ref^{commit}"
+              if ($LASTEXITCODE -ne 0) {
+                  git fetch --quiet --filter=blob:none origin $ref
+                  if ($LASTEXITCODE -ne 0) { throw "Can't fetch '$ref'." }
+                  git rev-parse --verify FETCH_HEAD^{commit}
+              }
+          }
+          $head = if ($env:PR_HEAD) { $env:PR_HEAD } elseif ($env:INPUT_HEAD) { Resolve-Commit $env:INPUT_HEAD } else { $env:GITHUB_SHA }
+          $base = if ($env:INPUT_BASE) { Resolve-Commit $env:INPUT_BASE } else { git merge-base $(if ($env:PR_BASE) { $env:PR_BASE } else { 'origin/master' }) $head }
+          if (-not $base -or $LASTEXITCODE -ne 0) { throw "Can't find the base commit." }
+          "Base $base, head $head"
+          "base=$base" >> $env:GITHUB_OUTPUT
+          "head=$head" >> $env:GITHUB_OUTPUT
+          # The base commit may not have the script.
+          Copy-Item .github/scripts/binary-size.ps1 $env:RUNNER_TEMP
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install ccache
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ccache
+
+      # Reuses the caches that master pushes save for Android_Ubuntu_V8; this workflow never
+      # saves caches of its own. Keep the build arguments below in sync with build-android.yml.
+      - name: Restore ccache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-android-Linux-V8-${{ steps.commits.outputs.base }}
+          restore-keys: |
+            ccache-android-Linux-V8-
+
+      - name: Restore Gradle dependencies
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-android-Linux-${{ hashFiles('Apps/Playground/Android/**/*.gradle', 'Apps/Playground/Android/**/gradle*.properties', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/**/*.gradle', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/**/gradle*.properties') }}
+          restore-keys: |
+            gradle-android-Linux-
+
+      # The APK contains the stripped library that ships. Keep an unstripped copy from CMake only
+      # for attributing changes to symbols with llvm-nm.
+      - name: Build base and head
+        shell: bash
+        env:
+          BASE_SHA: ${{ steps.commits.outputs.base }}
+          HEAD_SHA: ${{ steps.commits.outputs.head }}
+          CCACHE_MAXSIZE: 500M
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: |
+          set -euo pipefail
+          llvm_bin="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          for side in base head; do
+            sha="$BASE_SHA"
+            if [[ "$side" == head ]]; then sha="$HEAD_SHA"; fi
+            echo "::group::Build $side ($sha)"
+            git checkout --quiet --detach "$sha"
+            # Drop CMake's cached option values so each side is configured from its own sources.
+            # ccache remains shared, while Gradle's non-native outputs can stay incremental.
+            rm -rf Build/Android Apps/Playground/Android/BabylonNative/build
+            pushd Apps/Playground/Android
+            ccache --zero-stats
+            chmod +x gradlew
+            ./gradlew assembleRelease \
+              -PjsEngine=V8 \
+              -PARM64Only \
+              -PNDK_VERSION="$NDK_VERSION" \
+              -PBABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON \
+              -PBABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON \
+              -PSANITIZERS=OFF
+            ccache --show-stats
+            popd
+
+            out="$RUNNER_TEMP/binary-size-android/$side"
+            mkdir -p "$out/unstripped"
+            apk="Apps/Playground/Android/app/build/outputs/apk/release/app-release.apk"
+            unzip -p "$apk" lib/arm64-v8a/libBabylonNativeEmbedding.so > "$out/libBabylonNativeEmbedding.so"
+            test -s "$out/libBabylonNativeEmbedding.so"
+
+            unstripped="$(find Apps/Playground/Android/BabylonNative/build/intermediates/cxx -type f \
+              -path '*/obj/arm64-v8a/libBabylonNativeEmbedding.so' -printf '%T@ %p\n' |
+              sort -nr | sed -n '1s/^[^ ]* //p')"
+            test -n "$unstripped"
+            "$llvm_bin/llvm-readelf" --sections "$unstripped" | grep '\.symtab' >/dev/null
+            "$llvm_bin/llvm-nm" --defined-only "$unstripped" >/dev/null
+            cp "$unstripped" "$out/unstripped/libBabylonNativeEmbedding.so"
+            echo "::endgroup::"
+          done
+
+      - name: Compare
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ steps.commits.outputs.base }}
+          HEAD_SHA: ${{ steps.commits.outputs.head }}
+        run: |
+          & "$env:RUNNER_TEMP/binary-size.ps1" -Base "$env:RUNNER_TEMP/binary-size-android/base" -Head "$env:RUNNER_TEMP/binary-size-android/head" `
+              -OutDir "$env:RUNNER_TEMP/binary-size-android/report" -BaseSha $env:BASE_SHA -HeadSha $env:HEAD_SHA `
+              -Configuration 'Android arm64-v8a V8 Playground library from the release APK, stripped as shipped' `
+              -LlvmBin "$env:ANDROID_HOME/ndk/$env:NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
+
+      - name: Upload report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: binary-size-android-arm64
+          path: ${{ runner.temp }}/binary-size-android/report
+          retention-days: 14
+          if-no-files-found: ignore
+
+  Linux_x64_Clang_JSC:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Select commits
+        id: commits
+        shell: pwsh
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $head = $env:PR_HEAD
+          $base = git merge-base $env:PR_BASE $head
+          if (-not $base -or $LASTEXITCODE -ne 0) { throw "Can't find the base commit." }
+          "Base $base, head $head"
+          "base=$base" >> $env:GITHUB_OUTPUT
+          "head=$head" >> $env:GITHUB_OUTPUT
+          # The base commit may not have the script.
+          Copy-Item .github/scripts/binary-size.ps1 $env:RUNNER_TEMP
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils libjavascriptcoregtk-4.1-dev libgl1-mesa-dev libcurl4-openssl-dev libwayland-dev clang ninja-build ccache
+
+      - name: Test ELF reporting
+        shell: pwsh
+        run: ./.github/scripts/test-binary-size-linux.ps1 -WorkDir "$env:RUNNER_TEMP/binary-size-linux-test"
+
+      # Reuses the compiler cache that master pushes save for Ubuntu_Clang_JSC; this workflow
+      # never saves a cache of its own. Keep the build arguments below in sync with build-linux.yml.
+      - name: Restore ccache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-clang-JavaScriptCore-OpenGL-false-${{ steps.commits.outputs.base }}
+          restore-keys: |
+            ccache-clang-JavaScriptCore-OpenGL-false-
+
+      # Measure a stripped CI build, but retain the unstripped executable for symbol
+      # attribution. Both commits use one build tree so unchanged head objects remain incremental.
+      - name: Build base and head
+        shell: bash
+        env:
+          BASE_SHA: ${{ steps.commits.outputs.base }}
+          HEAD_SHA: ${{ steps.commits.outputs.head }}
+          CC: clang
+          CXX: clang++
+        run: |
+          set -euo pipefail
+          for side in base head; do
+            sha="$BASE_SHA"
+            if [[ "$side" == head ]]; then sha="$HEAD_SHA"; fi
+            echo "::group::Build $side ($sha)"
+            git checkout --quiet --detach "$sha"
+            ccache --zero-stats
+            cmake -G Ninja -B build/Linux --fresh \
+              -D CMAKE_C_COMPILER_LAUNCHER=ccache \
+              -D CMAKE_CXX_COMPILER_LAUNCHER=ccache \
+              -D JAVASCRIPTCORE_LIBRARY=/usr/lib/x86_64-linux-gnu/libjavascriptcoregtk-4.1.so \
+              -D NAPI_JAVASCRIPT_ENGINE=JavaScriptCore \
+              -D CMAKE_BUILD_TYPE=RelWithDebInfo \
+              -D BX_CONFIG_DEBUG=ON \
+              -D BABYLON_NATIVE_BGFX_TRACE=OFF \
+              -D GRAPHICS_API=OpenGL \
+              -D OpenGL_GL_PREFERENCE=GLVND \
+              -D BABYLON_DEBUG_TRACE=ON \
+              -D BABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON \
+              -D BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON \
+              -D JSRUNTIMEHOST_NODE_API_TESTS=ON \
+              -D ENABLE_SANITIZERS=OFF .
+            ninja -C build/Linux Playground
+            ccache --show-stats
+
+            out="$RUNNER_TEMP/binary-size-linux/$side"
+            mkdir -p "$out/unstripped"
+            cp build/Linux/Apps/Playground/Playground "$out/unstripped/Playground"
+            readelf --sections "$out/unstripped/Playground" | grep '\.symtab' >/dev/null
+            nm --defined-only "$out/unstripped/Playground" >/dev/null
+            cp "$out/unstripped/Playground" "$out/Playground"
+            strip --strip-all "$out/Playground"
+            echo "::endgroup::"
+          done
+
+      - name: Compare
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ steps.commits.outputs.base }}
+          HEAD_SHA: ${{ steps.commits.outputs.head }}
+        run: |
+          & "$env:RUNNER_TEMP/binary-size.ps1" -Base "$env:RUNNER_TEMP/binary-size-linux/base" -Head "$env:RUNNER_TEMP/binary-size-linux/head" `
+              -OutDir "$env:RUNNER_TEMP/binary-size-linux/report" -BaseSha $env:BASE_SHA -HeadSha $env:HEAD_SHA `
+              -Configuration 'Linux x64 Clang JavaScriptCore OpenGL RelWithDebInfo Playground, stripped CI build'
+
+      - name: Upload report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: binary-size-linux-x64
+          path: ${{ runner.temp }}/binary-size-linux/report
           retention-days: 14
           if-no-files-found: ignore

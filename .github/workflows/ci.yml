@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [master]
 
+permissions:
+  contents: read
+
 # Supersede in-flight PR runs when a new commit is pushed. Pushes to master are never cancelled.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
@@ -13,15 +16,23 @@ concurrency:
 
 # Hermes and macOS-hosted Android builds run in the Azure pipeline nightly.yml; sanitizer builds run
 # in the Azure pipeline nightly-extended.yml.
+#
+# Apple jobs are temporarily skipped on pull requests while GitHub-hosted macOS runners are
+# unreliable; they still run on pushes to master. See BabylonJS/BabylonNative#2233.
 jobs:
   # ── Apple: macOS ──────────────────────────────────────────────
   MacOS:
+    # Temporarily skipped on pull requests; see BabylonJS/BabylonNative#2233.
+    if: github.event_name != 'pull_request'
     uses: ./.github/workflows/build-macos.yml
     with:
       xcode-version: "26.4"
       runs-on: macos-26
+      real-metal-external-texture-tests: true
 
   MacOS_Ninja:
+    # Temporarily skipped on pull requests; see BabylonJS/BabylonNative#2233.
+    if: github.event_name != 'pull_request'
     uses: ./.github/workflows/build-macos.yml
     with:
       generator: "Ninja Multi-Config"
@@ -30,6 +41,8 @@ jobs:
 
   # ── Apple: iOS ───────────────────────────────────────────────
   iOS_Xcode26:
+    # Temporarily skipped on pull requests; see BabylonJS/BabylonNative#2233.
+    if: github.event_name != 'pull_request'
     uses: ./.github/workflows/build-ios.yml
     with:
       deployment-target: "26.0"
@@ -37,6 +50,8 @@ jobs:
       runs-on: macos-26
 
   MacOS_QuickJS:
+    # Temporarily skipped on pull requests; see BabylonJS/BabylonNative#2233.
+    if: github.event_name != 'pull_request'
     uses: ./.github/workflows/build-macos.yml
     with:
       xcode-version: "26.4"
@@ -167,22 +182,36 @@ jobs:
     uses: ./.github/workflows/test-android.yml
 
   iOSTests:
+    # Temporarily skipped on pull requests; see BabylonJS/BabylonNative#2233.
+    if: github.event_name != 'pull_request'
     needs: [iOS_Xcode26]
     uses: ./.github/workflows/test-ios.yml
 
   # ── Installation Tests ────────────────────────────────────────
   iOS_Installation:
+    # Temporarily skipped on pull requests; see BabylonJS/BabylonNative#2233.
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
     uses: ./.github/workflows/test-install-ios.yml
     with:
       deployment-target: "17.2"
 
   Linux_Installation:
+    permissions:
+      contents: read
     uses: ./.github/workflows/test-install-linux.yml
 
   MacOS_Installation:
+    # Temporarily skipped on pull requests; see BabylonJS/BabylonNative#2233.
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
     uses: ./.github/workflows/test-install-macos.yml
 
   Win32_Installation:
+    permissions:
+      contents: read
     uses: ./.github/workflows/test-install-win32.yml
 
   # ── NativeWebGPU (WebGPU / Dawn backend, replaces NativeEngine) ──
@@ -204,6 +233,8 @@ jobs:
       nativewebgpu: true
 
   MacOS_NativeWebGPU:
+    # Temporarily skipped on pull requests; see BabylonJS/BabylonNative#2233.
+    if: github.event_name != 'pull_request'
     uses: ./.github/workflows/build-macos.yml
     with:
       runs-on: macos-26
@@ -211,6 +242,8 @@ jobs:
       nativewebgpu: true
 
   iOS_NativeWebGPU:
+    # Temporarily skipped on pull requests; see BabylonJS/BabylonNative#2233.
+    if: github.event_name != 'pull_request'
     uses: ./.github/workflows/build-ios.yml
     with:
       runs-on: macos-26
@@ -276,6 +309,12 @@ jobs:
       - name: Verify all jobs succeeded
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
+          EVENT_NAME: ${{ github.event_name }}
+          # Temporary: these Apple jobs are skipped on pull requests (BabylonJS/BabylonNative#2233).
+          APPLE_PR_SKIPPED_JOBS: MacOS MacOS_Ninja MacOS_QuickJS iOSTests iOS_Installation MacOS_Installation MacOS_NativeWebGPU iOS_NativeWebGPU
         run: |
-          echo "$NEEDS_JSON" | jq -e 'to_entries | map(select(.value.result != "success")) |
+          echo "$NEEDS_JSON" | jq -e --arg event "$EVENT_NAME" --arg apple "$APPLE_PR_SKIPPED_JOBS" '
+            ($apple | split(" ")) as $skippable |
+            to_entries | map(select(.value.result != "success" and
+              ($event != "pull_request" or .value.result != "skipped" or (.key | IN($skippable[]) | not)))) |
             if length == 0 then true else error("CI did not succeed: \(.)") end'

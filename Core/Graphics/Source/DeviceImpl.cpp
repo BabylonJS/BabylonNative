@@ -208,6 +208,7 @@ namespace Babylon::Graphics
         const float devicePixelRatio = Babylon::Graphics::GetDevicePixelRatio(window);
         if (window != m_state.Window)
         {
+            m_state.PendingRenderSurfaceResizes.clear();
             if (m_state.Bgfx.Initialized)
             {
                 m_state.RetiredWindows.reserve(m_state.RetiredWindows.size() + 1);
@@ -251,6 +252,24 @@ namespace Babylon::Graphics
     void DeviceImpl::UpdateSize(size_t width, size_t height)
     {
         std::scoped_lock lock{m_state.Mutex};
+#if defined(__linux__) && !defined(__ANDROID__) && defined(VULKAN)
+        const float devicePixelRatio = m_state.Resolution.DevicePixelRatio;
+        const auto pending = std::find_if(
+            m_state.PendingRenderSurfaceResizes.begin(),
+            m_state.PendingRenderSurfaceResizes.end(),
+            [width, height, devicePixelRatio](const auto& size) {
+                return width == static_cast<size_t>(size.first / devicePixelRatio) &&
+                       height == static_cast<size_t>(size.second / devicePixelRatio);
+            });
+        if (pending != m_state.PendingRenderSurfaceResizes.end())
+        {
+            // ResizeRenderSurface changes the X11 window to the scaled Vulkan swap-chain size.
+            // Ignore its ConfigureNotify or it becomes a new logical size and repeatedly grows
+            // or shrinks the window by the hardware scaling factor.
+            m_state.PendingRenderSurfaceResizes.erase(pending);
+            return;
+        }
+#endif
         m_state.Resolution.Width = width;
         m_state.Resolution.Height = height;
         UpdateBgfxResolution();
@@ -805,7 +824,7 @@ namespace Babylon::Graphics
         if (maxViews > kViewMargin && usedViews >= maxViews - kViewMargin)
         {
             throw std::runtime_error{"Too many views: this frame used " + std::to_string(usedViews) + " of " +
-                std::to_string(maxViews) + " bgfx views"};
+                                     std::to_string(maxViews) + " bgfx views"};
         }
     }
 
@@ -868,6 +887,7 @@ namespace Babylon::Graphics
         // readTexture requests on the waiting JS thread.
         ReleaseFrameVertexLayouts();
         const uint32_t frameNumber{bgfx::frame(BGFX_FRAME_FLUSH)};
+        m_lastSubmittedFrameNumber.store(frameNumber);
         CompleteReadTextureRequests(frameNumber);
 
         ResetClearPalette();
@@ -888,7 +908,7 @@ namespace Babylon::Graphics
         {
             // Discard the whole frame.
             ReleaseFrameVertexLayouts();
-            bgfx::frame(BGFX_FRAME_DISCARD);
+            m_lastSubmittedFrameNumber.store(bgfx::frame(BGFX_FRAME_DISCARD));
             ResetClearPalette();
             if (m_bgfxCallback.IsDeviceLost())
             {
@@ -1029,7 +1049,7 @@ namespace Babylon::Graphics
             DestroyBackBuffer();
             // Release the old native swap chain before another one can bind its window.
             ReleaseFrameVertexLayouts();
-            bgfx::frame(BGFX_FRAME_DISCARD);
+            m_lastSubmittedFrameNumber.store(bgfx::frame(BGFX_FRAME_DISCARD));
             ResetClearPalette();
             if (m_state.BackBufferColor || m_state.BackBufferDepthStencil)
             {
@@ -1048,7 +1068,7 @@ namespace Babylon::Graphics
         {
             DestroyBackBuffer();
             ReleaseFrameVertexLayouts();
-            bgfx::frame(BGFX_FRAME_DISCARD);
+            m_lastSubmittedFrameNumber.store(bgfx::frame(BGFX_FRAME_DISCARD));
             ResetClearPalette();
         }
 
@@ -1126,6 +1146,7 @@ namespace Babylon::Graphics
         const uint8_t frameFlags = m_captureNextFrame.exchange(false) ? BGFX_FRAME_DEBUG_CAPTURE : 0;
         ReleaseFrameVertexLayouts();
         uint32_t frameNumber{bgfx::frame(frameFlags)};
+        m_lastSubmittedFrameNumber.store(frameNumber);
         ReleaseRetiredWindows();
 
 #ifdef GRAPHICS_BACK_BUFFER_SUPPORT

@@ -62,6 +62,58 @@ mobile Playwright controller into the Playground. Android enables it with the Gr
 `-PmobileVisualTests`. Never distribute a build with this option enabled; see
 [Apps/Playground/Tests/Mobile](../Apps/Playground/Tests/Mobile/README.md).
 
+### Runtime performance report
+
+`--perf` runs four fixed, asset-free scenes covering PBR materials, many draw calls,
+shadows/post-processing, and particles. It warms each scene, measures repeated runs,
+and writes `Performance/runtime-performance.json` beside the Playground output.
+The report is advisory: it records medians, p90, ranges, standard deviation, and
+run-to-run coefficient of variation, but evaluates no regression limit. The mode
+requires a bgfx-backed graphics API; NativeWebGPU reports an unsupported-mode error.
+Reported dimensions come from the engine rendering completed frames. Raw 64-bit TestUtils counters
+are decimal strings; derived times and exactly representable report values are numbers.
+`TestUtils.getBgfxStats()` returns a cached snapshot from the latest completed bgfx frame, so it
+is safe to read between frames and never waits for a new frame. Before the first after-render
+snapshot is available it returns `{ ready: false }`; completed snapshots return `ready: true`.
+The first call starts snapshot sampling, so hosts that never request statistics pay no per-frame
+sampling cost.
+Performance mode treats the not-ready result as an unmeasured warm-up frame and accounts for
+bgfx's buffered frame handoff.
+CPU frame intervals are captured with their submitted frame; renderer counters are read from
+the following snapshot because bgfx publishes them one frame later.
+GPU timestamp queries can complete several submissions later, so the report accepts a GPU result
+only when its bgfx frame number is at least the first measured submission's frame number. Short
+runs may therefore report no GPU sample rather than attribute a pre-measurement result.
+Runs longer than 4096 measured frames use a bounded deterministic sample for median
+and p90 while keeping count, range, mean, and standard deviation exact.
+
+Windows D3D11:
+
+```powershell
+$revision = git rev-parse HEAD
+build\win32\Apps\Playground\RelWithDebInfo\Playground.exe --perf `
+  --perf-revision=$revision --perf-configuration=RelWithDebInfo
+```
+
+Linux OpenGL (use `VK_ICD_FILENAMES` and a Vulkan build for lavapipe):
+
+```sh
+xvfb-run --auto-servernum build/Linux/Apps/Playground/Playground \
+  --perf --perf-revision="$(git rev-parse HEAD)" --perf-configuration=RelWithDebInfo
+```
+
+Override the defaults with `--perf-warmup=N`, `--perf-frames=N`,
+`--perf-runs=N`, or `--perf-report=PATH`. Convert one report to Markdown, or
+compare separately collected base and head reports:
+
+```sh
+node .github/scripts/performance-report.mjs head.json --base base.json
+```
+
+Hosted runners commonly use software rasterizers on shared VMs. Their absolute
+numbers are noisy; only paired base/head results collected on the same runner
+allocation should inform a regression decision.
+
 The Playground app also features a "hot reload" capability on certain
 platforms (Win32 and UWP, for now). The current implementation is that 
 pressing a button (`R` at present, likely to be remapped to `F5` in the 

@@ -1,8 +1,9 @@
-# Compares the .exe files in -Base and -Head, two builds made with the same configuration, and writes
-# report.json and report.md to -OutDir. Reports the change in file size and in each PE section and,
-# when link /MAP wrote <name>.map next to both binaries, the largest changes by static library and
-# by symbol. Under GitHub Actions, also appends report.md to the job summary and annotates changes
-# above the thresholds. The report is advisory; the script fails only when nothing can be measured.
+# Compares PE or ELF files in -Base and -Head, two builds made with the same configuration, and
+# writes report.json and report.md to -OutDir. Reports the change in file size and sections.
+# For PE, a linker map adds the largest changes by static library and symbol. For ELF, an unstripped
+# copy under unstripped/<name> adds symbol changes using LLVM or GNU binutils. Under GitHub Actions,
+# also appends report.md to the job summary and annotates changes above the thresholds. The report
+# is advisory; the script fails only when nothing can be measured.
 param(
     [Parameter(Mandatory)][string] $Base,
     [Parameter(Mandatory)][string] $Head,
@@ -10,6 +11,7 @@ param(
     [string] $BaseSha = '',
     [string] $HeadSha = '',
     [string] $Configuration = '',
+    [string] $LlvmBin = '',
     [int] $Top = 20
 )
 
@@ -34,8 +36,44 @@ function Format-Percent([double] $value) { $value.ToString('+0.00;-0.00;0.00', $
 
 function New-SizeMap { [Collections.Generic.Dictionary[string, long]]::new([StringComparer]::Ordinal) }
 
+function Get-ElfTool([string] $llvmName, [string] $gnuName, [switch] $Optional) {
+    if ($LlvmBin) {
+        foreach ($file in $llvmName, "$llvmName.exe") {
+            $path = Join-Path $LlvmBin $file
+            if (Test-Path -LiteralPath $path) { return $path }
+        }
+        if ($Optional) { return $null }
+        throw "$llvmName is not in $LlvmBin."
+    }
+    foreach ($name in $gnuName, $llvmName) {
+        $command = Get-Command $name -ErrorAction SilentlyContinue
+        if ($command) { return $command.Source }
+    }
+    if ($Optional) { return $null }
+    throw "Neither $gnuName nor $llvmName is on PATH and -LlvmBin was not specified."
+}
+
+function Invoke-ElfTool([string] $tool, [string[]] $arguments) {
+    $output = @(& $tool @arguments 2>&1)
+    if ($LASTEXITCODE -ne 0) { throw "$([IO.Path]::GetFileName($tool)) failed: $($output -join "`n")" }
+    $output
+}
+
+function Get-ImageFormat([string] $path) {
+    $stream = [IO.File]::OpenRead($path)
+    try {
+        $magic = [byte[]]::new(4)
+        if ($stream.Read($magic, 0, $magic.Length) -lt $magic.Length) { return $null }
+        if ($magic[0] -eq 0x4D -and $magic[1] -eq 0x5A) { return 'pe' }
+        if ($magic[0] -eq 0x7F -and $magic[1] -eq 0x45 -and $magic[2] -eq 0x4C -and $magic[3] -eq 0x46) { return 'elf' }
+        $null
+    } finally {
+        $stream.Dispose()
+    }
+}
+
 # File size of each PE section, plus the headers and anything after the last section.
-function Get-Sections([string] $path) {
+function Get-PeSections([string] $path) {
     $bytes = [IO.File]::ReadAllBytes($path)
     $pe = if ($bytes.Length -ge 0x40) { [BitConverter]::ToInt32($bytes, 0x3C) } else { -1 }
     if ($pe -lt 0 -or $pe + 24 -gt $bytes.Length -or [BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550) { throw "$path is not a PE image." }
@@ -48,6 +86,26 @@ function Get-Sections([string] $path) {
         $sizes['[headers and other]'] -= $size
     }
     $sizes
+}
+
+function Get-ElfSections([string] $path) {
+    $sizes = New-SizeMap
+    $tool = Get-ElfTool 'llvm-size' 'size'
+    foreach ($line in Invoke-ElfTool $tool @('--format=sysv', '--radix=10', $path)) {
+        if ($line -match '^\s*(\S+)\s+(\d+)\s+\d+\s*$' -and $matches[1] -ne 'section') {
+            $sizes[$matches[1]] += [long]$matches[2]
+        }
+    }
+    if ($sizes.Count -eq 0) { throw "$([IO.Path]::GetFileName($tool)) reported no sections for $path." }
+    $sizes
+}
+
+function Get-Sections([string] $path) {
+    switch (Get-ImageFormat $path) {
+        'elf' { Get-ElfSections $path; break }
+        'pe' { Get-PeSections $path; break }
+        default { throw "$path is not a PE or ELF image." }
+    }
 }
 
 # Symbol sizes from an MSVC linker map. A symbol extends to the next symbol in the same section, but
@@ -108,6 +166,19 @@ function Read-Map([string] $path, [string] $owner) {
     @{ symbols = $symbols; libraries = $libraries }
 }
 
+function Read-ElfSymbols([string] $path) {
+    $symbols = New-SizeMap
+    $tool = Get-ElfTool 'llvm-nm' 'nm'
+    foreach ($line in Invoke-ElfTool $tool @('--print-size', '--size-sort', '--format=posix', '--defined-only', $path)) {
+        if ($line -match '^(\S+)\s+\S\s+[0-9A-Fa-f]+\s+([0-9A-Fa-f]+)\s*$') {
+            $size = [Convert]::ToInt64($matches[2], 16)
+            if ($size -gt 0) { $symbols[$matches[1]] += $size }
+        }
+    }
+    if ($symbols.Count -eq 0) { throw "$([IO.Path]::GetFileName($tool)) reported no sized symbols for $path." }
+    $symbols
+}
+
 function Compare-Sizes($baseSizes, $headSizes, [switch] $All) {
     $names = [Collections.Generic.HashSet[string]]::new([string[]]@($baseSizes.Keys), [StringComparer]::Ordinal)
     $names.UnionWith([string[]]@($headSizes.Keys))
@@ -129,8 +200,8 @@ function Get-Level([long] $delta, [double] $percent) {
 $binaries = [Collections.Generic.List[object]]::new()
 $missing = [Collections.Generic.List[object]]::new()
 $baseFiles, $headFiles = @{}, @{}
-Get-ChildItem -LiteralPath $Base -Filter *.exe | ForEach-Object { $baseFiles[$_.Name] = $_ }
-Get-ChildItem -LiteralPath $Head -Filter *.exe | ForEach-Object { $headFiles[$_.Name] = $_ }
+Get-ChildItem -LiteralPath $Base -File | Where-Object { Get-ImageFormat $_.FullName } | ForEach-Object { $baseFiles[$_.Name] = $_ }
+Get-ChildItem -LiteralPath $Head -File | Where-Object { Get-ImageFormat $_.FullName } | ForEach-Object { $headFiles[$_.Name] = $_ }
 foreach ($name in @($baseFiles.Keys) + @($headFiles.Keys) | Sort-Object -Unique) {
     $b = $baseFiles[$name]
     $h = $headFiles[$name]
@@ -138,6 +209,9 @@ foreach ($name in @($baseFiles.Keys) + @($headFiles.Keys) | Sort-Object -Unique)
         $missing.Add([ordered]@{ name = $name; side = $(if ($b) { 'head' } else { 'base' }) })
         continue
     }
+    $baseFormat = Get-ImageFormat $b.FullName
+    $headFormat = Get-ImageFormat $h.FullName
+    if ($baseFormat -ne $headFormat) { throw "$name changed from $baseFormat to $headFormat." }
     $percent = 100.0 * ($h.Length - $b.Length) / $b.Length
     $entry = [ordered]@{
         name = $name
@@ -149,24 +223,35 @@ foreach ($name in @($baseFiles.Keys) + @($headFiles.Keys) | Sort-Object -Unique)
         breakdown = [ordered]@{ sections = Compare-Sizes (Get-Sections $b.FullName) (Get-Sections $h.FullName) -All }
         errors = @()
     }
-    $baseMap = [IO.Path]::ChangeExtension($b.FullName, '.map')
-    $headMap = [IO.Path]::ChangeExtension($h.FullName, '.map')
-    if ((Test-Path -LiteralPath $baseMap) -and (Test-Path -LiteralPath $headMap)) {
-        $owner = [IO.Path]::GetFileNameWithoutExtension($name)
-        $baseSymbols = Read-Map $baseMap $owner
-        $headSymbols = Read-Map $headMap $owner
-        $entry.breakdown.targets = @(Compare-Sizes $baseSymbols.libraries $headSymbols.libraries | Select-Object -First $Top)
-        $entry.breakdown.symbols = @(Compare-Sizes $baseSymbols.symbols $headSymbols.symbols | Select-Object -First $Top)
+    if ($baseFormat -eq 'elf') {
+        $baseUnstripped = Join-Path (Join-Path $Base 'unstripped') $name
+        $headUnstripped = Join-Path (Join-Path $Head 'unstripped') $name
+        if ((Test-Path -LiteralPath $baseUnstripped) -and (Test-Path -LiteralPath $headUnstripped)) {
+            $entry.breakdown.symbols = @(Compare-Sizes (Read-ElfSymbols $baseUnstripped) (Read-ElfSymbols $headUnstripped) | Select-Object -First $Top)
+        } else {
+            $entry.errors = @('No unstripped copy is under unstripped/ on both sides; only sections are reported.')
+        }
     } else {
-        $entry.errors = @('No linker map next to both binaries; only sections are reported.')
+        $baseMap = [IO.Path]::ChangeExtension($b.FullName, '.map')
+        $headMap = [IO.Path]::ChangeExtension($h.FullName, '.map')
+        if ((Test-Path -LiteralPath $baseMap) -and (Test-Path -LiteralPath $headMap)) {
+            $owner = [IO.Path]::GetFileNameWithoutExtension($name)
+            $baseSymbols = Read-Map $baseMap $owner
+            $headSymbols = Read-Map $headMap $owner
+            $entry.breakdown.targets = @(Compare-Sizes $baseSymbols.libraries $headSymbols.libraries | Select-Object -First $Top)
+            $entry.breakdown.symbols = @(Compare-Sizes $baseSymbols.symbols $headSymbols.symbols | Select-Object -First $Top)
+        } else {
+            $entry.errors = @('No linker map next to both binaries; only sections are reported.')
+        }
     }
     $binaries.Add($entry)
 }
-if ($binaries.Count -eq 0) { throw "No .exe is in both $Base and $Head." }
+if ($binaries.Count -eq 0) { throw "No PE or ELF binary is in both $Base and $Head." }
 
 # Symbol names are "<decorated name><tab><library>". Show undecorated names when undname is available.
+$peSymbolRows = @($binaries | Where-Object { (Get-ImageFormat $_.base.file) -eq 'pe' } | ForEach-Object { $_.breakdown.symbols } | Where-Object { $_ })
 $display = @{}
-$decorated = @($binaries | ForEach-Object { $_.breakdown.symbols } | Where-Object { $_ } | ForEach-Object { $_.name.Split("`t")[0] } | Sort-Object -Unique)
+$decorated = @($peSymbolRows | ForEach-Object { $_.name.Split("`t")[0] } | Sort-Object -Unique)
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $undname = if ($decorated.Count -and (Test-Path -LiteralPath $vswhere)) {
     & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\undname.exe' | Select-Object -First 1
@@ -184,9 +269,30 @@ if ($undname) {
         if ($undecorated[$i] -notmatch '^`string''|\?\?') { $display[$decorated[$i]] = $undecorated[$i] }
     }
 }
-foreach ($row in $binaries | ForEach-Object { $_.breakdown.symbols } | Where-Object { $_ }) {
+foreach ($row in $peSymbolRows) {
     $name, $library = $row.name.Split("`t")
-    $row | Add-Member -NotePropertyName display -NotePropertyValue "$(if ($display[$name]) { $display[$name] } else { $name }) ($library)"
+    $suffix = if ($library) { " ($library)" }
+    $row | Add-Member -NotePropertyName display -NotePropertyValue "$(if ($display[$name]) { $display[$name] } else { $name })$suffix"
+}
+
+$elfRows = @($binaries | Where-Object { (Get-ImageFormat $_.base.file) -eq 'elf' } | ForEach-Object { $_.breakdown.symbols } | Where-Object { $_ })
+$elfNameSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($row in $elfRows) {
+    $row | Add-Member -NotePropertyName display -NotePropertyValue $row.name
+    [void]$elfNameSet.Add($row.name)
+}
+$elfNames = [string[]]@($elfNameSet)
+[Array]::Sort($elfNames, [StringComparer]::Ordinal)
+if ($elfNames.Count) {
+    $cxxfilt = Get-ElfTool 'llvm-cxxfilt' 'c++filt' -Optional
+    if ($cxxfilt) {
+        $demangled = @($elfNames | & $cxxfilt)
+        if ($LASTEXITCODE -eq 0 -and $demangled.Count -eq $elfNames.Count) {
+            $elfDisplay = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+            for ($i = 0; $i -lt $elfNames.Count; $i++) { $elfDisplay[$elfNames[$i]] = $demangled[$i] }
+            foreach ($row in $elfRows) { $row.display = $elfDisplay[$row.name] }
+        }
+    }
 }
 
 $levelText = @{ ok = 'ok'; notice = 'notice'; scrutiny = '**scrutiny**'; shrink = '**large shrink**' }
@@ -237,7 +343,8 @@ if ($env:GITHUB_ACTIONS -eq 'true') {
     if ($env:GITHUB_STEP_SUMMARY) { [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $markdown) }
     foreach ($entry in $binaries | Where-Object { $_.level -ne 'ok' }) {
         $change = "$(Format-Delta $entry.delta) ($(Format-Percent $entry.percent)), from $(Format-Count $entry.base.size) to $(Format-Count $entry.head.size) bytes"
-        $largest = @($entry.breakdown.targets | Where-Object { $_ } | Select-Object -First 3 | ForEach-Object { "$($_.name) $(Format-Delta $_.delta)" }) -join ', '
+        $largestRows = if ($entry.breakdown.targets) { $entry.breakdown.targets } else { $entry.breakdown.symbols }
+        $largest = @($largestRows | Where-Object { $_ } | Select-Object -First 3 | ForEach-Object { "$($_.name) $(Format-Delta $_.delta)" }) -join ', '
         $where = if ($largest) { " Largest changes: $largest." }
         $kind, $text = switch ($entry.level) {
             'scrutiny' { 'warning', "$($entry.name) $change. That's above the scrutiny threshold; explain the growth in the pull request description.$where" }

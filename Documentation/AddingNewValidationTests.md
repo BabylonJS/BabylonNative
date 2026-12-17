@@ -38,6 +38,23 @@ Record the failure in `reason`; avoid a global exclusion for a platform-specific
 problem. Do not change pixel tolerances or regenerate references just to make an
 excluded test pass.
 
+# Runner-specific exclusions
+
+Use `excludedValidationProfiles` when a failure belongs to a specific CI renderer
+rather than every implementation of a graphics API. A runner activates the matching
+profile through `_playgroundOptions.validationProfile`; other runs keep the test enabled.
+Each exclusion must have a `reason` with an issue link. For example:
+
+```json
+{
+    "title": "Prepass SSAO + shadow only",
+    "playgroundId": "#1KF7V1#55",
+    "referenceImage": "prepass-ssao-shadow-only.png",
+    "excludedValidationProfiles": ["linux-vulkan-lavapipe"],
+    "reason": "Mesa lavapipe issue: https://github.com/BabylonJS/BabylonNative/issues/2213"
+}
+```
+
 # Example workarounds
 
 Some examples have bugs that only show up in the Native runner, for example rendering

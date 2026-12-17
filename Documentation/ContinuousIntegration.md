@@ -24,17 +24,51 @@ download from Maven. The JavaScript engines share one cache, keyed on the Playgr
 JsRuntimeHost test Gradle files and Gradle wrapper properties; the NativeWebGPU job only
 restores it.
 
-`.github/workflows/binary-size.yml` reports how a PR changes the size of the Win32
-x64 D3D11 (Chakra) `RelWithDebInfo` Playground. It builds the PR's merge base, then
-its head, in one build directory configured like the `Win32_x64_D3D11` CI job plus
-`/MAP`, with a fresh CMake cache for each. It restores that job's ccache, so keep the
-configure options of the two in sync. `.github/scripts/binary-size.ps1` compares the
-binaries by PE section, static library and symbol, and the report goes to the job
-summary and the `binary-size` artifact. A change of 1% or 64 KiB gets a notice; growth
-or shrinkage of 5% or 1 MiB gets a warning. The check is advisory and never fails. It
-measures the CI configuration, which turns on `BX_CONFIG_DEBUG` and
-`BABYLON_DEBUG_TRACE`, so read the deltas rather than the absolute sizes. Run it
-manually (`workflow_dispatch`) to compare any two commits.
+`.github/workflows/binary-size.yml` reports how a PR changes three Playground binaries:
+the Win32 x64 D3D11 (Chakra) `RelWithDebInfo` executable, the Android arm64-v8a
+(V8) `libBabylonNativeEmbedding.so` from the release APK, and a stripped Linux x64
+Clang JavaScriptCore OpenGL `RelWithDebInfo` CI build. Each job builds the PR's merge
+base and then its head. The Win32 build is configured like `Win32_x64_D3D11` plus `/MAP`;
+the Android and Linux builds use the same arguments as `Android_Ubuntu_V8` and
+`Ubuntu_Clang_JSC`, respectively. All jobs restore their matching CI ccache, and
+Android also restores the shared Gradle dependency cache, so keep their build settings
+and cache keys in sync with the regular CI jobs. The Android job clears the native
+CMake state before each side so cached option values from the base cannot affect the
+head; the Linux job reconfigures from a fresh CMake cache. Compiler outputs remain
+available to ccache, and the head builds incrementally from the base build tree.
+
+`.github/scripts/binary-size.ps1` compares PE or ELF file and section sizes. Win32
+linker maps attribute changes to static libraries and symbols. Android and Linux keep
+an unstripped copy outside the report for symbol attribution. Android reports the
+stripped size from the release APK; Linux reports a stripped CI build and uses GNU
+binutils, while Android uses the NDK's LLVM tools. Reports go to each job summary and
+to the `binary-size`, `binary-size-android-arm64` and `binary-size-linux-x64`
+artifacts. After a
+pull-request run completes, `.github/workflows/binary-size-comment.yml` renders every
+`binary-size*` report artifact into one sticky pull-request comment. A change of 1% or
+64 KiB gets a notice; growth or shrinkage of 5% or 1 MiB gets a warning. The check is
+advisory and never fails because of a size change. The Win32 and Linux CI configurations
+turn on `BX_CONFIG_DEBUG` and `BABYLON_DEBUG_TRACE`, so read their deltas rather than
+the absolute sizes. The Win32 and Android jobs can also be run manually
+(`workflow_dispatch`) to compare any two commits; Linux runs only for pull requests,
+and manual runs do not post pull-request comments.
+
+The comment workflow has `pull-requests: write`, but never checks out or executes pull
+request code. It loads its dependency-free renderer from the trusted commit containing
+the workflow, derives the pull request from the completed run's head SHA through the
+GitHub API, and accepts only a unique open pull request still at that SHA. Report
+archives and JSON are untrusted: the renderer limits their count and compressed and
+expanded sizes, validates the JSON shape, recomputes deltas and thresholds, escapes
+Markdown, and caps the final comment. Only the pull-request comment permission is
+writable; artifact and trusted-script access are read-only.
+
+`.github/scripts/test-binary-size-elf.ps1` builds a tiny changed-symbol fixture with
+the NDK compiler and verifies that case-distinct ELF symbol labels remain separate in
+the rendered report. `.github/scripts/test-binary-size-linux.ps1` verifies
+extensionless ELF reporting with GNU binutils and runs in the Linux size job. The
+unprivileged Binary Size workflow also runs
+`node .github/scripts/test-binary-size-comment.mjs` to test the privileged comment
+renderer's validation, ZIP handling, escaping, and output limits.
 
 Hermes jobs free disk space before building by removing unused hosted-runner
 toolchains through `.github/scripts/free-disk-space.ps1`. This applies to
@@ -80,6 +114,49 @@ it can't be combined with `ENABLE_SANITIZERS`. The TSan job uses QuickJS because
 JavaScriptCore is not instrumented, and its signal-based thread suspension during
 garbage collection deadlocks intermittently under TSan.
 
+`JavaScript.RepeatedSceneLoadUnloadReleasesGraphicsResources` complements the exit-time
+LeakSanitizer check by creating, rendering and disposing the same representative scene
+repeatedly in one process on a shared engine. After warm-up, every cycle must return bgfx's
+live buffer, framebuffer, program, shader, texture, uniform and vertex-layout counts, plus
+bgfx's texture and render-target memory estimates, to the same baseline.
+
+The test also writes advisory `[memory snapshot]` records at five lifecycle points: when this test
+starts, before it creates the graphics device and JavaScript runtime; after the representative
+scene renders; after that scene is disposed and bgfx's deferred destruction frames have elapsed;
+after the engine and JavaScript runtime shut down while the graphics device is still available for
+bgfx accounting; and after the graphics device shuts down. In a full `UnitTests` run, the
+test-startup record can include allocator and driver caches left by earlier tests. Run this case
+alone in a fresh process when comparing startup measurements. These values are observations rather
+than pass/fail thresholds because garbage collection, allocator caches, shared pages and graphics
+driver behavior can change process memory without indicating a leak.
+
+Each snapshot separates the following sources:
+
+- **Process memory:** Win32 reports the process working set and private usage from
+  `GetProcessMemoryInfo`. Linux reports `VmRSS` from `/proc/self/status` and private clean plus
+  private dirty mappings from `/proc/self/smaps_rollup`. macOS reports resident size and physical
+  footprint from `task_info(TASK_VM_INFO)`; macOS does not expose a directly equivalent private
+  byte count through that API. RSS includes shared resident pages, Windows private usage includes
+  committed private pages whether resident or not, Linux private mappings exclude shared mappings,
+  and macOS physical footprint uses the operating system's compressed/shared accounting. None of
+  these values includes device-local graphics memory that is not mapped into the process.
+- **JavaScript heap:** Hermes snapshots record the numeric heap, allocation and external-memory
+  fields exposed by `HermesInternal.getInstrumentedStats()`. A compatible
+  `performance.memory` object is also recorded when an engine supplies one. Chakra, JavaScriptCore,
+  QuickJS and the embedded V8 configuration normally report this source as unavailable because
+  Node-API has no standard heap-statistics API. External-memory fields cover only memory that the
+  engine knows has been attached to JavaScript values, not every native allocation reachable from
+  JavaScript.
+- **bgfx:** live resource counts and bgfx's texture/render-target byte estimates cover objects
+  tracked by bgfx. They are unavailable in the test-startup and final-shutdown records, where
+  no graphics device exists. They exclude Babylon Native CPU allocations, JavaScript heap storage,
+  allocator bookkeeping and caches, and graphics-driver allocations that bgfx does not report.
+
+The test-startup, runtime-shutdown and final-shutdown records intentionally report the
+JavaScript heap as unavailable because the JavaScript runtime does not exist at those points.
+Compare snapshots from repeated runs made with the same backend, JavaScript engine and build
+configuration; the metrics are not interchangeable across platforms or configurations.
+
 CI validation is composed of 3 main parts:
 - The test datas
 - The ValidationTests script
@@ -111,24 +188,26 @@ Those images are accessible here : [https://github.com/BabylonJS/Babylon.js/tree
 If a new scene to test is added in the json file, a new reference must be added to babylonjs repo.
 If a new feature or a bug fix makes the reference image different, it must also be updated.
 
-# ValidationTests app
+# Playground validation mode
 
-To make it simple, the playground app initialize the engine and runs `Apps\Playground\Scripts\validation_native.js`.
+The desktop workflows initialize the engine through the Playground and run
+`Apps\Playground\Scripts\validation_native.js`.
 That js script is responsible for loading the json, running each test PG, make the screen capture and compare images.
 When completed, the executable returns a value (0 for success, any other value for failure) that is used by the pipeline to determine the build success.
 
 ## The app executable
 
-It's very similar to the playground app: 
+The Playground's validation mode:
 - creates a window
-- initialize engine and JS standard components
-- initialize validation JS components
-- loads and `validation_native.js`
+- initializes the engine and JS standard components
+- initializes validation JS components
+- loads `validation_native.js`
 - returns a value depending on success
 
 The validation JS components are function needed for the execution of the validation script.
 It adds features like loading and saving .png from a byte array, asks the renderer to do a screen shot, get working directories and exiting the app.
-These features are multiplatform and the code can be found here : `Apps\ValidationTests\Shared\TestUtils.h`
+These features are multiplatform and the code can be found under
+`Plugins/TestUtils/Source`.
 
 ## The test script
 
@@ -149,8 +228,8 @@ The number of different pixels is parametrized by the variable `errorRatio`. The
 
 # The platform integration
 
-Before being able to run the validationtests App, the build must succeed at building the platform. Any syntax error, warning, linking issue,... will result in a failure.
-To be successful, the build must be able to generate all executable for all platforms and run the validationTest for supported ones.
+Before running the Playground validation mode, the build must succeed at building the platform. Any syntax error, warning, linking issue,... will result in a failure.
+To be successful, the build must be able to generate all executables for all platforms and run Playground validation for supported ones.
 Integration for the various platform can be tricky and is very specific to the platform. 
 It's possible to open a window and have an openGL or Direct3D with a headless server.
 For Apple platforms and Metal, it's was not possible to do the same.
@@ -161,51 +240,33 @@ under `.github/workflows/`. Nightly build and test steps are defined in
 
 ## Win32
 
-By far the simplest CI tests. Runs the feshly built executable in the working directory.
+By far the simplest CI tests. Runs the freshly built executable in the working directory.
 On Win32, the engine-variant jobs run visual validation (`validation_native.js`) only with V8 (`Win32_x64_V8_D3D11` in PR CI and the Win32 sanitizer validation jobs in `nightly-extended.yml`), so results don't depend on engine-specific behavior. The existing packaged `Nightly` job also runs visual validation. The Chakra, JSI, Hermes and QuickJS jobs still build and run UnitTests and ModuleLoadTest; sanitizer jobs skip ModuleLoadTest.
 ```shell
-    cd buildWin32_x64\Apps\ValidationTests
-    cd Release
-    ValidationTests
+    cd build\Win32_x64_V8\Apps\Playground\RelWithDebInfo
+    Playground --test-timeout=120 app:///Scripts/validation_native.js
 ```
 Results and Errors directory are used for the Artifacts (see below).
 
 ## Linux
 
-Almost the same as win32 but the headles  display has to be configured:
+Almost the same as Win32, but the headless display has to be configured:
 ```shell
-    export DISPLAY=:99
-    Xvfb :99 -screen 0 1600x900x24 &
-    sleep 3
-    cd build/Apps/ValidationTests
-    ./ValidationTests
-```
-The `sleep 3` command lets Xvfb finish initializing before running the command. 3 seconds is an arbitraty value.
-
-## Android (WIP)
-
-The tests are performed in a virtual machine aka Android Emulator. First thing to do is to create and start it:
-```shell
-    echo "no" | $ANDROID_HOME/tools/bin/avdmanager create avd -n test_android_emulator -k 'system-images;android-27;google_apis;x86' --force
-    nohup $ANDROID_HOME/emulator/emulator -avd test_android_emulator -no-snapshot -skin 600x400 > /dev/null 2>&1 & $ANDROID_HOME/platform-tools/adb wait-for-device shell 'while [[ -z $(getprop sys.boot_completed | tr -d '\r') ]]; do sleep 1; done; input keyevent 82'
+    cd build/Linux/Apps/Playground
+    xvfb-run --auto-servernum ./Playground --test-timeout=120 \
+        app:///Scripts/validation_native.js
 ```
 
-Then, we can install the validationTests .apk and launch the activity:
-```shell
-    adb install -t -g Apps/ValidationTests/Android/app/build/outputs/apk/debug/app-debug.apk
-    adb shell am start -n com.android.babylonnative.validationtests/com.android.babylonnative.validationtests.ValidationTestsActivity
-```
+The Clang/JavaScriptCore OpenGL and Vulkan jobs run the full set of automatically selected
+Playground validation tests under Xvfb. The Vulkan job selects Mesa lavapipe through
+`VK_ICD_FILENAMES` and activates the `linux-vulkan-lavapipe` validation profile;
+tests with a documented profile exclusion in `config.json` are skipped, while the
+rest use the shared reference images and thresholds.
 
-As the Emulator runs as a separate process, it's important to wait for the activity to stop:
-```shell
-    while [[ $(adb shell pidof com.android.babylonnative.validationtests) -ge 1 ]]; do sleep 1; done;
-```
+## Android
 
-As the validation images are stored in the Emulator, it's mandatory to pull back the resulting datas so we can build the artifact.
-
-```shell
-    adb exec-out run-as com.android.babylonnative.validationtests tar c cache/ > Captures/cache.tar
-```
+Android PR CI builds and runs the JsRuntimeHost unit-test applications in an emulator.
+It does not currently run Playground visual validation.
 
 ## Artifacts
 

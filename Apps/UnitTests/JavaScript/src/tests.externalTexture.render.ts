@@ -2,6 +2,7 @@ import {
     Camera,
     Constants,
     FreeCamera,
+    Mesh,
     MeshBuilder,
     NativeEngine,
     RenderTargetTexture,
@@ -34,9 +35,21 @@ const fragmentShader = `
     }
 `;
 
+const layerFragmentShader = `
+    precision highp float;
+    uniform sampler2D layerSampler;
+    varying vec2 vUV;
+    void main(void) {
+        gl_FragColor = texture2D(layerSampler, vUV);
+    }
+`;
+
 let engine: NativeEngine;
 let scene: Scene;
+let quad: Mesh;
 let material: ShaderMaterial;
+let layerMaterial: ShaderMaterial | undefined;
+let layerTexture: Texture | undefined;
 
 function startup(
     inputNativeTexture: any,
@@ -71,7 +84,7 @@ function startup(
     camera.outputRenderTarget = outputTexture;
 
     // Fullscreen quad.
-    const quad = MeshBuilder.CreatePlane("quad", { size: 2 }, scene);
+    quad = MeshBuilder.CreatePlane("quad", { size: 2 }, scene);
 
     // Shader material that samples from a texture array.
     material = new ShaderMaterial(
@@ -108,5 +121,34 @@ async function renderSlice(sliceIndex: number): Promise<void> {
     scene.render();
 }
 
+// Renders a native texture that views a single array layer through a plain sampler2D.
+async function renderLayer(layerNativeTexture: any): Promise<void> {
+    if (!layerMaterial) {
+        layerMaterial = new ShaderMaterial(
+            "textureLayerShader",
+            scene,
+            { vertexSource: vertexShader, fragmentSource: layerFragmentShader },
+            {
+                attributes: ["position", "uv"],
+                uniforms: ["worldViewProjection"],
+                samplers: ["layerSampler"],
+            }
+        );
+        layerMaterial.onError = material.onError;
+        layerMaterial.backFaceCulling = false;
+        layerMaterial.depthFunction = Constants.ALWAYS;
+    }
+
+    layerTexture?.dispose();
+    layerTexture = new Texture(null, scene);
+    layerTexture._texture = engine.wrapNativeTexture(layerNativeTexture);
+    layerMaterial.setTexture("layerSampler", layerTexture);
+    quad.material = layerMaterial;
+
+    await scene.whenReadyAsync();
+    scene.render();
+}
+
 (globalThis as any).startup = startup;
 (globalThis as any).renderSlice = renderSlice;
+(globalThis as any).renderLayer = renderLayer;
