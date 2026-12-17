@@ -3,9 +3,10 @@ Minimal implementation of XMLHttpRequest required to support the Babylon.js Requ
 
 ## Event listening
 We do not support `onload`-style event listeners. Instead, you should listen to events using `addEventListener`. At the moment, we only support the following events:
+* `load` (fired for every completed response, including non-`2xx` HTTP responses)
 * `loadend`
 * `readystatechange`
-* `error` (fired on a transport failure or a non-`2xx` HTTP response, before `loadend`)
+* `error` (fired on a transport failure, before `loadend`)
 
 ## Local files
 Unlike the web, XMLHttpRequest supports loading local files using two schemes:
@@ -15,6 +16,8 @@ Unlike the web, XMLHttpRequest supports loading local files using two schemes:
 ## Other things to be aware of:
 * Only `GET` requests are currently supported
 * For `readyState`, we only support `UNSENT`, `OPENED`, and `DONE`
+* If the platform transport rejects a URL during `open()`, the request enters `OPENED`;
+  `send()` then reports `readystatechange(DONE)`, `error`, and `loadend` asynchronously.
 
 ## Transport-error diagnostics (non-standard)
 A transport-level failure surfaces the standard way -- an `error` event followed by `loadend`,

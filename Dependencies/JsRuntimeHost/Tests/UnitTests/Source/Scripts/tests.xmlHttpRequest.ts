@@ -35,6 +35,27 @@ describe("XMLHTTPRequest", function () {
         expect(xhr.status).to.equal(200);
     });
 
+    it("should fire 'load' before 'loadend' for a completed local response", async function () {
+        const xhr = new XMLHttpRequest();
+        const events: string[] = [];
+        xhr.addEventListener("readystatechange", () => events.push(`readystatechange:${xhr.readyState}`));
+        xhr.addEventListener("load", () => events.push(`load:${xhr.readyState}`));
+        xhr.addEventListener("error", () => events.push(`error:${xhr.readyState}`));
+        const completed = new Promise<void>((resolve) => {
+            xhr.addEventListener("loadend", () => {
+                events.push(`loadend:${xhr.readyState}`);
+                resolve();
+            });
+        });
+
+        xhr.open("GET", "app:///Assets/symlink_target.js");
+        xhr.send();
+        await completed;
+
+        expect(xhr.status).to.equal(200);
+        expect(events).to.eql(["readystatechange:1", "readystatechange:4", "load:4", "loadend:4"]);
+    });
+
     it("should load URLs with escaped unicode characters", async function () {
         const xhr = await createRequest("GET", "https://raw.githubusercontent.com/BabylonJS/Assets/master/meshes/%CF%83%CF%84%CF%81%CE%BF%CE%B3%CE%B3%CF%85%CE%BB%CE%B5%CE%BC%CE%AD%CE%BD%CE%BF%CF%82%20%25%20%CE%BA%CF%8D%CE%B2%CE%BF%CF%82.glb");
         expect(xhr.status).to.equal(200);
@@ -62,28 +83,25 @@ describe("XMLHTTPRequest", function () {
         expect(notFoundXhr.statusText).to.equal("Not Found");
     });
 
-    it("should fire 'error' event for a remote URL that returns HTTP 404", async function () {
-        // Regression test: previously the success-only continuation in XMLHttpRequest::Send
-        // skipped 'error' on async failures including non-2xx HTTP responses, so onerror
-        // observers never ran. See https://github.com/BabylonJS/JsRuntimeHost/pull/165.
+    it("should fire 'load' rather than 'error' for a completed HTTP 404 response", async function () {
         this.timeout(30000);
-        const result = await new Promise<{ errorFired: boolean; loadendFired: boolean; status: number; readyState: number }>((resolve, reject) => {
+        const result = await new Promise<{ events: string[]; status: number; readyState: number }>((resolve, reject) => {
             const xhr = new XMLHttpRequest();
-            let errorFired = false;
-            let loadendFired = false;
+            const events: string[] = [];
             const guard = setTimeout(() => reject(new Error("XHR neither errored nor loadended within 25s")), 25000);
-            xhr.addEventListener("error", () => { errorFired = true; });
+            xhr.addEventListener("readystatechange", () => events.push(`readystatechange:${xhr.readyState}`));
+            xhr.addEventListener("load", () => events.push(`load:${xhr.readyState}`));
+            xhr.addEventListener("error", () => events.push(`error:${xhr.readyState}`));
             xhr.addEventListener("loadend", () => {
-                loadendFired = true;
+                events.push(`loadend:${xhr.readyState}`);
                 clearTimeout(guard);
-                resolve({ errorFired, loadendFired, status: xhr.status, readyState: xhr.readyState });
+                resolve({ events, status: xhr.status, readyState: xhr.readyState });
             });
             xhr.open("GET", "https://github.com/babylonJS/BabylonNative404");
             xhr.send();
         });
         expect(result.status).to.equal(404);
-        expect(result.errorFired).to.equal(true);
-        expect(result.loadendFired).to.equal(true);
+        expect(result.events).to.eql(["readystatechange:1", "readystatechange:4", "load:4", "loadend:4"]);
         expect(result.readyState).to.equal(4);
     });
 
@@ -104,22 +122,72 @@ describe("XMLHTTPRequest", function () {
         expect(xhr.errorDetail).to.equal("");
     });
 
-    it("should throw something when opening //", async function () {
-        function openDoubleSlash() {
+    for (const url of ["//", "noscheme.glb"]) {
+        it(`should report URL-open failures asynchronously from send for ${url}`, async function () {
+            this.timeout(5000);
+            const events: string[] = [];
             const xhr = new XMLHttpRequest();
-            xhr.open("GET", "//");
+            xhr.addEventListener("readystatechange", () => events.push(`readystatechange:${xhr.readyState}`));
+            xhr.addEventListener("error", () => events.push(`error:${xhr.readyState}`));
+            const completed = new Promise<void>((resolve) => {
+                xhr.addEventListener("loadend", () => {
+                    events.push(`loadend:${xhr.readyState}`);
+                    resolve();
+                });
+            });
+
+            expect(() => xhr.open("GET", url)).not.to.throw();
+            expect(xhr.readyState).to.equal(XMLHttpRequest.OPENED);
+            expect(events).to.eql(["readystatechange:1"]);
             xhr.send();
-        }
-        expect(openDoubleSlash).to.throw();
+            expect(events).to.eql(["readystatechange:1"]);
+            await completed;
+
+            expect(xhr.status).to.equal(0);
+            expect(events).to.eql(["readystatechange:1", "readystatechange:4", "error:4", "loadend:4"]);
+        });
+    }
+
+    it("should cancel a pending URL-open failure when aborted", async function () {
+        const xhr = new XMLHttpRequest();
+        const events: string[] = [];
+        xhr.addEventListener("readystatechange", () => events.push(`readystatechange:${xhr.readyState}`));
+        xhr.addEventListener("error", () => events.push("error"));
+        xhr.addEventListener("loadend", () => events.push("loadend"));
+
+        xhr.open("GET", "noscheme.glb");
+        xhr.send();
+        xhr.abort();
+        await new Promise<void>((resolve) => setTimeout(resolve, 10));
+
+        expect(xhr.readyState).to.equal(XMLHttpRequest.UNSENT);
+        expect(events).to.eql(["readystatechange:1"]);
     });
 
-    it("should throw something when opening a url with no scheme", function () {
-        function openNoProtocol() {
+    it("should discard a pending URL-open failure when reopened", async function () {
+        this.timeout(5000);
+        const xhr = new XMLHttpRequest();
+        let errors = 0;
+        xhr.addEventListener("error", () => errors++);
+
+        xhr.open("GET", "noscheme.glb");
+        xhr.send();
+        xhr.open("GET", "app:///Assets/symlink_target.js");
+        const completed = new Promise<void>((resolve) => xhr.addEventListener("loadend", () => resolve()));
+        xhr.send();
+        await completed;
+
+        expect(errors).to.equal(0);
+        expect(xhr.status).to.equal(200);
+        expect(xhr.responseText).to.equal("var symlink_target_js = true;");
+    });
+
+    it("should still reject unsupported methods synchronously", function () {
+        function openUnsupportedMethod() {
             const xhr = new XMLHttpRequest();
-            xhr.open("GET", "noscheme.glb");
-            xhr.send();
+            xhr.open("INVALID", "noscheme.glb");
         }
-        expect(openNoProtocol).to.throw();
+        expect(openUnsupportedMethod).to.throw();
     });
 
     it("should throw something when sending before opening", function () {
