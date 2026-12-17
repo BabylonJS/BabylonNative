@@ -54,6 +54,39 @@ namespace
         return LoadData(stream, string.data(), string.size());
     }
 
+    template<typename T>
+    bool LoadMapValue(std::istream& stream, T& value)
+    {
+        return LoadValue(stream, value);
+    }
+
+    template<>
+    bool LoadMapValue(std::istream& stream, std::string& value)
+    {
+        return LoadString(stream, value);
+    }
+
+    template<typename T>
+    bool LoadMap(std::istream& stream, std::map<std::string, T>& map)
+    {
+        uint32_t count{};
+        if (!LoadValue(stream, count) || count > MAX_SERIALIZED_COLLECTION_SIZE)
+        {
+            return false;
+        }
+
+        for (uint32_t index = 0; index < count; ++index)
+        {
+            std::string key;
+            T value{};
+            if (!LoadString(stream, key) || !LoadMapValue(stream, value) || !map.emplace(std::move(key), std::move(value)).second)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     void SaveBytes(std::ostream& stream, const std::vector<uint8_t>& bytes)
     {
         uint32_t byteCount{static_cast<uint32_t>(bytes.size())};
@@ -155,13 +188,14 @@ namespace Babylon::Plugins::ShaderCache
             uint32_t programCount{};
             uint32_t computeCount{};
             if (!LoadEntries(stream, cache, programCount) ||
-                !LoadEntries(stream, computeCache, computeCount))
+                !LoadEntries(stream, computeCache, computeCount) ||
+                stream.rdbuf()->sgetc() != std::char_traits<char>::eof())
             {
                 return 0;
             }
 
-            m_cache = std::move(cache);
-            m_computeCache = std::move(computeCache);
+            m_cache.merge(cache);
+            m_computeCache.merge(computeCache);
             return programCount + computeCount;
         }
         catch (...)
@@ -239,78 +273,12 @@ namespace Babylon::Plugins::ShaderCache
                 return false;
             }
 
-            uint32_t vertexAttributeLocationCount{};
-            if (!LoadValue(stream, vertexAttributeLocationCount) ||
-                vertexAttributeLocationCount > MAX_SERIALIZED_COLLECTION_SIZE)
+            if (!LoadMap(stream, info->VertexAttributeLocations) ||
+                !LoadMap(stream, info->BuiltInInstanceDataSlots) ||
+                !LoadMap(stream, info->UniformStages) ||
+                !LoadMap(stream, info->UniformNames))
             {
                 return false;
-            }
-
-            for (unsigned int vertexAttributeLocation = 0; vertexAttributeLocation < vertexAttributeLocationCount; vertexAttributeLocation++)
-            {
-                std::string locationName;
-                uint32_t locationIndex{};
-                if (!LoadString(stream, locationName) || !LoadValue(stream, locationIndex))
-                {
-                    return false;
-                }
-
-                info->VertexAttributeLocations[locationName] = locationIndex;
-            }
-
-            uint32_t builtInInstanceDataSlotCount{};
-            if (!LoadValue(stream, builtInInstanceDataSlotCount) ||
-                builtInInstanceDataSlotCount > MAX_SERIALIZED_COLLECTION_SIZE)
-            {
-                return false;
-            }
-
-            for (unsigned int index = 0; index < builtInInstanceDataSlotCount; ++index)
-            {
-                std::string name;
-                uint32_t slot{};
-                if (!LoadString(stream, name) || !LoadValue(stream, slot))
-                {
-                    return false;
-                }
-
-                info->BuiltInInstanceDataSlots[name] = slot;
-            }
-
-            uint32_t stageCount{};
-            if (!LoadValue(stream, stageCount) || stageCount > MAX_SERIALIZED_COLLECTION_SIZE)
-            {
-                return false;
-            }
-
-            for (unsigned int stage = 0; stage < stageCount; stage++)
-            {
-                std::string stageName;
-                uint8_t stageIndex{};
-                if (!LoadString(stream, stageName) || !LoadValue(stream, stageIndex))
-                {
-                    return false;
-                }
-
-                info->UniformStages[stageName] = stageIndex;
-            }
-
-            uint32_t nameCount{};
-            if (!LoadValue(stream, nameCount) || nameCount > MAX_SERIALIZED_COLLECTION_SIZE)
-            {
-                return false;
-            }
-
-            for (uint32_t index = 0; index < nameCount; ++index)
-            {
-                std::string compiledName;
-                std::string originalName;
-                if (!LoadString(stream, compiledName) || !LoadString(stream, originalName))
-                {
-                    return false;
-                }
-
-                info->UniformNames.emplace(std::move(compiledName), std::move(originalName));
             }
 
             if (!entries.emplace(hash, std::move(info)).second)

@@ -4,33 +4,123 @@
 #include <Babylon/Plugins/ShaderCacheFingerprint.h>
 #include <Babylon/Plugins/ShaderCacheInternal.h>
 
-#include <gsl/util>
-
+#include <array>
+#include <cstdint>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
 {
     constexpr size_t CACHE_FINGERPRINT_OFFSET{sizeof(uint32_t)};
+    const size_t CACHE_HEADER_SIZE{CACHE_FINGERPRINT_OFFSET + Babylon::Plugins::ShaderCache::ShaderCompilerFingerprint.size()};
 
-    void AddTestShader()
+    template<typename T>
+    void WriteValue(std::ostream& stream, const T& value)
+    {
+        stream.write(reinterpret_cast<const char*>(&value), sizeof(T));
+    }
+
+    void WriteString(std::ostream& stream, std::string_view value)
+    {
+        WriteValue(stream, static_cast<uint32_t>(value.size()));
+        stream.write(value.data(), static_cast<std::streamsize>(value.size()));
+    }
+
+    void AddTestShader(std::string_view vertexSource = "vertex", std::string_view fragmentSource = "fragment")
     {
         Babylon::Graphics::BgfxShaderInfo shader{};
         shader.VertexBytes = {1, 2, 3};
         shader.FragmentBytes = {4, 5};
-        Babylon::Plugins::ShaderCache::AddShader("vertex", "fragment", std::move(shader));
+        Babylon::Plugins::ShaderCache::AddShader(vertexSource, fragmentSource, std::move(shader));
     }
+
+    std::string SaveCache()
+    {
+        std::ostringstream stream{std::ios::binary};
+        Babylon::Plugins::ShaderCache::Save(stream);
+        return stream.str();
+    }
+
+    enum class DuplicateCollection
+    {
+        VertexAttributes,
+        BuiltInSlots,
+        UniformStages,
+        UniformNames,
+    };
+
+    std::string MakeCacheWithDuplicateMetadata(DuplicateCollection duplicateCollection)
+    {
+        Babylon::Plugins::ShaderCache::Clear();
+        const auto emptyCache = SaveCache();
+        std::ostringstream stream{std::ios::binary};
+        stream.write(emptyCache.data(), static_cast<std::streamsize>(CACHE_HEADER_SIZE));
+
+        WriteValue(stream, uint32_t{1});
+        WriteValue(stream, std::pair<uint64_t, uint64_t>{});
+        WriteValue(stream, uint32_t{0});
+        WriteValue(stream, uint32_t{0});
+        WriteValue(stream, uint32_t{0});
+
+        const auto writeDuplicateUint32Map = [&stream](bool duplicate) {
+            WriteValue(stream, duplicate ? uint32_t{2} : uint32_t{0});
+            if (duplicate)
+            {
+                WriteString(stream, "duplicate");
+                WriteValue(stream, uint32_t{1});
+                WriteString(stream, "duplicate");
+                WriteValue(stream, uint32_t{2});
+            }
+        };
+        writeDuplicateUint32Map(duplicateCollection == DuplicateCollection::VertexAttributes);
+        writeDuplicateUint32Map(duplicateCollection == DuplicateCollection::BuiltInSlots);
+
+        const bool duplicateStages = duplicateCollection == DuplicateCollection::UniformStages;
+        WriteValue(stream, duplicateStages ? uint32_t{2} : uint32_t{0});
+        if (duplicateStages)
+        {
+            WriteString(stream, "duplicate");
+            WriteValue(stream, uint8_t{1});
+            WriteString(stream, "duplicate");
+            WriteValue(stream, uint8_t{2});
+        }
+
+        const bool duplicateNames = duplicateCollection == DuplicateCollection::UniformNames;
+        WriteValue(stream, duplicateNames ? uint32_t{2} : uint32_t{0});
+        if (duplicateNames)
+        {
+            WriteString(stream, "duplicate");
+            WriteString(stream, "first");
+            WriteString(stream, "duplicate");
+            WriteString(stream, "second");
+        }
+
+        WriteValue(stream, uint32_t{0});
+        return stream.str();
+    }
+
+    class ShaderCacheScope
+    {
+    public:
+        ShaderCacheScope()
+        {
+            Babylon::Plugins::ShaderCache::Enable();
+            Babylon::Plugins::ShaderCache::Clear();
+        }
+
+        ~ShaderCacheScope()
+        {
+            Babylon::Plugins::ShaderCache::Clear();
+            Babylon::Plugins::ShaderCache::Disable();
+        }
+    };
 }
 
 TEST(ShaderCache, TransformFeedbackEntriesRoundTripSeparatelyFromGraphics)
 {
-    Babylon::Plugins::ShaderCache::Enable();
-    Babylon::Plugins::ShaderCache::Clear();
-    const auto disableCache = gsl::finally([] {
-        Babylon::Plugins::ShaderCache::Clear();
-        Babylon::Plugins::ShaderCache::Disable();
-    });
+    const ShaderCacheScope cacheScope;
 
     const std::string vertexSource = "void main() { gl_Position = vec4(0.0); }";
     const std::string fragmentSource = "void main() { gl_FragColor = vec4(1.0); }";
@@ -94,12 +184,7 @@ TEST(ShaderCache, TransformFeedbackEntriesRoundTripSeparatelyFromGraphics)
 
 TEST(ShaderCache, RejectsDifferentCompilerFingerprint)
 {
-    Babylon::Plugins::ShaderCache::Enable();
-    Babylon::Plugins::ShaderCache::Clear();
-    const auto disableCache = gsl::finally([] {
-        Babylon::Plugins::ShaderCache::Clear();
-        Babylon::Plugins::ShaderCache::Disable();
-    });
+    const ShaderCacheScope cacheScope;
 
     AddTestShader();
     std::ostringstream saved{std::ios::binary};
@@ -119,12 +204,7 @@ TEST(ShaderCache, RejectsDifferentCompilerFingerprint)
 
 TEST(ShaderCache, RejectsTruncatedCache)
 {
-    Babylon::Plugins::ShaderCache::Enable();
-    Babylon::Plugins::ShaderCache::Clear();
-    const auto disableCache = gsl::finally([] {
-        Babylon::Plugins::ShaderCache::Clear();
-        Babylon::Plugins::ShaderCache::Disable();
-    });
+    const ShaderCacheScope cacheScope;
 
     AddTestShader();
     std::ostringstream saved{std::ios::binary};
@@ -137,4 +217,54 @@ TEST(ShaderCache, RejectsTruncatedCache)
     std::istringstream truncated{serialized, std::ios::binary};
     EXPECT_EQ(Babylon::Plugins::ShaderCache::Load(truncated), 0u);
     EXPECT_EQ(Babylon::Plugins::ShaderCache::GetShader("vertex", "fragment"), nullptr);
+}
+
+TEST(ShaderCache, RejectsTrailingData)
+{
+    const ShaderCacheScope cacheScope;
+
+    AddTestShader();
+    auto serialized = SaveCache();
+    serialized.push_back('\0');
+
+    Babylon::Plugins::ShaderCache::Clear();
+    std::istringstream trailingData{serialized, std::ios::binary};
+    EXPECT_EQ(Babylon::Plugins::ShaderCache::Load(trailingData), 0u);
+    EXPECT_EQ(Babylon::Plugins::ShaderCache::GetShader("vertex", "fragment"), nullptr);
+}
+
+TEST(ShaderCache, RejectsDuplicateMetadataKeys)
+{
+    const ShaderCacheScope cacheScope;
+
+    for (const auto duplicateCollection : std::array{
+             DuplicateCollection::VertexAttributes,
+             DuplicateCollection::BuiltInSlots,
+             DuplicateCollection::UniformStages,
+             DuplicateCollection::UniformNames})
+    {
+        const auto serialized = MakeCacheWithDuplicateMetadata(duplicateCollection);
+        std::istringstream duplicateMetadata{serialized, std::ios::binary};
+        EXPECT_EQ(Babylon::Plugins::ShaderCache::Load(duplicateMetadata), 0u);
+    }
+}
+
+TEST(ShaderCache, MultipleLoadsMergeEntries)
+{
+    const ShaderCacheScope cacheScope;
+
+    AddTestShader("first vertex", "first fragment");
+    const auto firstCache = SaveCache();
+
+    Babylon::Plugins::ShaderCache::Clear();
+    AddTestShader("second vertex", "second fragment");
+    const auto secondCache = SaveCache();
+
+    Babylon::Plugins::ShaderCache::Clear();
+    std::istringstream firstStream{firstCache, std::ios::binary};
+    std::istringstream secondStream{secondCache, std::ios::binary};
+    EXPECT_EQ(Babylon::Plugins::ShaderCache::Load(firstStream), 1u);
+    EXPECT_EQ(Babylon::Plugins::ShaderCache::Load(secondStream), 1u);
+    EXPECT_NE(Babylon::Plugins::ShaderCache::GetShader("first vertex", "first fragment"), nullptr);
+    EXPECT_NE(Babylon::Plugins::ShaderCache::GetShader("second vertex", "second fragment"), nullptr);
 }

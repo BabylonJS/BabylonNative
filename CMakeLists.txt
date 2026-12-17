@@ -54,7 +54,6 @@ FetchContent_Declare(dawn
     GIT_SHALLOW    TRUE
     GIT_SUBMODULES ""
     EXCLUDE_FROM_ALL)
-set(BABYLON_NATIVE_GLSLANG_GIT_TAG f02debc9c37c4026a5ae2f1229e7f08c7df767e4)
 FetchContent_Declare(glslang
     GIT_REPOSITORY https://github.com/BabylonJS/glslang.git
     GIT_TAG f02debc9c37c4026a5ae2f1229e7f08c7df767e4
@@ -85,7 +84,6 @@ FetchContent_Declare(metal-cpp
     GIT_REPOSITORY https://github.com/bkaradzic/metal-cpp.git
     GIT_TAG metal-cpp_26
     EXCLUDE_FROM_ALL)
-set(BABYLON_NATIVE_SPIRV_CROSS_GIT_TAG 2b078efc3ca2ca3f6ce0069339ac409c643b0136)
 FetchContent_Declare(SPIRV-Cross
     GIT_REPOSITORY https://github.com/BabylonJS/SPIRV-Cross.git
     GIT_TAG 2b078efc3ca2ca3f6ce0069339ac409c643b0136
