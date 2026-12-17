@@ -189,3 +189,11 @@ platform breadth, and whether the affected path is a public host contract.
   map continues to treat the cross-plugin teardown boundary as a gap until it lands.
 - [#2273](https://github.com/BabylonJS/BabylonNative/pull/2273): XMLHttpRequest transport-error
   state and event lifecycle; this map lists only the assertions present at this head.
+- [#2279](https://github.com/BabylonJS/BabylonNative/pull/2279): D3D12 imported-resource lifetime
+  through GPU completion.
+- [#2282](https://github.com/BabylonJS/BabylonNative/pull/2282): direct Android UrlLib behavior
+  and lifetime coverage.
+- [#2285](https://github.com/BabylonJS/BabylonNative/pull/2285): deterministic Linux WebSocket
+  coverage.
+- [#2287](https://github.com/BabylonJS/BabylonNative/pull/2287): `Embedding::Runtime` and `View`
+  lifecycle coverage.
