@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <string>
 #include <utility>
 
 #if defined(__APPLE__)
@@ -48,6 +49,7 @@ namespace
 namespace Babylon::Graphics
 {
     std::function<void(DeviceImpl::CallerObject)> DeviceImpl::s_releasedByCallerHook{};
+    DeviceImpl::RendererTypeGetter DeviceImpl::s_rendererTypeGetter = &bgfx::getRendererType;
 
     DeviceImpl::DeviceImpl(const Configuration& config)
         : m_bgfxCallback{[this](const auto& data) { CaptureCallback(data); }}
@@ -419,15 +421,24 @@ namespace Babylon::Graphics
             }
 
             m_state.Bgfx.Initialized = true;
+            const auto rendererType = s_rendererTypeGetter();
+            const bool usingFallbackNoop =
+                init.type != bgfx::RendererType::Noop &&
+                rendererType == bgfx::RendererType::Noop;
+            const bool deviceStillLost = m_bgfxCallback.IsDeviceLost() && usingFallbackNoop;
+            if (usingFallbackNoop && !deviceStillLost)
+            {
+                throw std::runtime_error{
+                    "bgfx could not initialize the " +
+                    std::string{bgfx::getRendererName(init.type)} +
+                    " renderer."};
+            }
+
             ResetClearPalette();
             UpdateBackBufferState();
 
             m_cancellationSource.emplace();
 
-            const bool deviceStillLost =
-                m_bgfxCallback.IsDeviceLost() &&
-                init.type != bgfx::RendererType::Noop &&
-                bgfx::getRendererType() == bgfx::RendererType::Noop;
             if (m_bgfxId != 0 && !deviceStillLost)
             {
                 if (m_renderResetCallback)

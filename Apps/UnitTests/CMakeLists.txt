@@ -55,6 +55,7 @@ set(SOURCES
     "Source/Tests.Canvas.TextMetrics.cpp"
     "Source/Tests.Canvas.Readback.cpp"
     "Source/Tests.Device.FrameEncoder.cpp"
+    "Source/Tests.Device.Initialization.cpp"
     "Source/Tests.Device.SwapChain.cpp"
     "Source/Tests.ExternalTexture.cpp"
     "Source/Tests.ExternalTexture.Lifecycle.cpp"

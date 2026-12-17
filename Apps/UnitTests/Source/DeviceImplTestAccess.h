@@ -57,6 +57,11 @@ namespace Babylon::Graphics
         {
             DeviceImpl::s_releasedByCallerHook = std::move(hook);
         }
+
+        static void SetRendererTypeGetter(bgfx::RendererType::Enum (*getter)())
+        {
+            DeviceImpl::s_rendererTypeGetter = getter;
+        }
     };
 
     // Counts the native objects the device reports as released by the caller while it used them,
