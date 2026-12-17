@@ -86,9 +86,6 @@
         // Example loads an ES module (e.g. the SPZ decoder) through Tools.LoadScript's module path;
         // the native script host has no ES module loader.
         "es-module-import": "evaluate default imports of single-export ES modules for Tools.LoadScript module loads",
-        // Example reaches code that uses the browser/worker global `self` (e.g. GUI InputText
-        // focus registers clipboard listeners on self); the native host does not define it.
-        "global-self": "define the global self as window while the test runs",
         // Example builds HTML controls next to the canvas; the native host has no DOM.
         "dom-controls": "give the example inert HTML elements and a canvas parent element while the test runs",
         // Example loads Basis textures; the Basis transcoder runs in a Web Worker created from a
@@ -289,33 +286,6 @@
         restoreEsModuleImport = function () {
             BABYLON.Tools.LoadScript = originalLoadScript;
             restoreEsModuleImport = null;
-        };
-    }
-
-    // global-self: browsers and workers define `self`; the native host does not, so code
-    // such as AdvancedDynamicTexture.registerClipboardEvents throws a ReferenceError. Point
-    // self at the polyfilled window (which has add/removeEventListener) for the test only.
-    let restoreGlobalSelf = null;
-    function installGlobalSelf(test) {
-        if (restoreGlobalSelf || typeof globalThis.self !== "undefined") {
-            return;
-        }
-        Object.defineProperty(globalThis, "self", { value: window, configurable: true, writable: true });
-        noteWorkaround(test, "global-self");
-        // GUI disposal does not unregister clipboard listeners (only InputText blur does), so
-        // drop the ones added during the test to avoid retaining its disposed GUI.
-        const clipboardEvents = ["copy", "cut", "paste"];
-        const existing = new Map(clipboardEvents.map((type) => [type, (domListeners.get(type) || []).slice()]));
-        restoreGlobalSelf = function () {
-            for (const type of clipboardEvents) {
-                const list = domListeners.get(type);
-                if (list) {
-                    const keep = existing.get(type);
-                    domListeners.set(type, list.filter((listener) => keep.includes(listener)));
-                }
-            }
-            delete globalThis.self;
-            restoreGlobalSelf = null;
         };
     }
 
@@ -839,9 +809,6 @@
         if (restoreEsModuleImport) {
             restoreEsModuleImport();
         }
-        if (restoreGlobalSelf) {
-            restoreGlobalSelf();
-        }
         if (restoreDomControls) {
             restoreDomControls();
         }
@@ -852,6 +819,15 @@
         if (currentScene) {
             try { currentScene.dispose(); } catch (e) { console.error(e); }
             currentScene = null;
+        }
+
+        // The browser harness replaces its event target with each engine; restore ours instead.
+        if (domListenersAtTestStart) {
+            domListeners.clear();
+            domListenersAtTestStart.forEach(function (listeners, type) {
+                domListeners.set(type, listeners);
+            });
+            domListenersAtTestStart = null;
         }
 
         if (!engine) {
@@ -1084,6 +1060,7 @@
     // Dispatch through InputManager's picking paths; simulatePointer* bypasses skipPointer*Picking.
     const POINTER_INPUT_MOVE = 12;
     const domListeners = new Map();
+    let domListenersAtTestStart = null;
     window.addEventListener = function (type, listener) {
         if (typeof listener !== "function") {
             return;
@@ -1878,9 +1855,6 @@
                                     if (hasWorkaround(test, "es-module-import")) {
                                         installEsModuleImport(test);
                                     }
-                                    if (hasWorkaround(test, "global-self")) {
-                                        installGlobalSelf(test);
-                                    }
                                     if (hasWorkaround(test, "dom-controls")) {
                                         installDomControls(test);
                                     }
@@ -2072,6 +2046,11 @@
             failTest(done);
             return;
         }
+
+        domListenersAtTestStart = new Map();
+        domListeners.forEach(function (listeners, type) {
+            domListenersAtTestStart.set(type, listeners.slice());
+        });
 
         seed = 1;
         Math.random = seededRandom;

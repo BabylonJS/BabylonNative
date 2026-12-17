@@ -2434,8 +2434,7 @@
             "playgroundId": "#UB4F3B#8",
             "errorRatio": 4,
             "renderCount": 2,
-            "referenceImage": "guiInputTest.png",
-            "workarounds": ["global-self"]
+            "referenceImage": "guiInputTest.png"
         },
         {
             "title": "Serialize and Load Hierarchy",
