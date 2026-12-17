@@ -1,5 +1,7 @@
 #include "TestWebSocketServer.h"
 
+#include <gtest/gtest.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -30,6 +32,10 @@ namespace
     using SocketLength = int;
     constexpr NativeSocket InvalidSocket{INVALID_SOCKET};
     constexpr int SendFlags{};
+    constexpr int SelectSocketCount(NativeSocket)
+    {
+        return 0;
+    }
 
     void CloseSocket(NativeSocket socket)
     {
@@ -49,6 +55,10 @@ namespace
 #else
     constexpr int SendFlags{};
 #endif
+    constexpr int SelectSocketCount(NativeSocket socket)
+    {
+        return socket + 1;
+    }
 
     void CloseSocket(NativeSocket socket)
     {
@@ -248,6 +258,23 @@ namespace
         return request.substr(firstSpace + 1, secondSpace - firstSpace - 1);
     }
 
+    bool HasCompleteRequestHeaders(std::string_view request)
+    {
+        return request.find("\r\n\r\n") != std::string_view::npos;
+    }
+
+    bool IsSupportedFrameHeader(uint8_t firstByte, uint8_t secondByte)
+    {
+        const uint8_t opcode{static_cast<uint8_t>(firstByte & 0x0F)};
+        const bool isControlFrame{opcode >= 0x8};
+        const uint8_t payloadSize{static_cast<uint8_t>(secondByte & 0x7F)};
+        return (firstByte & 0x80) != 0 &&
+               (firstByte & 0x70) == 0 &&
+               (secondByte & 0x80) != 0 &&
+               (!isControlFrame || payloadSize <= 125) &&
+               (opcode == 0x1 || opcode == 0x8 || opcode == 0x9 || opcode == 0xA);
+    }
+
     bool SendFrame(NativeSocket socket, uint8_t opcode, std::string_view payload)
     {
         std::vector<uint8_t> frame{};
@@ -335,15 +362,15 @@ private:
     void Cleanup()
     {
         m_stopping = true;
+        if (m_acceptThread.joinable())
+        {
+            m_acceptThread.join();
+        }
         if (m_listenSocket != InvalidSocket)
         {
             ShutdownSocket(m_listenSocket);
             CloseSocket(m_listenSocket);
             m_listenSocket = InvalidSocket;
-        }
-        if (m_acceptThread.joinable())
-        {
-            m_acceptThread.join();
         }
         {
             std::lock_guard lock{m_clientsMutex};
@@ -372,10 +399,24 @@ private:
     {
         while (!m_stopping)
         {
+            fd_set readSet{};
+            FD_ZERO(&readSet);
+            FD_SET(m_listenSocket, &readSet);
+            timeval timeout{};
+            timeout.tv_usec = 100000;
+            const int selected{select(SelectSocketCount(m_listenSocket), &readSet, nullptr, nullptr, &timeout)};
+            if (selected < 0)
+            {
+                return;
+            }
+            if (selected == 0 || m_stopping)
+            {
+                continue;
+            }
             const NativeSocket client{accept(m_listenSocket, nullptr, nullptr)};
             if (client == InvalidSocket)
             {
-                break;
+                return;
             }
 #if defined(__APPLE__)
             const int noSignal{1};
@@ -410,6 +451,10 @@ private:
             }
             request.append(buffer.data(), static_cast<size_t>(received));
         }
+        if (!HasCompleteRequestHeaders(request))
+        {
+            return;
+        }
 
         const std::string path{RequestPath(request)};
         const std::string key{HeaderValue(request, "Sec-WebSocket-Key")};
@@ -438,6 +483,14 @@ private:
                 return;
             }
             const uint8_t opcode{static_cast<uint8_t>(header[0] & 0x0F)};
+            if (!IsSupportedFrameHeader(header[0], header[1]))
+            {
+                const std::array<char, 2> protocolError{
+                    static_cast<char>(1002 >> 8),
+                    static_cast<char>(1002 & 0xFF)};
+                SendFrame(client, 0x8, std::string_view{protocolError.data(), protocolError.size()});
+                return;
+            }
             uint64_t payloadSize{static_cast<uint64_t>(header[1] & 0x7F)};
             if (payloadSize == 126)
             {
@@ -461,7 +514,7 @@ private:
                     payloadSize = payloadSize << 8 | byte;
                 }
             }
-            if ((header[1] & 0x80) == 0 || payloadSize > 1024 * 1024)
+            if (payloadSize > 1024 * 1024)
             {
                 return;
             }
@@ -499,6 +552,10 @@ private:
                 }
                 continue;
             }
+            if (opcode == 0xA)
+            {
+                continue;
+            }
             if (opcode != 0x1 || !SendFrame(client, 0x1, payload))
             {
                 return;
@@ -528,4 +585,18 @@ TestWebSocketServer::~TestWebSocketServer() = default;
 const std::string& TestWebSocketServer::Url() const
 {
     return m_impl->Url();
+}
+
+TEST(TestWebSocketServerProtocol, ValidatesRequestAndFrameHeaders)
+{
+    EXPECT_FALSE(HasCompleteRequestHeaders("GET /echo HTTP/1.1\r\nHost: localhost\r\n"));
+    EXPECT_TRUE(HasCompleteRequestHeaders("GET /echo HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+
+    EXPECT_TRUE(IsSupportedFrameHeader(0x81, 0x80));
+    EXPECT_TRUE(IsSupportedFrameHeader(0x89, 0x80 | 125));
+    EXPECT_TRUE(IsSupportedFrameHeader(0x8A, 0x80));
+    EXPECT_FALSE(IsSupportedFrameHeader(0x01, 0x80));
+    EXPECT_FALSE(IsSupportedFrameHeader(0xC1, 0x80));
+    EXPECT_FALSE(IsSupportedFrameHeader(0x89, 0x80 | 126));
+    EXPECT_FALSE(IsSupportedFrameHeader(0x80, 0x80));
 }
