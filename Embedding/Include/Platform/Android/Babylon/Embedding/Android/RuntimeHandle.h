@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Babylon/Embedding/Runtime.h>
+#include <Babylon/Embedding/View.h>
 
 #include <jni.h>
 
@@ -15,6 +16,11 @@ namespace Babylon::Embedding::Android
     // is wrong — hosts shipping their own JNI helpers must go through
     // this. Returns nullptr if handle is 0.
     Runtime* RuntimeFromHandle(jlong handle);
+
+    // Convert a jlong handle from `viewAttach` back to a View*. View handles
+    // are wrapped the same way, so the same rule applies. Returns nullptr if
+    // handle is 0.
+    View* ViewFromHandle(jlong handle);
 
     // Replace the default logcat sink for Runtimes created by later
     // `runtimeCreate` calls. Hosts shipping their own JNI helpers use this
