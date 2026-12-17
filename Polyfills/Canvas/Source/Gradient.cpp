@@ -159,11 +159,24 @@ namespace Babylon::Polyfills::Internal
 
     void CanvasGradient::AddColorStop(const Napi::CallbackInfo& info)
     {
-        const auto offset = info[0].As<Napi::Number>().FloatValue();
+        if (info.Length() < 2)
+        {
+            throw Napi::TypeError::New(info.Env(), "CanvasGradient.addColorStop: offset and color are required.");
+        }
+        if (!info[0].IsNumber() || !info[1].IsString())
+        {
+            throw Napi::TypeError::New(info.Env(), "CanvasGradient.addColorStop: expected a numeric offset and string color.");
+        }
 
-        std::string colorString{ info[1].As<Napi::String>() };
+        const auto offset = info[0].As<Napi::Number>().DoubleValue();
+        if (!std::isfinite(offset) || offset < 0.0 || offset > 1.0)
+        {
+            throw Napi::RangeError::New(info.Env(), "CanvasGradient.addColorStop: offset must be a finite number between 0 and 1.");
+        }
+
+        std::string colorString{info[1].As<Napi::String>()};
         const auto color = StringToColor(info.Env(), colorString);
-        colors.insert(std::make_pair(offset, color));
+        colors.insert(std::make_pair(static_cast<float>(offset), color));
         dirty = true;
     }
 

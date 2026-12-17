@@ -1388,6 +1388,28 @@ describe("Canvas2D", function () {
     expect(ctx.fillStyle).to.not.equal("#ff0000");
   });
 
+  it("rejects non-finite and out-of-range CanvasGradient color-stop offsets", function () {
+    const resource = createCanvas(64, 64);
+    try {
+      const gradient = resource.context.createLinearGradient(0, 0, 64, 64);
+      expect(function () { (gradient.addColorStop as any)(); }).to.throw();
+      expect(function () { (gradient.addColorStop as any)(0.5); }).to.throw();
+      expect(function () { (gradient.addColorStop as any)("0.5", "red"); }).to.throw();
+      expect(function () { (gradient.addColorStop as any)(0.5, {}); }).to.throw();
+      for (const offset of [-Infinity, -0.01, -Number.MIN_VALUE, 1.0000000000000002, 1.01, Infinity, NaN]) {
+        expect(function () { gradient.addColorStop(offset, "red"); }, `offset ${offset}`).to.throw();
+      }
+
+      // Rejected stops must not leave the native gradient unusable.
+      gradient.addColorStop(0, "red");
+      gradient.addColorStop(1, "blue");
+      resource.context.fillStyle = gradient;
+      expect(function () { resource.context.fillRect(0, 0, 64, 64); }).to.not.throw();
+    } finally {
+      disposeCanvas(resource);
+    }
+  });
+
   it("accepts a CanvasGradient as strokeStyle", function () {
     // strokeStyle used to be string-only and threw "A string was expected",
     // which broke every GUI control that strokes with a gradient (Line, Button border).
