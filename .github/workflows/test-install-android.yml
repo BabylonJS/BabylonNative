@@ -41,6 +41,7 @@ jobs:
         run: cmake --build build/Android --config RelWithDebInfo
 
       - name: Install
+        id: install
         run: cmake --install build/Android --prefix=build/Android/Install --config RelWithDebInfo
 
       - name: Configure installed-package consumer
@@ -54,6 +55,7 @@ jobs:
             -D INSTALL_DIR="$GITHUB_WORKSPACE/build/Android/Install"
 
       - name: Build installed-package consumer
+        id: build-consumer
         run: cmake --build build/TestInstallAndroid --config RelWithDebInfo
 
       - name: Report install coverage
@@ -62,7 +64,7 @@ jobs:
           cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
           | Platform | Generator | Configuration | ABI | JavaScript engine | Graphics API | Install | Consumer build | Consumer run |
           |---|---|---|---|---|---|---|---|---|
-          | Android | Ninja | RelWithDebInfo | arm64-v8a | JavaScriptCore | OpenGL ES | yes | `TestInstallEmbedding` | unsupported (cross-compiled) |
+          | Android | Ninja | RelWithDebInfo | arm64-v8a | JavaScriptCore | OpenGL ES | ${{ steps.install.outcome }} | `TestInstallEmbedding` (${{ steps.build-consumer.outcome }}) | unsupported (cross-compiled) |
 
           The standalone install lane disables NativeXR because it does not package an ARCore runtime.
           EOF
