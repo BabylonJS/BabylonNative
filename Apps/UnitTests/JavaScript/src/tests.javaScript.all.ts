@@ -1388,16 +1388,35 @@ describe("Canvas2D", function () {
     expect(ctx.fillStyle).to.not.equal("#ff0000");
   });
 
-  it("rejects non-finite and out-of-range CanvasGradient color-stop offsets", function () {
+  it("converts CanvasGradient color-stop arguments and reports spec errors", function () {
     const resource = createCanvas(64, 64);
     try {
       const gradient = resource.context.createLinearGradient(0, 0, 64, 64);
-      expect(function () { (gradient.addColorStop as any)(); }).to.throw();
-      expect(function () { (gradient.addColorStop as any)(0.5); }).to.throw();
-      expect(function () { (gradient.addColorStop as any)("0.5", "red"); }).to.throw();
-      expect(function () { (gradient.addColorStop as any)(0.5, {}); }).to.throw();
-      for (const offset of [-Infinity, -0.01, -Number.MIN_VALUE, 1.0000000000000002, 1.01, Infinity, NaN]) {
-        expect(function () { gradient.addColorStop(offset, "red"); }, `offset ${offset}`).to.throw();
+      const expectErrorName = (callback: () => void, name: string) => {
+        let error: any;
+        try {
+          callback();
+        } catch (caught) {
+          error = caught;
+        }
+        expect(error, `expected ${name}`).to.not.equal(undefined);
+        expect(error.name).to.equal(name);
+      };
+
+      expectErrorName(function () { (gradient.addColorStop as any)(); }, "TypeError");
+      expectErrorName(function () { (gradient.addColorStop as any)(0.5); }, "TypeError");
+      expectErrorName(function () { (gradient.addColorStop as any)({}, "red"); }, "TypeError");
+
+      expect(function () { (gradient.addColorStop as any)("0.5", "red"); }).to.not.throw();
+      expect(function () {
+        (gradient.addColorStop as any)({ valueOf: function () { return 0.25; } }, { toString: function () { return "blue"; } });
+      }).to.not.throw();
+
+      for (const offset of [-Infinity, Infinity, NaN]) {
+        expectErrorName(function () { gradient.addColorStop(offset, "red"); }, "TypeError");
+      }
+      for (const offset of [-0.01, -Number.MIN_VALUE, 1.0000000000000002, 1.01]) {
+        expectErrorName(function () { gradient.addColorStop(offset, "red"); }, "IndexSizeError");
       }
 
       // Rejected stops must not leave the native gradient unusable.
