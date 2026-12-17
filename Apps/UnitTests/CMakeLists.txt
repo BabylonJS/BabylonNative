@@ -116,7 +116,9 @@ if(GRAPHICS_API STREQUAL "Metal")
 endif()
 
 if(APPLE)
-    set(SOURCES ${SOURCES} "Source/App.Apple.mm")
+    set(SOURCES ${SOURCES}
+        "Source/App.Apple.mm"
+        "Source/ProcessMemory.Apple.cpp")
     if(BABYLON_NATIVE_TESTS_USE_NOOP_METAL_DEVICE)
         set(ADDITIONAL_COMPILE_DEFINITIONS
             PRIVATE USE_NOOP_METAL_DEVICE
@@ -129,10 +131,13 @@ if(APPLE)
     find_library(JAVASCRIPTCORE_LIBRARY JavaScriptCore)
     set(ADDITIONAL_LIBRARIES PRIVATE ${JAVASCRIPTCORE_LIBRARY})
 elseif(UNIX AND NOT ANDROID)
-    set(SOURCES ${SOURCES} "Source/App.X11.cpp")
+    set(SOURCES ${SOURCES}
+        "Source/App.X11.cpp"
+        "Source/ProcessMemory.Linux.cpp")
 elseif(WIN32)
     set(SOURCES ${SOURCES}
         "Source/App.Win32.cpp"
+        "Source/ProcessMemory.Win32.cpp"
         "Source/RenderDoc.h"
         "Source/RenderDoc.cpp")
     set(ADDITIONAL_COMPILE_DEFINITIONS ${ADDITIONAL_COMPILE_DEFINITIONS} PRIVATE HAS_RENDERDOC)
@@ -177,6 +182,10 @@ target_link_libraries(UnitTests
     PRIVATE bimg_encode
     PRIVATE bimg
     ${ADDITIONAL_LIBRARIES})
+
+if(WIN32)
+    target_link_libraries(UnitTests PRIVATE psapi)
+endif()
 
 target_compile_definitions(UnitTests PRIVATE ${ADDITIONAL_COMPILE_DEFINITIONS})
 
@@ -242,16 +251,10 @@ if(GRAPHICS_API STREQUAL "OpenGL")
     #
     # Flipped sampling: the sampler and texture row flips these tests cover only run on
     # top-left-origin backends; GLSL samples in GL's native bottom-left orientation.
-    #
-    # Layer views: sampling one layer of an imported array through a sampler2D needs a texture
-    # view, which bgfx does not create for imported textures on the ES 3.0 renderer, so the
-    # layer renders black.
-    # See https://github.com/BabylonJS/BabylonNative/issues/2187.
     target_compile_definitions(UnitTests PRIVATE
         BABYLON_NATIVE_GRAPHICS_API_OPENGL
         SKIP_MULTISAMPLE_TESTS
-        SKIP_FLIPPED_SAMPLING_TESTS
-        SKIP_EXTERNAL_TEXTURE_LAYER_VIEW_TESTS)
+        SKIP_FLIPPED_SAMPLING_TESTS)
 endif()
 
 if(GRAPHICS_API STREQUAL "Metal")

@@ -10,7 +10,7 @@ import {
   Vector3,
 } from "@babylonjs/core";
 
-declare const captureActiveResourceStats: () => void;
+declare const captureActiveResourceStats: (cycle: number) => void;
 
 const engine = new NativeEngine();
 
@@ -55,7 +55,7 @@ async function runRepeatedSceneLoadUnloadCycle(cycle: number): Promise<void> {
       await nextFrame();
     }
 
-    captureActiveResourceStats();
+    captureActiveResourceStats(cycle);
   } finally {
     scene.dispose();
   }

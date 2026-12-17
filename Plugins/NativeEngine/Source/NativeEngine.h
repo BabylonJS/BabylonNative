@@ -56,6 +56,9 @@ namespace Babylon
         void Dispose(const Napi::CallbackInfo& info);
 #ifdef BABYLON_NATIVE_NATIVEENGINE_TEST_HOOKS
         void DisposeDrainTestSchedule(const Napi::CallbackInfo& info);
+#ifdef BABYLON_NATIVE_NATIVEENGINE_NAPI_REMOVE_WRAP_TEST_HOOK
+        void TextureContinuationTestArm(const Napi::CallbackInfo& info);
+#endif
 #endif
         void RequestAnimationFrame(const Napi::CallbackInfo& info);
         Napi::Value CreateVertexArray(const Napi::CallbackInfo& info);

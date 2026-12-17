@@ -76,14 +76,22 @@ namespace Babylon
             }
 
             auto deferred = Napi::Promise::Deferred::New(info.Env());
+            struct JavaScriptState final
+            {
+                Napi::Promise::Deferred Deferred;
+                Napi::Env Env;
+            };
+            auto jsState{std::make_unique<JavaScriptState>(JavaScriptState{deferred, info.Env()})};
 
             // Fire off the IsSessionSupported task.
             xr::System::IsSessionSupportedAsync(sessionType)
-                .then(m_runtimeScheduler,
+                .then(arcana::inline_scheduler,
                     arcana::cancellation::none(),
-                    [deferred, env = info.Env()](bool result) {
-                deferred.Resolve(Napi::Boolean::New(env, result));
-            });
+                    [runtimeScheduler{m_runtimeScheduler}, jsState{std::move(jsState)}](bool result) mutable {
+                        runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [result](JavaScriptState& jsState) {
+                            jsState.Deferred.Resolve(Napi::Boolean::New(jsState.Env, result));
+                        });
+                    });
 
             return deferred.Promise();
         }

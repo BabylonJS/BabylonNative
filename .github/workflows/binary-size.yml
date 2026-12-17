@@ -35,6 +35,21 @@ env:
   CCACHE_MAXSIZE: 2G
 
 jobs:
+  Comment_renderer_tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/binary-size-comment.mjs
+            .github/scripts/test-binary-size-comment.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Test PR comment renderer
+        run: node .github/scripts/test-binary-size-comment.mjs
+
   Win32_x64_D3D11:
     runs-on: windows-2022
     timeout-minutes: 60

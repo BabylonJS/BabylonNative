@@ -26,6 +26,8 @@
 #include "XRSession.h"
 #include "XRFrame.h"
 
+#include <exception>
+
 namespace Babylon
 {
     namespace
@@ -278,18 +280,27 @@ namespace Babylon
             }
 
             auto deferred{ Napi::Promise::Deferred::New(info.Env()) };
+            struct JavaScriptState final
+            {
+                Napi::Promise::Deferred Deferred;
+                Napi::ObjectReference Session;
+                Napi::Env Env;
+            };
+            auto jsState{std::make_unique<JavaScriptState>(JavaScriptState{deferred, std::move(jsSession), info.Env()})};
             session.m_xr->BeginSessionAsync()
-                .then(session.m_runtimeScheduler, arcana::cancellation::none(),
-                    [deferred, jsSession{ std::move(jsSession) }, env{ info.Env() }](const arcana::expected<void, std::exception_ptr>& result) {
-                if (result.has_error())
-                {
-                    deferred.Reject(Napi::Error::New(env, result.error()).Value());
-                }
-                else
-                {
-                    deferred.Resolve(jsSession.Value());
-                }
-            });
+                .then(arcana::inline_scheduler, arcana::cancellation::none(),
+                    [runtimeScheduler{session.m_runtimeScheduler}, jsState{std::move(jsState)}](arcana::expected<void, std::exception_ptr> result) mutable {
+                        runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [result{std::move(result)}](JavaScriptState& jsState) mutable {
+                            if (result.has_error())
+                            {
+                                jsState.Deferred.Reject(Napi::Error::New(jsState.Env, result.error()).Value());
+                            }
+                            else
+                            {
+                                jsState.Deferred.Resolve(jsState.Session.Value());
+                            }
+                        });
+                    });
             return deferred.Promise();
         }
 
@@ -410,12 +421,11 @@ namespace Babylon
 
             if (!listenerErrors.empty())
             {
-                auto& runtime = JsRuntime::GetFromJavaScript(env);
                 for (auto& error : listenerErrors)
                 {
-                    auto errorRef = std::make_shared<Napi::Error>(std::move(error));
-                    runtime.Dispatch([errorRef = std::move(errorRef)](Napi::Env) {
-                        errorRef->ThrowAsJavaScriptException();
+                    auto jsError = std::make_unique<Napi::Error>(std::move(error));
+                    m_runtimeScheduler.DispatchWithJavaScriptState(std::move(jsError), [](Napi::Error& error) {
+                        error.ThrowAsJavaScriptException();
                     });
                 }
             }
@@ -750,20 +760,28 @@ namespace Babylon
 
             auto deferred{Napi::Promise::Deferred::New(info.Env())};
             m_endPromise = Napi::Persistent(deferred.Promise().As<Napi::Object>());
-            m_xr->EndSessionAsync().then(m_runtimeScheduler, arcana::cancellation::none(),
-                [this, deferred, jsSession{Napi::Persistent(info.This().As<Napi::Object>())}](const arcana::expected<void, std::exception_ptr>& result) {
-                    // Dispatch "end" listeners from a snapshot and report any listener exceptions
-                    // separately without rejecting session.end() (WebXR §3.2 / WHATWG DOM).
-                    DispatchEventListeners(Env(), JS_EVENT_NAME_END, {});
+            struct JavaScriptState final
+            {
+                Napi::Promise::Deferred Deferred;
+                Napi::ObjectReference Session;
+            };
+            auto jsState{std::make_unique<JavaScriptState>(JavaScriptState{deferred, Napi::Persistent(info.This().As<Napi::Object>())})};
+            m_xr->EndSessionAsync().then(arcana::inline_scheduler, arcana::cancellation::none(),
+                [runtimeScheduler{m_runtimeScheduler}, this, jsState{std::move(jsState)}](arcana::expected<void, std::exception_ptr> result) mutable {
+                    runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [this, result{std::move(result)}](JavaScriptState& jsState) mutable {
+                        // Dispatch "end" listeners from a snapshot and report any listener exceptions
+                        // separately without rejecting session.end() (WebXR §3.2 / WHATWG DOM).
+                        DispatchEventListeners(Env(), JS_EVENT_NAME_END, {});
 
-                    if (result.has_error())
-                    {
-                        deferred.Reject(Napi::Error::New(Env(), result.error()).Value());
-                    }
-                    else
-                    {
-                        deferred.Resolve(Env().Undefined());
-                    }
+                        if (result.has_error())
+                        {
+                            jsState.Deferred.Reject(Napi::Error::New(Env(), result.error()).Value());
+                        }
+                        else
+                        {
+                            jsState.Deferred.Resolve(Env().Undefined());
+                        }
+                    });
                 });
 
             return deferred.Promise();

@@ -1,0 +1,46 @@
+name: Binary Size PR Comment
+
+# This privileged workflow consumes only bounded, validated data from the unprivileged Binary Size
+# run. It does not check out pull-request code, and its executable script is loaded from the same
+# trusted default-branch commit as this workflow file.
+on:
+  workflow_run:
+    workflows: [Binary Size]
+    types: [completed]
+
+# The only write permission is for the sticky pull-request comment.
+permissions:
+  actions: read
+  contents: read
+  pull-requests: write
+
+concurrency:
+  # A source repository and branch identify one open PR to master. Serialize its completed runs
+  # without cancelling the running writer; the script also rejects a stale head before writing.
+  group: binary-size-comment-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  comment:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Load trusted comment renderer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRUSTED_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$TRUSTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/scripts/binary-size-comment.mjs?ref=$TRUSTED_SHA" \
+            --jq .content | base64 --decode > "$RUNNER_TEMP/binary-size-comment.mjs"
+          test -s "$RUNNER_TEMP/binary-size-comment.mjs"
+          test "$(wc -c < "$RUNNER_TEMP/binary-size-comment.mjs")" -le 100000
+
+      - name: Create or update size comment
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node "$RUNNER_TEMP/binary-size-comment.mjs"

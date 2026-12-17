@@ -115,7 +115,7 @@ namespace
 
         if (options.Scripts.empty())
         {
-            g_runtime->LoadScript("app:///Scripts/experience.js");
+            g_runtime->LoadScript(options.Performance ? "app:///Scripts/performance_native.js" : "app:///Scripts/experience.js");
         }
         else
         {
