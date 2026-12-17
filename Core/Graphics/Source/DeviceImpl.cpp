@@ -183,6 +183,12 @@ namespace Babylon::Graphics
             return m_externalBackBuffer.FrameBuffer;
         }
 #endif
+#if defined(__linux__) && defined(OPENGL)
+        if (bgfx::isValid(m_scaledBackBuffer.FrameBuffer))
+        {
+            return m_scaledBackBuffer.FrameBuffer;
+        }
+#endif
         return m_windowFrameBuffer;
     }
 
@@ -575,6 +581,14 @@ namespace Babylon::Graphics
         }
 
         m_beforeRenderDispatcher.tick(*m_cancellationSource);
+
+#if defined(__linux__) && defined(OPENGL)
+        if (m_frameEncoder)
+        {
+            PrepareScaledBackBufferReadback(*m_frameEncoder);
+            PresentScaledBackBuffer(*m_frameEncoder);
+        }
+#endif
 
         // End the frame encoder before calling bgfx::frame(). frame() waits for
         // all encoders to be returned via encoderApiWait(), so the encoder must
@@ -1029,6 +1043,9 @@ namespace Babylon::Graphics
 
     void DeviceImpl::DestroyBackBuffer()
     {
+#if defined(__linux__) && defined(OPENGL)
+        DestroyScaledBackBuffer();
+#endif
         if (bgfx::isValid(m_windowFrameBuffer))
         {
             bgfx::destroy(m_windowFrameBuffer);
@@ -1076,6 +1093,10 @@ namespace Babylon::Graphics
             ResetClearPalette();
         }
 
+#if defined(__linux__) && defined(OPENGL)
+        UpdateScaledBackBuffer(swapChain);
+#endif
+
         if (swapChain.nwh != nullptr)
         {
             if (bgfx::isValid(m_windowFrameBuffer))
@@ -1121,7 +1142,14 @@ namespace Babylon::Graphics
         {
             return false;
         }
-        if (!bgfx::isValid(GetBackBufferHandle()))
+#if defined(__linux__) && defined(OPENGL)
+        if (RequestScaledBackBufferReadback())
+        {
+            return false;
+        }
+#endif
+        const auto backBuffer = GetBackBufferHandle();
+        if (!bgfx::isValid(backBuffer))
         {
             throw std::runtime_error{"Cannot capture without a window or an external back buffer."};
         }
@@ -1132,7 +1160,7 @@ namespace Babylon::Graphics
         }
 #endif
         // bgfx accepts only one screenshot per framebuffer in a frame.
-        bgfx::requestScreenShot(m_windowFrameBuffer, "DeviceImpl::RequestScreenShot");
+        bgfx::requestScreenShot(backBuffer, "DeviceImpl::RequestScreenShot");
         return false;
     }
 
@@ -1161,6 +1189,9 @@ namespace Babylon::Graphics
 #endif
 
         CompleteReadTextureRequests(frameNumber);
+#if defined(__linux__) && defined(OPENGL)
+        CompleteScaledBackBufferReadbacks(frameNumber);
+#endif
 
         ResetClearPalette();
         m_nextViewId.store(0);

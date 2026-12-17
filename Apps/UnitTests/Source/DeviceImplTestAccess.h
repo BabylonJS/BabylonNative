@@ -21,6 +21,12 @@ namespace Babylon::Graphics
             device.RequestScreenShots();
         }
 
+        static void RequestWindowScreenShot(DeviceImpl& device, BgfxCallback::ScreenShotCallback callback)
+        {
+            device.m_bgfxCallback.AddScreenShotCallback(std::move(callback));
+            bgfx::requestScreenShot(device.m_windowFrameBuffer, "DeviceImplTestAccess::RequestWindowScreenShot");
+        }
+
         static void FlushViews(DeviceImpl& device)
         {
             std::scoped_lock lock{device.m_frameSyncMutex};

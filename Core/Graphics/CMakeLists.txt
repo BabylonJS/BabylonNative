@@ -25,6 +25,14 @@ if(GRAPHICS_API STREQUAL "OpenGL")
     list(APPEND SOURCES
         "Include/RendererType/OpenGL/Babylon/Graphics/GL/SharedPtr.h"
         "Include/RendererType/OpenGL/Babylon/Graphics/GL/Texture.h")
+    if(UNIX AND NOT ANDROID AND NOT APPLE)
+        list(APPEND SOURCES
+            "Source/Shaders/fs_scaled_back_buffer.sc"
+            "Source/Shaders/varying.def.sc"
+            "Source/Shaders/vs_scaled_back_buffer.sc"
+            "Source/Shaders/essl/fs_scaled_back_buffer.h"
+            "Source/Shaders/essl/vs_scaled_back_buffer.h")
+    endif()
 endif()
 
 add_library(Graphics ${SOURCES})
