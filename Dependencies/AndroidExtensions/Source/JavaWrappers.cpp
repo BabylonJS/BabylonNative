@@ -433,17 +433,22 @@ namespace java::io
     void ByteArrayOutputStream::Write(lang::ByteArray b, int off, int len)
     {
         m_env->CallVoidMethod(JObject(), m_env->GetMethodID(m_class, "write", "([BII)V"), (jbyteArray)b, off, len);
+        ThrowIfFaulted(m_env);
     }
 
     lang::ByteArray ByteArrayOutputStream::ToByteArray() const
     {
-        return {(jbyteArray)m_env->CallObjectMethod(JObject(), m_env->GetMethodID(m_class, "toByteArray", "()[B"))};
+        auto byteArray{(jbyteArray)m_env->CallObjectMethod(JObject(), m_env->GetMethodID(m_class, "toByteArray", "()[B"))};
+        ThrowIfFaulted(m_env);
+        return {byteArray};
     }
 
     lang::String ByteArrayOutputStream::ToString(const char* charsetName) const
     {
         jmethodID method{m_env->GetMethodID(m_class, "toString", "(Ljava/lang/String;)Ljava/lang/String;")};
-        return {(jstring)m_env->CallObjectMethod(JObject(), method, m_env->NewStringUTF(charsetName))};
+        auto string{(jstring)m_env->CallObjectMethod(JObject(), method, m_env->NewStringUTF(charsetName))};
+        ThrowIfFaulted(m_env);
+        return {string};
     }
 
     InputStream::InputStream(jobject object)
@@ -453,7 +458,9 @@ namespace java::io
 
     int InputStream::Read(lang::ByteArray byteArray) const
     {
-        return m_env->CallIntMethod(JObject(), m_env->GetMethodID(m_class, "read", "([B)I"), (jbyteArray)byteArray);
+        auto bytesRead{m_env->CallIntMethod(JObject(), m_env->GetMethodID(m_class, "read", "([B)I"), (jbyteArray)byteArray)};
+        ThrowIfFaulted(m_env);
+        return bytesRead;
     }
 
     OutputStream::OutputStream(jobject object)
@@ -509,6 +516,12 @@ namespace java::net
         }
         jstring requestMethodJstr = m_env->NewStringUTF(requestMethod.c_str());
         m_env->CallVoidMethod(JObject(), m_env->GetMethodID(m_class, "setRequestMethod", "(Ljava/lang/String;)V"), requestMethodJstr);
+        ThrowIfFaulted(m_env);
+    }
+
+    void HttpURLConnection::Disconnect()
+    {
+        m_env->CallVoidMethod(JObject(), m_env->GetMethodID(m_class, "disconnect", "()V"));
         ThrowIfFaulted(m_env);
     }
 
