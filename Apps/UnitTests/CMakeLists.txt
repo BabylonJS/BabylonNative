@@ -80,6 +80,7 @@ set(SOURCES
     "Source/Tests.NativeEngine.Textures.cpp"
     "Source/Tests.NativeOptimizations.cpp"
     "Source/Tests.NativeEngine.VertexArray.cpp"
+    "Source/Tests.NativeXr.Gamepad.cpp"
     "Source/Tests.ShaderCache.cpp"
     "Source/Tests.ShaderCache.TransformFeedback.cpp"
     "Source/Tests.ShaderCompilation.cpp"
@@ -152,6 +153,7 @@ if(BABYLON_NATIVE_PLUGIN_NATIVEENGINE_LOAD_IMAGES)
     target_link_libraries(UnitTests PRIVATE UrlLib)
 endif()
 target_include_directories(UnitTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../Plugins/NativeEngine/Source")
+target_include_directories(UnitTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../Plugins/NativeXr/Source")
 target_include_directories(UnitTests PRIVATE "${BGFX_DIR}/3rdparty")
 target_link_libraries(UnitTests
     PRIVATE AppRuntime

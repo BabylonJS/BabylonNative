@@ -23,6 +23,7 @@
 #include "XRPlane.h"
 #include "XRMesh.h"
 #include "XRHand.h"
+#include "XRGamepad.h"
 #include "NativeXrImpl.h"
 #include "XRSession.h"
 #include "XRFrame.h"
@@ -93,6 +94,7 @@ namespace Babylon
             auto env = jsInputSource.Env();
             auto jsGamepadObject = Napi::Object::New(env);
             SetXRGamepadObjectData(jsInputSource, jsGamepadObject, inputSource);
+            Internal::SetXRGamepadConnected(jsInputSource, true);
         }
 
         void PopulateDetectionBoundary(const Napi::Object& object, xr::DetectionBoundary& detectionBoundary)
@@ -512,6 +514,7 @@ namespace Babylon
                 {
                     // Process select and squeeze for lost sources before we send the source lost event
                     auto inputSourceVal = ref.Value();
+                    Internal::SetXRGamepadConnected(inputSourceVal, false);
                     Napi::Object inputSourceEvent = GenerateXRInputSourceEvent(inputSourceVal, env);
                     const auto& activeSelectIter = std::find(m_activeSelects.begin(), m_activeSelects.end(), id);
                     const auto& activeSqueezeIter = std::find(m_activeSqueezes.begin(), m_activeSqueezes.end(), id);
@@ -731,6 +734,12 @@ namespace Babylon
                         {
                             jsState.Deferred.Reject(Napi::Error::New(Env(), result.error()).Value());
                             return;
+                        }
+
+                        for (const auto& inputSource : m_idToInputSource)
+                        {
+                            auto inputSourceValue = inputSource.second.Value();
+                            Internal::SetXRGamepadConnected(inputSourceValue, false);
                         }
 
                         for (const auto& [name, callback] : m_eventNamesAndCallbacks)
