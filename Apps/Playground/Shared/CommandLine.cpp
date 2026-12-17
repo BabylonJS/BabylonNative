@@ -271,6 +271,41 @@ namespace
                 o.PerformanceConfiguration = std::string{value};
             }},
 
+        FlagSpec{"--resource-report", "", FlagKind::ValueRequired, "PATH",
+            "Write advisory per-validation-test bgfx",
+            "                              resource statistics as JSON. PATH is relative\n"
+            "                              to the output directory unless absolute.\n",
+            [](PlaygroundOptions& o, std::string_view value, std::string& err) {
+                if (value.empty())
+                {
+                    err = "--resource-report requires a non-empty path";
+                    return;
+                }
+                o.ResourceReport = std::string{value};
+            }},
+
+        FlagSpec{"--resource-revision", "", FlagKind::ValueRequired, "REV",
+            "Revision recorded in the resource report.", "",
+            [](PlaygroundOptions& o, std::string_view value, std::string& err) {
+                if (value.empty())
+                {
+                    err = "--resource-revision requires a non-empty value";
+                    return;
+                }
+                o.ResourceRevision = std::string{value};
+            }},
+
+        FlagSpec{"--resource-configuration", "", FlagKind::ValueRequired, "NAME",
+            "Build configuration recorded in the resource report.", "",
+            [](PlaygroundOptions& o, std::string_view value, std::string& err) {
+                if (value.empty())
+                {
+                    err = "--resource-configuration requires a non-empty value";
+                    return;
+                }
+                o.ResourceConfiguration = std::string{value};
+            }},
+
         FlagSpec{"--save-results", "", FlagKind::ValueRequired, "BOOL",
             "Override saving of result PNGs (default true).", "",
             [](PlaygroundOptions& o, std::string_view value, std::string& err) {
@@ -516,6 +551,18 @@ namespace CommandLine
         {
             opt.ParseError = true;
             opt.ErrorMessage = "--perf cannot be combined with positional scripts";
+            return opt;
+        }
+        if (opt.Performance && opt.ResourceReport.has_value())
+        {
+            opt.ParseError = true;
+            opt.ErrorMessage = "--resource-report is for validation and cannot be combined with --perf";
+            return opt;
+        }
+        if (opt.ListTests && opt.ResourceReport.has_value())
+        {
+            opt.ParseError = true;
+            opt.ErrorMessage = "--resource-report cannot be combined with --list";
             return opt;
         }
 

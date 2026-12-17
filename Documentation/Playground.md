@@ -114,6 +114,41 @@ Hosted runners commonly use software rasterizers on shared VMs. Their absolute
 numbers are noisy; only paired base/head results collected on the same runner
 allocation should inform a regression decision.
 
+### Validation resource profile
+
+Validation can record the latest completed bgfx resource snapshot before each
+executed test is disposed:
+
+```powershell
+$revision = git rev-parse HEAD
+build\win32\Apps\Playground\RelWithDebInfo\Playground.exe `
+  --resource-report=Resources/validation-resources.json `
+  --resource-revision=$revision `
+  --resource-configuration=RelWithDebInfo `
+  --test "PBR" `
+  app:///Scripts/validation_native.js
+```
+
+Each entry includes live buffers, framebuffers, occlusion queries, programs,
+shaders, textures, uniforms, vertex layouts, transient buffer use, and bgfx
+texture, render-target, and reported GPU memory. The report also records the
+backend, renderer, adapter, JavaScript engine, configuration, selected tests,
+and submitted bgfx frame. Resource collection and report writing are advisory:
+an unavailable snapshot or write error is logged and does not change validation
+pass/fail.
+
+Render a report or compare separately collected base and head reports:
+
+```sh
+node .github/scripts/resource-report.mjs head.json
+node .github/scripts/resource-report.mjs head.json --base base.json
+```
+
+Compare only profiles with the same backend, JavaScript engine, build
+configuration, test selection, and test order. The comparison lists resource
+deltas but evaluates no limit. NativeWebGPU validation has no bgfx statistics
+and does not produce this profile.
+
 The Playground app also features a "hot reload" capability on certain
 platforms (Win32 and UWP, for now). The current implementation is that 
 pressing a button (`R` at present, likely to be remapped to `F5` in the 

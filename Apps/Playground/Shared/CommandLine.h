@@ -41,6 +41,9 @@ struct PlaygroundOptions
     std::string PerformanceReport = "Performance/runtime-performance.json";
     std::string PerformanceRevision = "unknown";
     std::string PerformanceConfiguration = "unknown";
+    std::optional<std::string> ResourceReport;
+    std::string ResourceRevision = "unknown";
+    std::string ResourceConfiguration = "unknown";
 
     std::vector<std::string> TestFilters;
     std::vector<int> TestIndices;
