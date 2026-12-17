@@ -24,6 +24,7 @@ namespace {
 static JSClassID js_external_class_id = 0;
 static JSClassID js_callback_class_id = 0;
 static JSClassID js_wrap_class_id = 0;
+static JSClassID js_proto_wrap_class_id = 0;
 static bool class_ids_allocated = false;
 
 // Adapter for external data + finalize callback
@@ -66,6 +67,15 @@ class ExternalData {
 
   static void FinalizeWrap(JSRuntime *rt, JSValue val) {
     void* opaque = JS_GetOpaque(val, js_wrap_class_id);
+    ExternalData* externalData = reinterpret_cast<ExternalData*>(opaque);
+    if (externalData != nullptr) {
+      RunCallback(externalData);
+      delete externalData;
+    }
+  }
+
+  static void FinalizeProtoWrap(JSRuntime *rt, JSValue val) {
+    void* opaque = JS_GetOpaque(val, js_proto_wrap_class_id);
     ExternalData* externalData = reinterpret_cast<ExternalData*>(opaque);
     if (externalData != nullptr) {
       RunCallback(externalData);
@@ -263,6 +273,7 @@ void InitClassIds(JSRuntime* rt) {
     JS_NewClassID(rt, &js_external_class_id);
     JS_NewClassID(rt, &js_callback_class_id);
     JS_NewClassID(rt, &js_wrap_class_id);
+    JS_NewClassID(rt, &js_proto_wrap_class_id);
     class_ids_allocated = true;
   }
 
@@ -293,6 +304,15 @@ void InitClassIds(JSRuntime* rt) {
     nullptr
   };
   JS_NewClass(rt, js_wrap_class_id, &wrap_class_def);
+
+  JSClassDef proto_wrap_class_def = {
+    "NapiPrototypeWrap",
+    ExternalData::FinalizeProtoWrap,
+    nullptr,
+    nullptr,
+    nullptr
+  };
+  JS_NewClass(rt, js_proto_wrap_class_id, &proto_wrap_class_def);
 }
 
 // Helper to convert napi_value to JSValue
@@ -2464,8 +2484,23 @@ napi_status napi_run_script(napi_env env, napi_value script, const char* source_
 // one exercised in this codebase, since node-addon-api's ObjectWrap always
 // wraps the constructor's `this`) we store the native pointer directly on the
 // instance, so nothing is observable from JS: the prototype is untouched and no
-// own-property is added. The prototype-chain fallback below only runs for the
-// theoretical case of wrapping an object we did not construct.
+// own-property is added. For any other object, a dedicated wrapper object is
+// spliced in as its immediate prototype. Unwrap only accepts the instance's own
+// slot or that immediate wrapper, so an object that merely inherits from a
+// wrapped object (e.g. Object.create(instance)) is rejected as never wrapped.
+
+// Returns the wrapper spliced in as the object's immediate prototype by
+// napi_wrap, or false. The caller owns *wrapper on success.
+static bool FindProtoWrapper(JSContext* ctx, JSValue object, JSValue* wrapper) {
+  JSValue proto = JS_GetPrototype(ctx, object);
+  if (JS_GetClassID(proto) != js_proto_wrap_class_id) {
+    JS_FreeValue(ctx, proto);
+    return false;
+  }
+  *wrapper = proto;
+  return true;
+}
+
 napi_status napi_wrap(napi_env env, napi_value js_object, void* native_object, napi_finalize finalize_cb, void* finalize_hint, napi_ref* result) {
   CHECK_ENV(env);
   CHECK_ARG(env, js_object);
@@ -2488,7 +2523,17 @@ napi_status napi_wrap(napi_env env, napi_value js_object, void* native_object, n
   } else {
     // Fallback: create a wrapper object carrying the opaque slot and splice it
     // into the prototype chain. Not reached by ObjectWrap-based classes.
-    JSValue wrapper = JS_NewObjectClass(env->context, js_wrap_class_id);
+    JSValue protoWrapper{};
+    if (FindProtoWrapper(env->context, jsObject, &protoWrapper)) {
+      const bool wrapped = JS_GetOpaque(protoWrapper, js_proto_wrap_class_id) != nullptr;
+      JS_FreeValue(env->context, protoWrapper);
+      if (wrapped) {
+        delete externalData;
+        return napi_set_last_error(env, napi_invalid_arg);
+      }
+    }
+
+    JSValue wrapper = JS_NewObjectClass(env->context, js_proto_wrap_class_id);
     JS_SetOpaque(wrapper, externalData);
 
     JSValue prototype = JS_GetPrototype(env->context, jsObject);
@@ -2513,35 +2558,27 @@ napi_status napi_unwrap(napi_env env, napi_value js_object, void** result) {
   CHECK_ARG(env, result);
   
   JSValue jsObject = ToJSValue(js_object);
-  
+  ExternalData* externalData = nullptr;
+
   // Fast path: native pointer stored on the instance itself.
   if (JS_GetClassID(jsObject) == js_wrap_class_id) {
-    ExternalData* externalData = reinterpret_cast<ExternalData*>(JS_GetOpaque(jsObject, js_wrap_class_id));
-    *result = externalData ? externalData->Data() : nullptr;
-    napi_clear_last_error(env);
-    return napi_ok;
+    externalData = reinterpret_cast<ExternalData*>(JS_GetOpaque(jsObject, js_wrap_class_id));
+  } else {
+    JSValue wrapper{};
+    if (FindProtoWrapper(env->context, jsObject, &wrapper)) {
+      externalData = reinterpret_cast<ExternalData*>(JS_GetOpaque(wrapper, js_proto_wrap_class_id));
+      JS_FreeValue(env->context, wrapper);
+    }
   }
 
-  // Fallback: search the prototype chain for a legacy wrapper object.
-  JSValue current = JS_GetPrototype(env->context, jsObject);
-  
-  while (!JS_IsNull(current)) {
-    if (JS_GetClassID(current) == js_wrap_class_id) {
-      ExternalData* externalData = reinterpret_cast<ExternalData*>(JS_GetOpaque(current, js_wrap_class_id));
-      *result = externalData ? externalData->Data() : nullptr;
-      JS_FreeValue(env->context, current);
-      napi_clear_last_error(env);
-      return napi_ok;
-    }
-    
-    JSValue proto = JS_GetPrototype(env->context, current);
-    JS_FreeValue(env->context, current);
-    current = proto;
+  if (externalData == nullptr) {
+    *result = nullptr;
+    return napi_set_last_error(env, napi_invalid_arg);
   }
-  
-  JS_FreeValue(env->context, current); // Free the final JS_NULL value
-  *result = nullptr;
-  return napi_set_last_error(env, napi_invalid_arg);
+
+  *result = externalData->Data();
+  napi_clear_last_error(env);
+  return napi_ok;
 }
 
 napi_status napi_remove_wrap(napi_env env, napi_value js_object, void** result) {
@@ -2566,44 +2603,32 @@ napi_status napi_remove_wrap(napi_env env, napi_value js_object, void** result) 
     return napi_ok;
   }
 
-  // Fallback: walk the prototype chain looking for a legacy wrapper object.
-  // `parent` is the object whose prototype is `current`, so once the wrapper is
-  // found it can be spliced out of the chain.
-  JSValue parent = JS_DupValue(env->context, jsObject);
-  JSValue current = JS_GetPrototype(env->context, jsObject);
-
-  while (!JS_IsNull(current)) {
-    if (JS_GetClassID(current) == js_wrap_class_id) {
-      ExternalData* externalData = reinterpret_cast<ExternalData*>(JS_GetOpaque(current, js_wrap_class_id));
-      if (result != nullptr) {
-        *result = externalData ? externalData->Data() : nullptr;
-      }
-
-      JS_SetOpaque(current, nullptr);
-
-      JSValue wrapperProto = JS_GetPrototype(env->context, current);
-      JS_SetPrototype(env->context, parent, wrapperProto);
-      JS_FreeValue(env->context, wrapperProto);
-
-      delete externalData;
-
-      JS_FreeValue(env->context, current);
-      JS_FreeValue(env->context, parent);
-      napi_clear_last_error(env);
-      return napi_ok;
+  // Otherwise the wrap lives on a wrapper object spliced in as the immediate
+  // prototype; splice it back out.
+  JSValue wrapper{};
+  if (!FindProtoWrapper(env->context, jsObject, &wrapper)) {
+    if (result != nullptr) {
+      *result = nullptr;
     }
-
-    JS_FreeValue(env->context, parent);
-    parent = current; // transfer ownership
-    current = JS_GetPrototype(env->context, parent);
+    return napi_set_last_error(env, napi_invalid_arg);
   }
 
-  JS_FreeValue(env->context, parent);
-  JS_FreeValue(env->context, current); // Free the final JS_NULL value
+  ExternalData* externalData = reinterpret_cast<ExternalData*>(JS_GetOpaque(wrapper, js_proto_wrap_class_id));
   if (result != nullptr) {
-    *result = nullptr;
+    *result = externalData ? externalData->Data() : nullptr;
   }
-  return napi_set_last_error(env, napi_invalid_arg);
+
+  JS_SetOpaque(wrapper, nullptr);
+
+  JSValue wrapperProto = JS_GetPrototype(env->context, wrapper);
+  JS_SetPrototype(env->context, jsObject, wrapperProto);
+  JS_FreeValue(env->context, wrapperProto);
+  JS_FreeValue(env->context, wrapper);
+
+  delete externalData;
+
+  napi_clear_last_error(env);
+  return napi_ok;
 }
 
 // External values
