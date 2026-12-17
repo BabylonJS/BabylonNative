@@ -23,12 +23,8 @@ on:
       ios-os:
         type: string
         default: '26'
-      babylonjs-repository:
-        description: Trusted repository containing the shared Babylon.js visual tests
-        type: string
-        default: BabylonJS/Babylon.js
       babylonjs-ref:
-        description: Full Babylon.js commit SHA containing the shared visual test runner
+        description: Full BabylonJS/Babylon.js commit SHA containing the shared visual test runner
         type: string
         default: ''
       test-grep:
@@ -66,19 +62,11 @@ jobs:
         env:
           BABYLONJS_REF: ${{ inputs.babylonjs-ref }}
         run: |
-          [[ "$BABYLONJS_REF" =~ ^[a-fA-F0-9]{40}$ ]] || { echo "Select a full trusted Babylon.js commit SHA"; exit 1; }
-      - name: Require an approved Babylon.js repository
-        env:
-          BABYLONJS_REPOSITORY: ${{ inputs.babylonjs-repository }}
-        run: |
-          case "$BABYLONJS_REPOSITORY" in
-            BabylonJS/Babylon.js|bghgary/Babylon.js) ;;
-            *) echo "Use BabylonJS/Babylon.js or bghgary/Babylon.js"; exit 1 ;;
-          esac
+          [[ "$BABYLONJS_REF" =~ ^[a-fA-F0-9]{40}$ ]] || { echo "Select a full BabylonJS/Babylon.js commit SHA"; exit 1; }
       - uses: actions/checkout@v5
       - uses: actions/checkout@v5
         with:
-          repository: ${{ inputs.babylonjs-repository }}
+          repository: BabylonJS/Babylon.js
           ref: ${{ inputs.babylonjs-ref }}
           path: Build/BabylonJS
       - uses: actions/setup-node@v4
@@ -91,7 +79,7 @@ jobs:
       - name: Prepare the shared Babylon.js suite
         working-directory: Build/BabylonJS
         run: npm ci --no-audit --no-fund
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: mobile-app-${{ matrix.platform }}
           path: Build/MobileApp
@@ -119,7 +107,7 @@ jobs:
           BABYLON_JS_ROOT: ${{ github.workspace }}/Build/BabylonJS
           MOBILE_TEST_GREP: ${{ inputs.test-grep }}
         run: npm run visual
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: mobile-results-${{ matrix.platform }}

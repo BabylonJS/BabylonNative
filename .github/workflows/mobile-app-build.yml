@@ -76,7 +76,7 @@ jobs:
           node -p "require('./Apps/package-lock.json').packages['node_modules/babylonjs'].version" \
             > "$directory/babylonjs-version.txt"
           echo "directory=$directory" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: mobile-app-${{ matrix.platform }}
           path: |

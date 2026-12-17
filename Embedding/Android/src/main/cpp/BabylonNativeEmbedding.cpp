@@ -298,6 +298,11 @@ namespace Babylon::Embedding::Android
         return handle == 0 ? nullptr : AsRuntime(handle);
     }
 
+    View* ViewFromHandle(jlong handle)
+    {
+        return handle == 0 ? nullptr : AsView(handle);
+    }
+
     void SetLogCallback(std::function<void(LogLevel, std::string_view)> callback)
     {
         g_logCallback = std::move(callback);
@@ -572,17 +577,6 @@ Java_com_babylonjs_embedding_BabylonNative_viewResize(
                             static_cast<uint32_t>(height),
                             Babylon::Embedding::CoordinateUnits::Physical);
 }
-
-#if BABYLON_NATIVE_PLAYGROUND_MOBILE_TESTS
-JNIEXPORT void JNICALL
-Java_com_library_babylonnative_BabylonView_resizeTestSurface(
-    JNIEnv*, jclass, jlong handle, jint width, jint height)
-{
-    AsView(handle)->Resize(static_cast<uint32_t>(width),
-        static_cast<uint32_t>(height),
-        Babylon::Embedding::CoordinateUnits::Logical);
-}
-#endif
 
 JNIEXPORT void JNICALL
 Java_com_babylonjs_embedding_BabylonNative_viewPointerDown(

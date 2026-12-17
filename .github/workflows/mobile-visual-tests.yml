@@ -17,4 +17,6 @@ jobs:
   build:
     uses: ./.github/workflows/mobile-app-build.yml
     with:
-      platforms: '["android","ios"]'
+      # Android only, which saves scarce hosted macOS runners; the manual workflow builds
+      # and runs iOS. Keep in sync with the matrix in mobile-visual-tests-browserstack.yml.
+      platforms: '["android"]'

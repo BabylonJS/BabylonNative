@@ -186,6 +186,20 @@ Java_com_android_babylonnative_playground_PlaygroundActivity_loadMobileTestScrip
         true);
     runtime->LoadScript("app:///Scripts/mobilePlaywright.js");
 }
+
+JNIEXPORT void JNICALL
+Java_com_library_babylonnative_BabylonView_resizeTestSurface(
+    JNIEnv*, jclass, jlong viewHandle, jint width, jint height)
+{
+    auto* view = Babylon::Embedding::Android::ViewFromHandle(viewHandle);
+    if (view == nullptr)
+    {
+        return;
+    }
+    view->Resize(static_cast<uint32_t>(width),
+        static_cast<uint32_t>(height),
+        Babylon::Embedding::CoordinateUnits::Logical);
+}
 #endif
 
 } // extern "C"

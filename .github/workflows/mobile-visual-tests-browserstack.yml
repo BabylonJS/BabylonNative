@@ -1,14 +1,16 @@
 name: Mobile visual tests (BrowserStack)
 
+# Runs pull-request packages on BrowserStack with repository secrets. A fork's
+# build can produce any package, so this relies on the repository's Actions
+# setting that requires maintainer approval for workflow runs from all outside
+# contributors: an outside pull request's build, and therefore this check, runs
+# only after a maintainer approves it.
 on:
   workflow_run:
     workflows: ["Mobile visual tests"]
     types: [completed]
 
-permissions:
-  actions: read
-  checks: write
-  contents: read
+permissions: {}
 
 concurrency:
   group: mobile-browserstack-${{ github.event.workflow_run.id }}
@@ -16,7 +18,10 @@ concurrency:
 
 jobs:
   prepare-check:
-    if: github.event.workflow_run.event == 'pull_request'
+    # A fork build still awaiting maintainer approval has not run yet.
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion != 'action_required'
     permissions:
       checks: write
       pull-requests: read
@@ -60,7 +65,7 @@ jobs:
                   ? "BrowserStack device validation is starting"
                   : "The pull request build did not succeed",
                 summary: run.conclusion === "success"
-                  ? "The build-only pull request workflow succeeded. This trusted workflow will run its nine-scene Android and iOS smoke check on BrowserStack."
+                  ? "The build-only pull request workflow succeeded. This trusted workflow will run its nine-scene smoke check on BrowserStack devices."
                   : `The pull request build ended with ${run.conclusion}; BrowserStack validation will not run.`
               }
             });
@@ -79,13 +84,17 @@ jobs:
           github.event.workflow_run.head_branch == github.event.repository.default_branch)
       )
     environment: browserstack-mobile
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        platform: [android, ios]
+        # Keep in sync with the platforms built by mobile-visual-tests.yml.
+        platform: [android]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -94,13 +103,12 @@ jobs:
         id: babylonjs
         run: |
           pin="$(tr -d '\r\n' < Apps/Playground/Tests/Mobile/babylonjs-ref.txt)"
-          [[ "$pin" =~ ^(BabylonJS/Babylon.js|bghgary/Babylon.js)@([a-fA-F0-9]{40})$ ]] || { echo "Pinned Babylon.js source must be an approved repository and full commit SHA"; exit 1; }
-          echo "repository=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
-          revision="${BASH_REMATCH[2]}"
+          [[ "$pin" =~ ^BabylonJS/Babylon\.js@([a-fA-F0-9]{40})$ ]] || { echo "Pinned Babylon.js source must be BabylonJS/Babylon.js at a full commit SHA"; exit 1; }
+          revision="${BASH_REMATCH[1]}"
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
         with:
-          repository: ${{ steps.babylonjs.outputs.repository }}
+          repository: BabylonJS/Babylon.js
           ref: ${{ steps.babylonjs.outputs.revision }}
           path: Build/BabylonJS
       - uses: actions/setup-node@v4
@@ -113,7 +121,7 @@ jobs:
       - name: Prepare the shared Babylon.js suite
         working-directory: Build/BabylonJS
         run: npm ci --no-audit --no-fund
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: mobile-app-${{ matrix.platform }}
           run-id: ${{ github.event.workflow_run.id }}
@@ -163,7 +171,7 @@ jobs:
           BABYLON_JS_ROOT: ${{ github.workspace }}/Build/BabylonJS
           MOBILE_TEST_GREP: 'point light shadows|PBR rough|PBRMetallicRoughnessMaterial|PBRSpecularGlossinessMaterial|PBR refraction|Shadows and LODs|Instances with color buffer|simple-render-target-with-blue-spheres|simple-custom-shader'
         run: npm run visual
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: mobile-results-${{ matrix.platform }}
@@ -174,6 +182,8 @@ jobs:
   complete-check:
     if: always() && needs.prepare-check.result == 'success'
     needs: [prepare-check, validate]
+    permissions:
+      checks: write
     runs-on: ubuntu-latest
     steps:
       - name: Complete the pull request check
@@ -192,8 +202,8 @@ jobs:
               ? "cancelled"
               : buildConclusion !== "success" || result !== "success" ? "failure" : "success";
             const summary = buildConclusion !== "success"
-              ? `The pull request build ended with ${buildConclusion}; Android and iOS device validation did not run.`
-              : `Nine-scene Android and iOS smoke validation for pull request #${process.env.PR_NUMBER} finished with ${conclusion}.`;
+              ? `The pull request build ended with ${buildConclusion}; device validation did not run.`
+              : `Nine-scene device validation for pull request #${process.env.PR_NUMBER} finished with ${conclusion}.`;
             await github.rest.checks.update({
               owner: context.repo.owner,
               repo: context.repo.repo,
