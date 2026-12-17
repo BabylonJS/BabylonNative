@@ -164,6 +164,43 @@ jobs:
             "${validation_options[@]}" \
             app:///Scripts/validation_native.js
 
+      # Advisory only: this reuses the already-built OpenGL/JSC Playground on one
+      # pull-request runner. The report records variability but evaluates no limit.
+      - name: Runtime Performance Report
+        if: ${{ github.event_name == 'pull_request' && !inputs.nativewebgpu && inputs.graphics-api == 'OpenGL' && inputs.js-engine == 'JavaScriptCore' && inputs.cc == 'clang' && !inputs.enable-sanitizers }}
+        continue-on-error: true
+        timeout-minutes: 5
+        working-directory: build/Linux/Apps/Playground
+        run: |
+          xvfb-run --auto-servernum ./Playground \
+            --headless \
+            --perf \
+            --perf-revision="${{ github.sha }}" \
+            --perf-configuration=RelWithDebInfo
+
+      - name: Summarize Runtime Performance
+        if: ${{ always() && github.event_name == 'pull_request' && !inputs.nativewebgpu && inputs.graphics-api == 'OpenGL' && inputs.js-engine == 'JavaScriptCore' && inputs.cc == 'clang' && !inputs.enable-sanitizers }}
+        continue-on-error: true
+        run: |
+          report=build/Linux/Apps/Playground/Performance/runtime-performance.json
+          if [ -f "$report" ]; then
+            node .github/scripts/performance-report.mjs "$report" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            printf '%s\n' \
+              '## Babylon Native runtime performance report' \
+              '' \
+              'The advisory performance run did not produce a report. No performance gate was evaluated.' \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload Runtime Performance Report
+        if: ${{ always() && github.event_name == 'pull_request' && !inputs.nativewebgpu && inputs.graphics-api == 'OpenGL' && inputs.js-engine == 'JavaScriptCore' && inputs.cc == 'clang' && !inputs.enable-sanitizers }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: runtime-performance-${{ inputs.cc }}-${{ inputs.js-engine }}-${{ inputs.graphics-api }}
+          path: build/Linux/Apps/Playground/Performance/runtime-performance.json
+          if-no-files-found: ignore
+
       - name: Unit Tests
         if: ${{ !inputs.nativewebgpu }}
         run: |

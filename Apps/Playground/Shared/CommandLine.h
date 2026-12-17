@@ -17,6 +17,7 @@ struct PlaygroundOptions
     bool GenerateReferences = false;
     bool RunOnce = false;
     bool IncludeExcluded = false;
+    bool Performance = false;
 
     std::optional<bool> SaveResults;
     std::optional<bool> DebugTrace;
@@ -33,6 +34,13 @@ struct PlaygroundOptions
     // and arms a native watchdog that fails the run when the runner stops
     // logging (see --test-timeout).
     std::optional<int> TestTimeoutSeconds;
+
+    int PerformanceWarmupFrames = 20;
+    int PerformanceMeasuredFrames = 60;
+    int PerformanceRuns = 3;
+    std::string PerformanceReport = "Performance/runtime-performance.json";
+    std::string PerformanceRevision = "unknown";
+    std::string PerformanceConfiguration = "unknown";
 
     std::vector<std::string> TestFilters;
     std::vector<int> TestIndices;

@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [master]
 
+permissions:
+  contents: read
+
 # Supersede in-flight PR runs when a new commit is pushed. Pushes to master are never cancelled.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
