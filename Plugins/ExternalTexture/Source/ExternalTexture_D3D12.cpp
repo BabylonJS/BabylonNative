@@ -168,6 +168,13 @@ namespace Babylon::Plugins
         return reinterpret_cast<uintptr_t>(ptr);
     }
 
+    std::shared_ptr<void> NativeTextureOwner(Graphics::TextureT ptr)
+    {
+        auto owner = std::make_shared<winrt::com_ptr<ID3D12Resource>>();
+        owner->copy_from(ptr);
+        return owner;
+    }
+
     class ExternalTexture::Impl final : public ImplBase
     {
     public:

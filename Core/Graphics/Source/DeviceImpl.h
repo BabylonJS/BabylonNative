@@ -16,6 +16,7 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -100,6 +101,7 @@ namespace Babylon::Graphics
         size_t GetWidth() const { return m_state.Resolution.Width; }
         size_t GetHeight() const { return m_state.Resolution.Height; }
         uint32_t GetLastSubmittedFrameNumber() const { return m_lastSubmittedFrameNumber.load(); }
+        void RetireNativeTextureOwnerAfterGpuCompletion(std::shared_ptr<void> owner);
 
         continuation_scheduler<>& BeforeRenderScheduler();
         continuation_scheduler<>& AfterRenderScheduler();
@@ -203,6 +205,7 @@ namespace Babylon::Graphics
         void Frame();
         void ResetClearPalette();
         void CompleteReadTextureRequests(uint32_t frameNumber);
+        void ReleaseCompletedNativeTextureOwners();
         void PerformMidFrameViewFlush();
         void CaptureCallback(const BgfxCallback::CaptureData&);
 
@@ -394,6 +397,7 @@ namespace Babylon::Graphics
 
         std::queue<std::pair<uint32_t, arcana::task_completion_source<void, std::exception_ptr>>> m_readTextureRequests{};
         std::atomic<uint32_t> m_lastSubmittedFrameNumber{};
+        std::deque<std::pair<uint32_t, std::shared_ptr<void>>> m_retiredNativeTextureOwners{};
 
         DeviceContext m_context;
         uintptr_t m_bgfxId = 0;

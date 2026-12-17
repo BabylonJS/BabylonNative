@@ -30,7 +30,8 @@ namespace Babylon::Graphics
         bool IsValid() const;
         void GenerateMipMaps();
 
-        // nativeTextureOwner retains a borrowed native resource through disposal and its destruction frame.
+        // nativeTextureOwner retains a borrowed resource through disposal. The final flag extends
+        // that ownership until bgfx reports the destruction frame complete on the GPU.
         void Create2D(
             uint16_t width,
             uint16_t height,
@@ -41,7 +42,8 @@ namespace Babylon::Graphics
             uintptr_t nativeTextureHandle = 0,
             std::shared_ptr<void> nativeTextureOwner = {},
             bgfx::TextureFormat::Enum blitFormat = bgfx::TextureFormat::Unknown,
-            uint64_t blitFlags = BGFX_TEXTURE_NONE);
+            uint64_t blitFlags = BGFX_TEXTURE_NONE,
+            bool waitForGpuBeforeReleasingNativeTextureOwner = false);
         void Update2D(uint16_t layer, uint8_t mip, uint16_t x, uint16_t y, uint16_t width, uint16_t height, const bgfx::Memory* mem, uint16_t pitch = UINT16_MAX);
 
         void Create3D(uint16_t width, uint16_t height, uint16_t depth, bool hasMips, bgfx::TextureFormat::Enum format, uint64_t flags);
@@ -112,6 +114,7 @@ namespace Babylon::Graphics
         bgfx::TextureHandle m_handle{bgfx::kInvalidHandle};
         bool m_ownsHandle{false};
         std::shared_ptr<void> m_nativeTextureOwner{};
+        bool m_waitForGpuBeforeReleasingNativeTextureOwner{};
         std::shared_ptr<ExternalBinding> m_externalBinding{};
         uint16_t m_width{0};
         uint16_t m_height{0};

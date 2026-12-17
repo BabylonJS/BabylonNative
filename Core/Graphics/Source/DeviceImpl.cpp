@@ -393,6 +393,7 @@ namespace Babylon::Graphics
                         DestroyBackBuffer();
                         ReleaseFrameVertexLayouts();
                         bgfx::shutdown();
+                        m_retiredNativeTextureOwners.clear();
                         m_state.Bgfx.Initialized = false;
                         ++m_bgfxId;
                         ReleaseRetiredWindows();
@@ -472,11 +473,20 @@ namespace Babylon::Graphics
             StartRenderingCurrentFrame();
             FinishRenderingCurrentFrame();
 
+            // The drained callbacks can enqueue native owners for GPU-fence retirement.
+            // Keep advancing until bgfx reports those submission frames complete.
+            while (!m_retiredNativeTextureOwners.empty() && !m_bgfxCallback.IsDeviceLost())
+            {
+                StartRenderingCurrentFrame();
+                FinishRenderingCurrentFrame();
+            }
+
             m_cancellationSource->cancel();
 
             lock.lock();
             DestroyBackBuffer();
             ReleaseFrameVertexLayouts();
+            m_retiredNativeTextureOwners.clear();
             bgfx::shutdown();
             m_state.Bgfx.Initialized = false;
             m_bgfxId++;
@@ -590,6 +600,11 @@ namespace Babylon::Graphics
         m_afterRenderDispatcher.tick(*m_cancellationSource);
 
         m_rendering = false;
+    }
+
+    void DeviceImpl::RetireNativeTextureOwnerAfterGpuCompletion(std::shared_ptr<void> owner)
+    {
+        m_retiredNativeTextureOwners.emplace_back(m_lastSubmittedFrameNumber.load(), std::move(owner));
     }
 
     float DeviceImpl::GetHardwareScalingLevel() const
@@ -1151,6 +1166,7 @@ namespace Babylon::Graphics
         ReleaseFrameVertexLayouts();
         uint32_t frameNumber{bgfx::frame(frameFlags)};
         m_lastSubmittedFrameNumber.store(frameNumber);
+        ReleaseCompletedNativeTextureOwners();
         ReleaseRetiredWindows();
 
 #ifdef GRAPHICS_BACK_BUFFER_SUPPORT
@@ -1165,6 +1181,17 @@ namespace Babylon::Graphics
         ResetClearPalette();
         m_nextViewId.store(0);
         m_viewIdGeneration.fetch_add(1);
+    }
+
+    void DeviceImpl::ReleaseCompletedNativeTextureOwners()
+    {
+        // D3D12 advances gpuFrameNum only after the command-list fence for that frame completes.
+        const uint32_t completedFrame = bgfx::getStats()->gpuFrameNum;
+        while (!m_retiredNativeTextureOwners.empty() &&
+               static_cast<int32_t>(completedFrame - m_retiredNativeTextureOwners.front().first) >= 0)
+        {
+            m_retiredNativeTextureOwners.pop_front();
+        }
     }
 
     void DeviceImpl::CompleteReadTextureRequests(uint32_t frameNumber)

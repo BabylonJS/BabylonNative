@@ -154,11 +154,18 @@ namespace Babylon::Graphics
 
         if (m_nativeTextureOwner)
         {
+            auto owner = std::move(m_nativeTextureOwner);
+            const bool waitForGpu = std::exchange(m_waitForGpuBeforeReleasingNativeTextureOwner, false);
             // Cross a full render boundary, even when Dispose is called from AfterRender.
             // Only the native owner is deferred; the Texture wrapper is never accessed.
             arcana::make_task(m_deviceContext.BeforeRenderScheduler(), arcana::cancellation::none(), [] {})
                 .then(m_deviceContext.AfterRenderScheduler(), arcana::cancellation::none(),
-                    [owner = std::move(m_nativeTextureOwner)] { (void)owner; });
+                    [owner = std::move(owner), waitForGpu, &context = m_deviceContext]() mutable {
+                        if (waitForGpu)
+                        {
+                            context.RetireNativeTextureOwnerAfterGpuCompletion(std::move(owner));
+                        }
+                    });
         }
 
         m_layerDepthStencils.clear();
@@ -250,7 +257,8 @@ namespace Babylon::Graphics
         uintptr_t nativeTextureHandle,
         std::shared_ptr<void> nativeTextureOwner,
         bgfx::TextureFormat::Enum blitFormat,
-        uint64_t blitFlags)
+        uint64_t blitFlags,
+        bool waitForGpuBeforeReleasingNativeTextureOwner)
     {
         Dispose();
 
@@ -265,6 +273,8 @@ namespace Babylon::Graphics
 
         m_ownsHandle = true;
         m_nativeTextureOwner = std::move(nativeTextureOwner);
+        m_waitForGpuBeforeReleasingNativeTextureOwner =
+            waitForGpuBeforeReleasingNativeTextureOwner && static_cast<bool>(m_nativeTextureOwner);
         if (nativeTextureHandle != 0 && !m_externalBinding)
         {
             m_externalBinding = std::make_shared<ExternalBinding>();

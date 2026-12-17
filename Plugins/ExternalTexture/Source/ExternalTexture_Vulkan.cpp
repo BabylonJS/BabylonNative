@@ -15,6 +15,11 @@ namespace Babylon::Plugins
         return reinterpret_cast<uintptr_t>(ptr);
     }
 
+    std::shared_ptr<void> NativeTextureOwner(Graphics::TextureT)
+    {
+        return {};
+    }
+
     class ExternalTexture::Impl final : public ImplBase
         {
         public:

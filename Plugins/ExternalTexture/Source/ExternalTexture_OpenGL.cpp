@@ -247,6 +247,11 @@ namespace Babylon::Plugins
         return ptr == nullptr ? 0 : static_cast<uintptr_t>(ptr->Handle());
     }
 
+    std::shared_ptr<void> NativeTextureOwner(Graphics::TextureT)
+    {
+        return {};
+    }
+
     namespace
     {
         // Two-column slice of the bgfx OpenGLES s_textureFormat[] table

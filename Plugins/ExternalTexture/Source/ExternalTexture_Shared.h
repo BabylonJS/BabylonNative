@@ -58,9 +58,10 @@ namespace Babylon::Plugins
             m_info.Format,
             flags,
             NativeTextureHandle(static_cast<Impl*>(this)->Get()),
-            {},
+            NativeTextureOwner(static_cast<Impl*>(this)->Get()),
             m_info.BlitFormat,
-            blitFlags);
+            blitFlags,
+            true);
 
         DEBUG_TRACE("ExternalTexture [0x%p] CreateForJavaScript %d x %d %d mips %d layers. Format : %d Flags : %d. (bgfx handle id %d)",
             this, int(m_info.Width), int(m_info.Height), int(HasMips()), int(m_info.NumLayers), int(m_info.Format), int(flags), int(texture->Handle().idx));

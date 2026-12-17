@@ -105,6 +105,7 @@ endif()
 
 if(GRAPHICS_API STREQUAL "D3D12")
     set(SOURCES ${SOURCES}
+        "Source/Tests.ExternalTexture.Lifetime.D3D12.cpp"
         "Source/Tests.ExternalTexture.BlitFormat.D3D12.cpp")
 endif()
 
