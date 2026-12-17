@@ -29,6 +29,22 @@ describe("XMLHTTPRequest", function () {
         return events;
     }
 
+    function waitForEvent(xhr: XMLHttpRequest, type: string, timeout = 10000): Promise<void> {
+        return new Promise((resolve, reject) => {
+            let listener: () => void;
+            const guard = setTimeout(() => {
+                xhr.removeEventListener(type, listener);
+                reject(new Error(`Timed out waiting for ${type}`));
+            }, timeout);
+            listener = () => {
+                clearTimeout(guard);
+                xhr.removeEventListener(type, listener);
+                resolve();
+            };
+            xhr.addEventListener(type, listener);
+        });
+    }
+
     this.timeout(0);
 
     it("should have readyState=4 when load ends", async function () {
@@ -145,6 +161,7 @@ describe("XMLHTTPRequest", function () {
                 expect(xhr.responseText).to.equal("");
             } else {
                 expect(xhr.response, responseType).to.equal(null);
+                expect(() => xhr.responseText).to.throw().with.property("name", "InvalidStateError");
             }
         }
     });
@@ -153,6 +170,19 @@ describe("XMLHTTPRequest", function () {
         const xhr = await createRequest("GET", "app:///Assets/symlink_target.js", undefined, "json");
         expect(xhr.status).to.equal(200);
         expect(xhr.response).to.equal(null);
+        expect(() => xhr.responseText).to.throw().with.property("name", "InvalidStateError");
+    });
+
+    it("should parse and cache a successful JSON response", async function () {
+        const xhr = await createRequest("GET", "app:///Assets/sample.json", undefined, "json");
+        const response = xhr.response;
+        expect(response).to.deep.equal({
+            name: "fetch-polyfill-test",
+            value: 42,
+            nested: { enabled: true, items: [1, 2, 3] },
+        });
+        expect(xhr.response).to.equal(response);
+        expect(() => xhr.responseText).to.throw().with.property("name", "InvalidStateError");
     });
 
     it("should make abort before send inert", function () {
@@ -170,16 +200,18 @@ describe("XMLHTTPRequest", function () {
     it("should synchronously abort an active send in event order", async function () {
         const xhr = new XMLHttpRequest();
         const events = recordEvents(xhr, ["readystatechange", "load", "error", "abort", "loadend"]);
+        const staleRequestSettled = waitForEvent(xhr, "__jsRuntimeHostStaleRequestSettled");
 
         xhr.open("GET", "app:///Assets/Halo_Believe.ply");
         xhr.send();
         xhr.abort();
-        await new Promise((resolve) => setTimeout(resolve, 50));
 
         expect(events).to.eql(["readystatechange:1", "readystatechange:4", "abort:4", "loadend:4"]);
         expect(xhr.readyState).to.equal(XMLHttpRequest.UNSENT);
         expect(xhr.status).to.equal(0);
         expect(xhr.statusText).to.equal("");
+        await staleRequestSettled;
+        expect(events).to.eql(["readystatechange:1", "readystatechange:4", "abort:4", "loadend:4"]);
     });
 
     it("should reset without events when aborted after completion", async function () {
@@ -207,6 +239,14 @@ describe("XMLHTTPRequest", function () {
         xhr.abort();
     });
 
+    it("should allow changing responseType while a send remains OPENED", function () {
+        const xhr = new XMLHttpRequest();
+        xhr.open("GET", "app:///Assets/Halo_Believe.ply");
+        xhr.send();
+        expect(() => { xhr.responseType = "arraybuffer"; }).not.to.throw();
+        xhr.abort();
+    });
+
     it("should cancel an active send when reopened without dispatching stale events", async function () {
         const xhr = new XMLHttpRequest();
         const events: string[] = [];
@@ -214,6 +254,7 @@ describe("XMLHTTPRequest", function () {
             xhr.addEventListener(type, () => events.push(type));
         }
 
+        const staleRequestSettled = waitForEvent(xhr, "__jsRuntimeHostStaleRequestSettled");
         xhr.open("GET", "app:///Assets/Halo_Believe.ply");
         xhr.send();
         xhr.open("GET", "app:///Assets/symlink_target.js");
@@ -222,12 +263,64 @@ describe("XMLHTTPRequest", function () {
 
         const complete = new Promise<void>((resolve) => xhr.addEventListener("loadend", () => resolve()));
         xhr.send();
-        await complete;
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await Promise.all([complete, staleRequestSettled]);
 
         expect(events).to.eql(["load", "loadend"]);
         expect(xhr.status).to.equal(200);
         expect(xhr.responseText).to.equal("var symlink_target_js = true;");
+    });
+
+    it("should keep listeners when reusing a completed request", async function () {
+        const xhr = new XMLHttpRequest();
+        const statuses: number[] = [];
+        xhr.addEventListener("loadend", () => statuses.push(xhr.status));
+
+        for (let index = 0; index < 2; ++index) {
+            const complete = waitForEvent(xhr, "loadend");
+            xhr.open("GET", "app:///Assets/symlink_target.js");
+            xhr.send();
+            await complete;
+        }
+
+        expect(statuses).to.eql([200, 200]);
+    });
+
+    it("should keep listeners when reusing an aborted request", async function () {
+        const xhr = new XMLHttpRequest();
+        const statuses: number[] = [];
+        xhr.addEventListener("loadend", () => statuses.push(xhr.status));
+
+        const aborted = waitForEvent(xhr, "loadend");
+        const staleRequestSettled = waitForEvent(xhr, "__jsRuntimeHostStaleRequestSettled");
+        xhr.open("GET", "app:///Assets/Halo_Believe.ply");
+        xhr.send();
+        xhr.abort();
+        await Promise.all([aborted, staleRequestSettled]);
+
+        const complete = waitForEvent(xhr, "loadend");
+        xhr.open("GET", "app:///Assets/symlink_target.js");
+        xhr.send();
+        await complete;
+
+        expect(statuses).to.eql([0, 200]);
+    });
+
+    it("should preserve loadend when aborting from a load handler", async function () {
+        const xhr = new XMLHttpRequest();
+        const events: string[] = [];
+        xhr.addEventListener("load", () => {
+            events.push(`load:${xhr.readyState}`);
+            xhr.abort();
+        });
+        xhr.addEventListener("loadend", () => events.push(`loadend:${xhr.readyState}`));
+
+        const complete = waitForEvent(xhr, "loadend");
+        xhr.open("GET", "app:///Assets/symlink_target.js");
+        xhr.send();
+        await complete;
+
+        expect(events).to.eql(["load:4", "loadend:0"]);
+        expect(xhr.readyState).to.equal(XMLHttpRequest.UNSENT);
     });
 
     it("should continue after a listener removes itself during dispatch", async function () {

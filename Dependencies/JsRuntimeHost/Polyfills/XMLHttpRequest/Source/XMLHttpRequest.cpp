@@ -3,6 +3,7 @@
 #include <Babylon/Polyfills/XMLHttpRequest.h>
 #include <arcana/tracing/trace_region.h>
 #include <cstring>
+#include <gsl/gsl>
 #include <sstream>
 
 #ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
@@ -99,6 +100,9 @@ namespace Babylon::Polyfills::Internal
             constexpr const char* Error = "error";
             constexpr const char* Load = "load";
             constexpr const char* Abort = "abort";
+#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
+            constexpr const char* StaleRequestSettled = "__jsRuntimeHostStaleRequestSettled";
+#endif
         }
 
         constexpr const char* JSON_PARSER_NAME = "__jsRuntimeHostParseXHRJson";
@@ -164,7 +168,7 @@ namespace Babylon::Polyfills::Internal
         return Napi::Value::From(Env(), arcana::underlying_cast(m_readyState));
     }
 
-    Napi::Value XMLHttpRequest::GetResponse(const Napi::CallbackInfo& info)
+    Napi::Value XMLHttpRequest::GetResponse(const Napi::CallbackInfo&)
     {
         if (m_readyState != ReadyState::Done || m_statusCode == 0)
         {
@@ -179,23 +183,38 @@ namespace Babylon::Polyfills::Internal
             return arrayBuffer;
         }
 
-        auto response = GetResponseText(info);
+        auto response = GetResponseString();
         if (m_responseType == XMLHttpResponseType::Text)
         {
             return response;
         }
 
-        return m_parseJson.Value().Call({response});
+        if (m_jsonResponse.IsEmpty())
+        {
+            m_jsonResponse = Napi::Persistent(m_parseJson.Value().Call({response}));
+        }
+        return m_jsonResponse.Value();
     }
 
     Napi::Value XMLHttpRequest::GetResponseText(const Napi::CallbackInfo&)
     {
-        if (m_readyState != ReadyState::Done || m_statusCode == 0 ||
-            m_responseType == XMLHttpResponseType::ArrayBuffer)
+        if (m_responseType != XMLHttpResponseType::Text)
+        {
+            auto error = Napi::Error::New(Env(), "responseText is only available for text responses");
+            error.Value().Set("name", "InvalidStateError");
+            throw error;
+        }
+
+        if (m_readyState != ReadyState::Done || m_statusCode == 0)
         {
             return Napi::String::New(Env(), "");
         }
 
+        return GetResponseString();
+    }
+
+    Napi::String XMLHttpRequest::GetResponseString()
+    {
         // The body may legitimately contain embedded nulls: Emscripten's EXPORT_ES6 output, for
         // example, inlines the .wasm payload as a JavaScript string literal. Supply the byte
         // length explicitly so Napi does not truncate at the first null.
@@ -221,10 +240,6 @@ namespace Babylon::Polyfills::Internal
 
     void XMLHttpRequest::SetResponseType(const Napi::CallbackInfo&, const Napi::Value& value)
     {
-        if (m_sendActive)
-        {
-            throw Napi::Error::New(Env(), "Cannot change responseType while XMLHttpRequest is sending");
-        }
         if (!value.IsString())
         {
             throw Napi::TypeError::New(Env(), "XMLHttpRequest responseType must be a string");
@@ -289,7 +304,8 @@ namespace Babylon::Polyfills::Internal
             return responseHeadersObject;
         }
 
-        for (auto& iter : m_request->GetAllResponseHeaders())
+        const auto responseHeaders = m_request->GetAllResponseHeaders();
+        for (const auto& iter : responseHeaders)
         {
             auto key = Napi::String::New(Env(), iter.first);
             auto value = Napi::String::New(Env(), iter.second);
@@ -358,9 +374,10 @@ namespace Babylon::Polyfills::Internal
         }
 
         auto request = CreateRequest();
-        const auto abortedSendId = ++m_sendId;
+        const auto abortedSendId = m_dispatchingTerminalEvent ? m_sendId : ++m_sendId;
         m_statusCode = 0;
         m_statusText.clear();
+        m_jsonResponse.Reset();
 
         if (m_readyState == ReadyState::Done)
         {
@@ -387,7 +404,6 @@ namespace Babylon::Polyfills::Internal
         if (m_sendId == abortedSendId)
         {
             m_readyState = ReadyState::Unsent;
-            m_eventListeners.clear();
         }
     }
 
@@ -415,6 +431,7 @@ namespace Babylon::Polyfills::Internal
             m_url = std::move(url);
             m_statusCode = 0;
             m_statusText.clear();
+            m_jsonResponse.Reset();
         }
         catch (const std::exception& e)
         {
@@ -508,6 +525,9 @@ namespace Babylon::Polyfills::Internal
                     anchor->Reset();
                     if (sendId != m_sendId)
                     {
+#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
+                        RaiseEvent(EventType::StaleRequestSettled);
+#endif
                         return;
                     }
 
@@ -522,24 +542,35 @@ namespace Babylon::Polyfills::Internal
                     SetReadyState(ReadyState::Done);
                     if (sendId != m_sendId)
                     {
+#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
+                        RaiseEvent(EventType::StaleRequestSettled);
+#endif
                         return;
                     }
-                    if (failed)
+                    m_dispatchingTerminalEvent = true;
                     {
-                        RaiseEvent(EventType::Error);
-                    }
-                    else
-                    {
-                        RaiseEvent(EventType::Load);
+                        const auto resetTerminalEvent = gsl::finally([this] {
+                            m_dispatchingTerminalEvent = false;
+                        });
+                        if (failed)
+                        {
+                            RaiseEvent(EventType::Error);
+                        }
+                        else
+                        {
+                            RaiseEvent(EventType::Load);
+                        }
                     }
                     if (sendId == m_sendId)
                     {
                         RaiseEvent(EventType::LoadEnd);
-                        if (sendId == m_sendId)
-                        {
-                            m_eventListeners.clear();
-                        }
                     }
+#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
+                    else
+                    {
+                        RaiseEvent(EventType::StaleRequestSettled);
+                    }
+#endif
                 });
             });
     }

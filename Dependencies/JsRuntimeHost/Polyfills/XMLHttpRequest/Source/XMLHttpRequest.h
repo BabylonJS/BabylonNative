@@ -37,6 +37,7 @@ namespace Babylon::Polyfills::Internal
         Napi::Value GetReadyState(const Napi::CallbackInfo& info);
         Napi::Value GetResponse(const Napi::CallbackInfo& info);
         Napi::Value GetResponseText(const Napi::CallbackInfo& info);
+        Napi::String GetResponseString();
         Napi::Value GetResponseType(const Napi::CallbackInfo& info);
         void SetResponseType(const Napi::CallbackInfo& info, const Napi::Value& value);
         Napi::Value GetResponseHeader(const Napi::CallbackInfo& info);
@@ -74,11 +75,13 @@ namespace Babylon::Polyfills::Internal
         XMLHttpResponseType m_responseType{XMLHttpResponseType::Text};
         JsRuntimeScheduler m_runtimeScheduler;
         Napi::FunctionReference m_parseJson;
+        Napi::Reference<Napi::Value> m_jsonResponse;
         ReadyState m_readyState{ReadyState::Unsent};
         uint32_t m_statusCode{};
         std::string m_statusText{};
         uint64_t m_sendId{};
         bool m_sendActive{};
+        bool m_dispatchingTerminalEvent{};
         std::unordered_map<std::string, std::vector<std::shared_ptr<EventListener>>> m_eventListeners;
     };
 }

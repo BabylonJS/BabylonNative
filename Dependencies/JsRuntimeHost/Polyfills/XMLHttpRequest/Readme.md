@@ -10,7 +10,8 @@ We do not support `onload`-style event listeners. Instead, you should listen to 
 * `abort` (fired synchronously when an active send is aborted, before `loadend`)
 
 Listeners follow DOM removal semantics during dispatch: removing a pending listener prevents that
-listener from being called for the current event.
+listener from being called for the current event. Registered listeners remain attached when the
+request is reopened or reused after completion or abort.
 
 ## Local files
 Unlike the web, XMLHttpRequest supports loading local files using two schemes:
