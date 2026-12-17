@@ -22,7 +22,7 @@ jobs:
       - name: Install packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y libjavascriptcoregtk-4.1-dev libgl1-mesa-dev libgles-dev libcurl4-openssl-dev libwayland-dev ninja-build xvfb xauth
+          sudo apt-get install -y libjavascriptcoregtk-4.1-dev libgl1-mesa-dev libgles-dev libcurl4-openssl-dev libsoup-3.0-dev libwayland-dev ninja-build xvfb xauth
 
       - name: Configure
         run: |
