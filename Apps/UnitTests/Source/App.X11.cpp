@@ -14,6 +14,8 @@ namespace
     constexpr const  int width = 640;
     constexpr const int height = 480;
     constexpr const char* wmDeleteWindowName = "WM_DELETE_WINDOW";
+    Display* g_display{};
+    Window g_window{};
 }
 
 std::filesystem::path GetExecutableDirectory()
@@ -21,10 +23,38 @@ std::filesystem::path GetExecutableDirectory()
     return std::filesystem::canonical("/proc/self/exe").parent_path();
 }
 
+void RestoreUnitTestDebugTrace()
+{
+    Babylon::DebugTrace::EnableDebugTrace(true);
+    Babylon::DebugTrace::SetTraceOutput([](const char* trace) { printf("%s\n", trace); fflush(stdout); });
+}
+
+Babylon::Graphics::WindowT CreateEmbeddingTestWindow()
+{
+    return g_window;
+}
+
+void DestroyEmbeddingTestWindow(Babylon::Graphics::WindowT)
+{
+}
+
+bool ResizeEmbeddingTestWindow(Babylon::Graphics::WindowT window, size_t clientWidth, size_t clientHeight)
+{
+    if (g_display == nullptr)
+    {
+        return false;
+    }
+
+    XResizeWindow(g_display, window, static_cast<unsigned int>(clientWidth), static_cast<unsigned int>(clientHeight));
+    XSync(g_display, False);
+    return true;
+}
+
 int main(int argc, char* argv[])
 {
     XInitThreads();
     Display* display = XOpenDisplay(NULL);
+    g_display = display;
     int32_t screen = DefaultScreen(display);
     int32_t depth = DefaultDepth(display, screen);
     Visual* visual = DefaultVisual(display, screen);
@@ -37,6 +67,7 @@ int main(int argc, char* argv[])
     windowAttrs.event_mask = 0;
 
     Window window = XCreateWindow(display, root, 0, 0, width, height, 0, depth, InputOutput, visual, CWBorderPixel | CWEventMask, &windowAttrs);
+    g_window = window;
 
     // Clear window to black.
     XSetWindowAttributes attr;
@@ -55,10 +86,11 @@ int main(int argc, char* argv[])
     config.Width = static_cast<size_t>(width);
     config.Height = static_cast<size_t>(height);
 
-    Babylon::DebugTrace::EnableDebugTrace(true);
-    Babylon::DebugTrace::SetTraceOutput([](const char* trace) { printf("%s\n", trace); fflush(stdout); });
+    RestoreUnitTestDebugTrace();
 
     int ret = RunTests(config, argc, argv);
     XCloseDisplay(display);
+    g_display = nullptr;
+    g_window = {};
     return ret;
 }

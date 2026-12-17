@@ -17,10 +17,29 @@ std::filesystem::path GetExecutableDirectory()
     return std::filesystem::canonical(buffer).parent_path();
 }
 
-int main(int argc, char* argv[])
+void RestoreUnitTestDebugTrace()
 {
     Babylon::DebugTrace::EnableDebugTrace(true);
     Babylon::DebugTrace::SetTraceOutput([](const char* trace) { NSLog(@"%s", trace); });
+}
+
+Babylon::Graphics::WindowT CreateEmbeddingTestWindow()
+{
+    return nullptr;
+}
+
+void DestroyEmbeddingTestWindow(Babylon::Graphics::WindowT)
+{
+}
+
+bool ResizeEmbeddingTestWindow(Babylon::Graphics::WindowT, size_t, size_t)
+{
+    return true;
+}
+
+int main(int argc, char* argv[])
+{
+    RestoreUnitTestDebugTrace();
 
     Babylon::Graphics::Configuration config{};
 
