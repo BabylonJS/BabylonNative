@@ -68,10 +68,10 @@ Artifact names identify the platform and engine:
 executable permissions. Android artifacts include both application and test APKs.
 
 UrlLib and BabylonNative mobile unit-test applications are not built, uploaded,
-or executed. Android artifacts target API 33/x86_64 using NDK 27.2.12479018;
+or executed. Android artifacts target API 33/x86_64 using NDK 27.3.13750724;
 iOS artifacts target the arm64 simulator. Unsupported backend features report
 explicit GoogleTest skips, not a replacement empty suite.
-The Android producer installs SDK CMake 3.30.3 for the Gradle harness.
+The Android producer uses the runner image's NDK and SDK CMake for the Gradle harness.
 Apps installs its npm workspace before configuring child applications, and
 test bundles are generated during the build rather than checked into source control.
 
