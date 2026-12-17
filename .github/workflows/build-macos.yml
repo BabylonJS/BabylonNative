@@ -42,7 +42,7 @@ env:
 jobs:
   build:
     runs-on: ${{ inputs.runs-on }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ !inputs.nativewebgpu && inputs.js-engine == '' && inputs.generator == 'Xcode' && 60 || 30 }}
     steps:
       - uses: actions/checkout@v5
 
@@ -117,7 +117,7 @@ jobs:
             2>&1 | tee "$log"
 
       - name: Upload Validation Failure Artifacts
-        if: ${{ steps.validation.outcome == 'failure' }}
+        if: ${{ failure() && steps.validation.outcome == 'failure' }}
         uses: actions/upload-artifact@v6
         with:
           name: macos-metal-validation-failure
