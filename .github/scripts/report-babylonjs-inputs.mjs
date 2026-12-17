@@ -68,6 +68,33 @@ function bundleVersion() {
     return match ? match[1] : "unavailable";
 }
 
+export function summarizeSceneSources(tests) {
+    const sources = {
+        snippets: 0,
+        implicitSnippetRevisions: 0,
+        sceneFiles: 0,
+        demoScripts: 0,
+        other: 0,
+    };
+
+    for (const test of tests) {
+        if (test.playgroundId) {
+            ++sources.snippets;
+            if (test.playgroundId[0] !== "#" || test.playgroundId.indexOf("#", 1) === -1) {
+                ++sources.implicitSnippetRevisions;
+            }
+        } else if (test.sceneFolder) {
+            ++sources.sceneFiles;
+        } else if (test.scriptToRun) {
+            ++sources.demoScripts;
+        } else {
+            ++sources.other;
+        }
+    }
+
+    return sources;
+}
+
 function buildReport(bundleSource) {
     const appsDirectory = resolve(repositoryRoot, "Apps");
     const packageManifest = JSON.parse(readFileSync(resolve(appsDirectory, "package.json"), "utf8"));
@@ -86,6 +113,7 @@ function buildReport(bundleSource) {
     const configRelativePath = "Apps/Playground/Scripts/config.json";
     const configPath = resolve(repositoryRoot, ...configRelativePath.split("/"));
     const config = JSON.parse(readFileSync(configPath, "utf8"));
+    const sceneSources = summarizeSceneSources(config.tests);
     const referenceRelativePath = "Apps/Playground/ReferenceImages";
     const referencePath = resolve(repositoryRoot, ...referenceRelativePath.split("/"));
     const referenceCount = readdirSync(referencePath, { withFileTypes: true }).filter((entry) => entry.isFile()).length;
@@ -105,8 +133,11 @@ function buildReport(bundleSource) {
         "### Playground validation inputs",
         "",
         `- Scene catalog: \`${configRelativePath}\` → \`app:///Scripts/config.json\` (${config.tests.length} entries, SHA-256 \`${sha256(configPath)}\`).`,
+        `- Snippet-backed scenes: ${sceneSources.snippets}; fetched from \`https://snippet.babylonjs.com/<id>/<revision>\` (${sceneSources.implicitSnippetRevisions} catalog IDs omit the revision and default to \`#0\`).`,
+        `- CDN scene files: ${sceneSources.sceneFiles}; loaded from config root \`${config.root}\` plus \`sceneFolder\` and \`sceneFilename\`.`,
+        `- CDN demo scripts: ${sceneSources.demoScripts}; loaded from config root \`${config.root}\` plus \`scriptToRun\`.`,
+        ...(sceneSources.other ? [`- Other scene sources: ${sceneSources.other}.`] : []),
         `- Reference images: \`${referenceRelativePath}\` → \`app:///ReferenceImages/<referenceImage>\` (${referenceCount} files, Git tree \`${gitObject(referenceRelativePath)}\`).`,
-        "- Scene source: each catalog `playgroundId` names the exact snippet revision loaded from `https://playground.babylonjs.com`.",
         "",
     ].join("\n");
 }
@@ -135,9 +166,11 @@ function publish(report, outputArgument) {
     }
 }
 
-const options = parseArguments();
-try {
-    publish(buildReport(options.bundleSource), options.output);
-} catch (error) {
-    console.warn(`Babylon.js input reporting is advisory and could not complete: ${error.stack || error}`);
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+    const options = parseArguments();
+    try {
+        publish(buildReport(options.bundleSource), options.output);
+    } catch (error) {
+        console.warn(`Babylon.js input reporting is advisory and could not complete: ${error.stack || error}`);
+    }
 }

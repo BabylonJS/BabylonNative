@@ -36,13 +36,17 @@ Babylon.js validation suite.
 ## Validation scene and image inputs
 
 Playground validation packages `Apps/Playground/Scripts/config.json` as
-`app:///Scripts/config.json`. Each entry identifies a specific Playground snippet revision and a
-reference image. Reference images are checked in under `Apps/Playground/ReferenceImages` and are
-packaged as `app:///ReferenceImages/<referenceImage>`.
+`app:///Scripts/config.json`. In the current catalog, 929 entries use `playgroundId`: the runner
+fetches those snippets from `https://snippet.babylonjs.com`, and 22 IDs without an explicit
+revision default to `#0`. The other 18 entries use the catalog's
+`https://cdn.babylonjs.com` root: 11 load scene files and 7 load demo scripts. Reference images
+are checked in under `Apps/Playground/ReferenceImages` and are packaged as
+`app:///ReferenceImages/<referenceImage>`.
 
 The advisory CI summary records the config entry count and SHA-256, the reference-image file count
-and Git tree, and the source revision. Together these identify the package/bundle, scene catalog,
-and image baseline used by a run without downloading anything extra.
+and Git tree, the source revision, and the counts and endpoints for each scene-source kind.
+Together these identify the package/bundle, scene catalog, and image baseline used by a run
+without downloading anything extra.
 
 ## Compatibility regression proposal
 
