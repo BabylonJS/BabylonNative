@@ -2558,25 +2558,34 @@ napi_status napi_unwrap(napi_env env, napi_value js_object, void** result) {
   CHECK_ARG(env, result);
   
   JSValue jsObject = ToJSValue(js_object);
-  ExternalData* externalData = nullptr;
 
   // Fast path: native pointer stored on the instance itself.
   if (JS_GetClassID(jsObject) == js_wrap_class_id) {
-    externalData = reinterpret_cast<ExternalData*>(JS_GetOpaque(jsObject, js_wrap_class_id));
-  } else {
-    JSValue wrapper{};
-    if (FindProtoWrapper(env->context, jsObject, &wrapper)) {
-      externalData = reinterpret_cast<ExternalData*>(JS_GetOpaque(wrapper, js_proto_wrap_class_id));
-      JS_FreeValue(env->context, wrapper);
+    ExternalData* externalData = reinterpret_cast<ExternalData*>(JS_GetOpaque(jsObject, js_wrap_class_id));
+    if (externalData == nullptr) {
+      *result = nullptr;
+      return napi_set_last_error(env, napi_invalid_arg);
     }
+    *result = externalData->Data();
+    napi_clear_last_error(env);
+    return napi_ok;
   }
 
-  if (externalData == nullptr) {
+  JSValue wrapper{};
+  if (!FindProtoWrapper(env->context, jsObject, &wrapper)) {
     *result = nullptr;
     return napi_set_last_error(env, napi_invalid_arg);
   }
 
-  *result = externalData->Data();
+  // The wrapper's finalizer owns the ExternalData, so keep our handle to it
+  // alive until the data has been read.
+  ExternalData* externalData = reinterpret_cast<ExternalData*>(JS_GetOpaque(wrapper, js_proto_wrap_class_id));
+  *result = externalData ? externalData->Data() : nullptr;
+  JS_FreeValue(env->context, wrapper);
+
+  if (externalData == nullptr) {
+    return napi_set_last_error(env, napi_invalid_arg);
+  }
   napi_clear_last_error(env);
   return napi_ok;
 }
