@@ -72,7 +72,7 @@ namespace Babylon::Plugins
 
         // Recreates every registered Graphics::Texture with a fresh bgfx handle backed by
         // `ptr`. Caller must hold m_mutex (called from the locked region of Impl::Update).
-        void UpdateTextures(Graphics::TextureT ptr, std::optional<uint16_t> layerIndex)
+        void UpdateTextures(Graphics::TextureT ptr)
         {
             for (auto it = m_textures.begin(); it != m_textures.end();)
             {
@@ -94,8 +94,6 @@ namespace Babylon::Plugins
                     {},
                     BlitFormat(),
                     BlitFlags());
-                texture->ViewFirstLayer(layerIndex.value_or(0));
-                texture->ViewNumLayers(layerIndex.has_value() ? 1 : 0);
                 ++it;
             }
         }

@@ -19,7 +19,7 @@ namespace Babylon::Plugins
         Set(ptr);
     }
 
-    void ExternalTexture::Impl::Update(Graphics::TextureT ptr, std::optional<Graphics::TextureFormatT> overrideFormat, std::optional<uint16_t> layerIndex)
+    void ExternalTexture::Impl::Update(Graphics::TextureT ptr, std::optional<Graphics::TextureFormatT> overrideFormat, std::optional<uint16_t>)
     {
         Info info{};
         GetInfo(ptr, overrideFormat, info);
@@ -39,7 +39,7 @@ namespace Babylon::Plugins
             ValidateReplacement(info);
             m_info = info;
             Set(ptr);
-            UpdateTextures(ptr, layerIndex);
+            UpdateTextures(ptr);
         }
     }
 
