@@ -62,6 +62,11 @@ namespace Babylon::Graphics
         {
             DeviceImpl::s_rendererTypeGetter = getter;
         }
+
+        static void SetAfterBackBufferStateUpdateHook(void (*hook)(DeviceImpl&))
+        {
+            DeviceImpl::s_afterBackBufferStateUpdateHook = hook;
+        }
     };
 
     // Counts the native objects the device reports as released by the caller while it used them,

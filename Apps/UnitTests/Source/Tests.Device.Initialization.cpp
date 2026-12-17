@@ -21,6 +21,18 @@ namespace
     {
         Babylon::Graphics::DeviceImplTestAccess::SetRendererTypeGetter(&bgfx::getRendererType);
     }
+
+    void LoseDeviceAndReportNoop(Babylon::Graphics::DeviceImpl& device)
+    {
+        Babylon::Graphics::DeviceImplTestAccess::LoseDevice(device);
+        Babylon::Graphics::DeviceImplTestAccess::SetRendererTypeGetter(&NoopRenderer);
+    }
+
+    void RestoreInitializationHooks()
+    {
+        Babylon::Graphics::DeviceImplTestAccess::SetAfterBackBufferStateUpdateHook(nullptr);
+        RestoreRendererTypeGetter();
+    }
 }
 
 TEST(DeviceInitialization, RejectsUnexpectedNoopRenderer)
@@ -71,6 +83,21 @@ TEST(DeviceInitialization, AllowsNoopFallbackDuringDeviceLoss)
 
     Babylon::Graphics::DeviceImpl device{g_deviceConfig};
     Babylon::Graphics::DeviceImplTestAccess::LoseDevice(device);
+    EXPECT_NO_THROW(device.EnableRendering());
+    EXPECT_TRUE(device.IsDeviceLost());
+    device.DisableRendering();
+#endif
+}
+
+TEST(DeviceInitialization, PreservesDeviceLossRaisedDuringBackBufferInitialization)
+{
+#ifdef USE_NOOP_METAL_DEVICE
+    GTEST_SKIP() << "This configuration intentionally requests the Noop renderer";
+#else
+    Babylon::Graphics::DeviceImplTestAccess::SetAfterBackBufferStateUpdateHook(&LoseDeviceAndReportNoop);
+    const auto restoreInitializationHooks = gsl::finally(&RestoreInitializationHooks);
+
+    Babylon::Graphics::DeviceImpl device{g_deviceConfig};
     EXPECT_NO_THROW(device.EnableRendering());
     EXPECT_TRUE(device.IsDeviceLost());
     device.DisableRendering();

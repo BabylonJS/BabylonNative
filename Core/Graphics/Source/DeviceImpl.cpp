@@ -50,6 +50,7 @@ namespace Babylon::Graphics
 {
     std::function<void(DeviceImpl::CallerObject)> DeviceImpl::s_releasedByCallerHook{};
     DeviceImpl::RendererTypeGetter DeviceImpl::s_rendererTypeGetter = &bgfx::getRendererType;
+    DeviceImpl::InitializationHook DeviceImpl::s_afterBackBufferStateUpdateHook{};
 
     DeviceImpl::DeviceImpl(const Configuration& config)
         : m_bgfxCallback{[this](const auto& data) { CaptureCallback(data); }}
@@ -436,10 +437,18 @@ namespace Babylon::Graphics
 
             ResetClearPalette();
             UpdateBackBufferState();
+            if (s_afterBackBufferStateUpdateHook)
+            {
+                s_afterBackBufferStateUpdateHook(*this);
+            }
 
             m_cancellationSource.emplace();
 
-            if (m_bgfxId != 0 && !deviceStillLost)
+            const bool deviceStillLostAfterBackBufferUpdate =
+                m_bgfxCallback.IsDeviceLost() &&
+                init.type != bgfx::RendererType::Noop &&
+                s_rendererTypeGetter() == bgfx::RendererType::Noop;
+            if (m_bgfxId != 0 && !deviceStillLostAfterBackBufferUpdate)
             {
                 if (m_renderResetCallback)
                 {
@@ -448,7 +457,7 @@ namespace Babylon::Graphics
             }
             m_state.Bgfx.Dirty = false;
             ready = true;
-            if (!deviceStillLost)
+            if (!deviceStillLostAfterBackBufferUpdate)
             {
                 m_bgfxCallback.ClearDeviceLost();
             }
