@@ -65,6 +65,7 @@ jobs:
           cmake --build build/UWP_${{ inputs.platform }}${{ steps.napi.outputs.suffix }} --config RelWithDebInfo -- /m /p:AppxPackageSigningEnabled=false
 
       - name: Install UWP
+        id: install
         if: inputs.install-consumer
         shell: cmd
         env:
@@ -76,6 +77,7 @@ jobs:
             --config RelWithDebInfo
 
       - name: Configure installed-package consumer
+        id: configure_consumer
         if: inputs.install-consumer
         shell: cmd
         env:
@@ -91,6 +93,7 @@ jobs:
             -D "INSTALL_DIR=%GITHUB_WORKSPACE%\build\UWP_%PLATFORM%%BUILD_SUFFIX%\Install"
 
       - name: Build installed-package consumer
+        id: build_consumer
         if: inputs.install-consumer
         shell: cmd
         env:
@@ -105,9 +108,13 @@ jobs:
       - name: Report install coverage
         if: inputs.install-consumer && always()
         shell: bash
+        env:
+          CONSUMER_BUILD_OUTCOME: ${{ steps.build_consumer.outcome }}
+          CONSUMER_CONFIGURE_OUTCOME: ${{ steps.configure_consumer.outcome }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
         run: |
-          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          | Platform | Generator | Configuration | Architecture | JavaScript engine | Graphics API | Install | Consumer build | Consumer run |
-          |---|---|---|---|---|---|---|---|---|
-          | UWP | Visual Studio 17 2022 | RelWithDebInfo | x64 | Chakra | D3D11 | yes | `TestInstallEmbedding` | unsupported (UWP package deployment required) |
-          EOF
+          {
+            echo '| Platform | Generator | Configuration | Architecture | JavaScript engine | Graphics API | Install | Consumer build | Consumer run |'
+            echo '|---|---|---|---|---|---|---|---|---|'
+            echo "| UWP | Visual Studio 17 2022 | RelWithDebInfo | x64 | Chakra | D3D11 | ${INSTALL_OUTCOME} | configure: ${CONSUMER_CONFIGURE_OUTCOME}; build: ${CONSUMER_BUILD_OUTCOME} | unsupported (UWP package deployment required) |"
+          } >> "$GITHUB_STEP_SUMMARY"

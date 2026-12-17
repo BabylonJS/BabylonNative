@@ -155,7 +155,7 @@ if(TARGET NativeCapture)
 endif()
 
 if(TARGET NativeDraco)
-    install_lib(NativeDraco draco)
+    install_lib(NativeDraco draco::draco)
     install_include(NativeDraco)
 endif()
 
