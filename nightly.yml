@@ -50,6 +50,10 @@ jobs:
       npm run getNightly
     displayName: 'Download nightly'
 
+  - script: node .github/scripts/report-babylonjs-inputs.mjs --bundle-source "preview.babylonjs.com via Apps/scripts/getNightly.js (overrides selected pinned UMD bundles)"
+    displayName: 'Summarize Babylon.js test inputs'
+    continueOnError: true
+
   - task: MSBuild@1
     inputs:
       solution: 'build/BabylonNative.sln'
@@ -214,6 +218,10 @@ jobs:
         -D ENABLE_SANITIZERS=OFF
     displayName: Generate solution
 
+  - script: node .github/scripts/report-babylonjs-inputs.mjs
+    displayName: Summarize Babylon.js test inputs
+    continueOnError: true
+
   - script: |
       ccache --zero-stats
       cmake --build build/Win32_x64_Hermes --config RelWithDebInfo -- /m || exit /b 1
@@ -329,6 +337,10 @@ jobs:
       ninja -C build/Linux
       ccache --show-stats
     displayName: Build X11
+
+  - script: node .github/scripts/report-babylonjs-inputs.mjs
+    displayName: Summarize Babylon.js test inputs
+    continueOnError: true
 
   - script: sudo sysctl -w kernel.core_pattern=core.%p
     displayName: Enable core dump
