@@ -56,7 +56,8 @@ jobs:
       matrix:
         platform: ${{ fromJSON(inputs.platform == 'both' && '["android","ios"]' || format('["{0}"]', inputs.platform)) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    # Playwright's 95-minute global timeout, plus setup, up to five minutes of device startup and cleanup.
+    timeout-minutes: 115
     steps:
       - name: Require a full shared-suite revision
         env:
