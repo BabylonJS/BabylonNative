@@ -47,4 +47,21 @@ assert.match(comparison, /numTextures \+2/);
 assert.match(comparison, /textureMemoryUsed \+2\.00 MiB/);
 assert.match(comparison, /Compared with base revision `base`/);
 
+const reorderedBase = report("reordered-base", 5, 3145728);
+reorderedBase.tests.push({
+    ...reorderedBase.tests[0],
+    index: 2,
+    title: "Second fixture",
+    referenceImage: "second.png",
+});
+const reorderedHead = JSON.parse(JSON.stringify(reorderedBase));
+reorderedHead.revision = "reordered-head";
+reorderedHead.tests.reverse();
+assert.match(buildMarkdown(reorderedHead, reorderedBase), /test execution order differs/);
+
+const unavailable = report("unavailable", 5, 3145728);
+unavailable.tests[0].resources = null;
+unavailable.tests[0].reason = "no completed frame";
+assert.match(buildMarkdown(unavailable), /Missing snapshot reasons: 1× no completed frame/);
+
 console.log("resource-report tests passed");

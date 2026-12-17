@@ -110,6 +110,24 @@ function settingsDiffer(head, base) {
     return JSON.stringify(head || {}) !== JSON.stringify(base || {});
 }
 
+function testOrderDiffers(head, base) {
+    const headKeys = (head || []).map(testKey);
+    const baseKeys = (base || []).map(testKey);
+    if (headKeys.length !== baseKeys.length || headKeys.every((key, index) => key === baseKeys[index])) {
+        return false;
+    }
+    return headKeys.slice().sort().every((key, index) => key === baseKeys.slice().sort()[index]);
+}
+
+function unavailableReasons(report) {
+    const reasons = new Map();
+    for (const test of report.tests.filter((entry) => !entry.resources)) {
+        const reason = test.reason || "no reason recorded";
+        reasons.set(reason, (reasons.get(reason) || 0) + 1);
+    }
+    return Array.from(reasons, ([reason, count]) => `${count}× ${reason}`);
+}
+
 function changedMetrics(head, base) {
     if (!head && !base) {
         return [];
@@ -232,6 +250,10 @@ export function buildMarkdown(head, base = null) {
     if (head.unavailableReason) {
         lines.push("", `> Resource sampling warning: ${escapeCell(head.unavailableReason)}`);
     }
+    const missingReasons = unavailableReasons(head);
+    if (missingReasons.length > 0) {
+        lines.push("", `> Missing snapshot reasons: ${escapeCell(missingReasons.join("; "))}`);
+    }
     if (base) {
         const differences = environmentDifferences(environment, base.environment || {});
         if (differences.length > 0) {
@@ -239,6 +261,9 @@ export function buildMarkdown(head, base = null) {
         }
         if (settingsDiffer(head.settings, base.settings)) {
             lines.push("", "> Warning: base and head test selections differ.");
+        }
+        if (testOrderDiffers(head.tests, base.tests)) {
+            lines.push("", "> Warning: base and head test execution order differs.");
         }
         lines.push("", ...buildComparison(head, base), "", `Compared with base revision \`${base.revision || "unknown"}\`.`);
     } else {

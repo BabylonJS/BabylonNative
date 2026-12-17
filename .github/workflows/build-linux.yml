@@ -285,6 +285,7 @@ jobs:
 
       - name: Upload Validation Resource Profile
         if: ${{ always() && !inputs.nativewebgpu && inputs.js-engine == 'JavaScriptCore' && inputs.cc == 'clang' }}
+        continue-on-error: true
         uses: actions/upload-artifact@v6
         with:
           name: ${{ inputs.graphics-api }}-Clang-JavaScriptCore-validation-resources

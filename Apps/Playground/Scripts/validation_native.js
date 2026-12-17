@@ -100,6 +100,8 @@
     const resourceRecords = [];
     let resourceEnvironmentStats = null;
     let resourceProfileUnavailableReason = "";
+    let resourceLastObservedFrameNum = null;
+    let resourceMissingSnapshotCount = 0;
 
     const RESOURCE_METRICS = [
         "numDynamicIndexBuffers",
@@ -919,9 +921,10 @@
     }
 
     // Every completion path must stop rendering and clean up exactly once.
-    function makeTestDone(outerDone, test, index) {
+    function makeTestDone(outerDone, test, index, resourceStartFrameNum) {
         let finished = false;
-        return function (status) {
+        let resourceFrameSubmitted = false;
+        const done = function (status) {
             if (finished) {
                 return;
             }
@@ -938,28 +941,77 @@
                 console.error("Test '" + test.title + "' failed (uncaptured GPU errors)");
                 status = false;
             }
-            recordResourceSnapshot(index, test, status);
+            recordResourceSnapshot(index, test, status, resourceStartFrameNum, resourceFrameSubmitted);
             outerDone(status);
         };
+        done.markResourceFrameSubmitted = function () {
+            resourceFrameSubmitted = true;
+        };
+        return done;
     }
 
-    function recordResourceSnapshot(index, test, status) {
+    function resourceFrameNumber(stats) {
+        const value = stats && stats.submittedFrameNum;
+        return typeof value === "number" && isFinite(value) && value >= 0 && Math.floor(value) === value
+            ? value
+            : null;
+    }
+
+    function resourceStartFrameNumber() {
         if (!resourceReportName || resourceProfileUnavailableReason) {
+            return null;
+        }
+        try {
+            const stats = TestUtils.getBgfxStats();
+            const frameNumber = resourceFrameNumber(stats);
+            return frameNumber === null ? resourceLastObservedFrameNum : frameNumber;
+        } catch (error) {
+            resourceProfileUnavailableReason = "Unable to read the starting bgfx statistics snapshot: " + (error.stack || error);
+            console.warn("Resource profile: " + resourceProfileUnavailableReason);
+            return null;
+        }
+    }
+
+    function recordMissingResourceSnapshot(index, test, status, reason) {
+        resourceMissingSnapshotCount++;
+        resourceRecords.push({
+            index: index,
+            title: test.title || "",
+            referenceImage: test.referenceImage || "",
+            status: status ? "passed" : "failed",
+            resources: null,
+            reason: reason
+        });
+    }
+
+    function recordResourceSnapshot(index, test, status, resourceStartFrameNum, resourceFrameSubmitted) {
+        if (!resourceReportName || resourceProfileUnavailableReason) {
+            return;
+        }
+        if (!resourceFrameSubmitted) {
+            recordMissingResourceSnapshot(index, test, status, "the test completed before its render loop submitted a frame");
             return;
         }
         try {
             const stats = TestUtils.getBgfxStats();
             if (!stats || stats.ready === false) {
-                resourceRecords.push({
-                    index: index,
-                    title: test.title || "",
-                    referenceImage: test.referenceImage || "",
-                    status: status ? "passed" : "failed",
-                    resources: null,
-                    reason: "bgfx statistics were not ready after the test's final completed frame"
-                });
+                recordMissingResourceSnapshot(
+                    index,
+                    test,
+                    status,
+                    "bgfx statistics were not ready after the test's final completed frame");
                 return;
             }
+            const submittedFrameNum = resourceFrameNumber(stats);
+            if (submittedFrameNum === null) {
+                recordMissingResourceSnapshot(index, test, status, "the bgfx snapshot has no valid submitted frame number");
+                return;
+            }
+            if (resourceStartFrameNum !== null && submittedFrameNum === resourceStartFrameNum) {
+                recordMissingResourceSnapshot(index, test, status, "the test completed without a newly submitted bgfx frame");
+                return;
+            }
+            resourceLastObservedFrameNum = submittedFrameNum;
             if (!resourceEnvironmentStats) {
                 resourceEnvironmentStats = stats;
             }
@@ -976,7 +1028,7 @@
                 title: test.title || "",
                 referenceImage: test.referenceImage || "",
                 status: status ? "passed" : "failed",
-                submittedFrameNum: stats.submittedFrameNum,
+                submittedFrameNum: submittedFrameNum,
                 resources: resources
             });
         } catch (error) {
@@ -1029,6 +1081,11 @@
             tests: resourceRecords
         };
         try {
+            if (resourceMissingSnapshotCount > 0) {
+                console.warn(
+                    "Resource profile: " + resourceMissingSnapshotCount +
+                    " test(s) have no attributed bgfx snapshot; see the report reasons.");
+            }
             const reportPath = resolveResourceReportPath(resourceReportName);
             TestUtils.writeTextFile(reportPath, JSON.stringify(report, null, 2) + "\n");
             console.log("Resource profile: " + reportPath + " (" + resourceRecords.length + " tests)");
@@ -1714,6 +1771,7 @@
                         effectLayerPrimed = true;
                         noteWorkaround(test, "prime-effect-layers");
                         currentScene.render();
+                        done.markResourceFrameSubmitted();
                         return;
                     }
 
@@ -1724,6 +1782,7 @@
                     }
 
                     currentScene.render();
+                    done.markResourceFrameSubmitted();
 
                     if (frameIndex === compareFrame) {
                         // Queue the framebuffer readback. The callback runs
@@ -1913,6 +1972,7 @@
             }
             outerDone(shaderFailure ? false : status);
         };
+        done.markResourceFrameSubmitted = outerDone.markResourceFrameSubmitted;
 
         if (test.sceneFolder) {
             BABYLON.SceneLoader.Load(config.root + test.sceneFolder, test.sceneFilename, engine, function (newScene) {
@@ -2172,7 +2232,7 @@
     function runTest(index, outerDone) {
         const test = config.tests[index];
         uncapturedErrorsAtTestStart = getUncapturedErrorCount();
-        const done = makeTestDone(outerDone, test, index);
+        const done = makeTestDone(outerDone, test, index, resourceStartFrameNumber());
         appliedWorkarounds = [];
         if (index >= config.tests.length) {
             done(false);

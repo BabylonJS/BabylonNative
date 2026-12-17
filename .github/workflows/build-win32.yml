@@ -262,6 +262,7 @@ jobs:
 
       - name: Upload Validation Resource Profile
         if: ${{ always() && inputs.graphics-api != 'D3D12' && inputs.napi-type == 'V8' && !inputs.nativewebgpu }}
+        continue-on-error: true
         uses: actions/upload-artifact@v6
         with:
           name: ${{ steps.vars.outputs.solution_name }}-${{ inputs.graphics-api }}-validation-resources
