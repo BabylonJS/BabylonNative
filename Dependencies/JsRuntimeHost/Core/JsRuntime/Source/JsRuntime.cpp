@@ -109,10 +109,14 @@ namespace Babylon
 
         if (!global.Has(JS_GLOBAL_THIS_NAME))
         {
-            global.DefineProperty(Napi::PropertyDescriptor::Value(
-                JS_GLOBAL_THIS_NAME,
-                global,
-                static_cast<napi_property_attributes>(napi_writable | napi_configurable)));
+            auto descriptor{Napi::Object::New(env)};
+            descriptor.Set("value", global);
+            descriptor.Set("writable", true);
+            descriptor.Set("enumerable", false);
+            descriptor.Set("configurable", true);
+            auto object{global.Get("Object").As<Napi::Object>()};
+            auto defineProperty{object.Get("defineProperty").As<Napi::Function>()};
+            defineProperty.Call(object, {global, Napi::String::New(env, JS_GLOBAL_THIS_NAME), descriptor});
         }
 
         if (global.Get(JS_WINDOW_NAME).IsUndefined())
