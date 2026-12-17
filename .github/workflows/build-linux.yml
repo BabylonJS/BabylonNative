@@ -78,8 +78,8 @@ jobs:
         uses: ./.github/actions/cache-generation
 
       # Compiler cache. PRs only restore (they can read the cache saved by master pushes);
-      # only the first master push each week saves, bounding cache generations without changing
-      # what PRs restore.
+      # only the first master push each week saves, reducing cache writes without changing what
+      # PRs restore.
       - name: Restore ccache
         id: ccache
         uses: actions/cache/restore@v5
@@ -156,7 +156,8 @@ jobs:
         run: ./.github/scripts/build-metrics.ps1 Stop -Phase Build
 
       - name: Save ccache
-        if: ${{ github.event_name == 'push' && success() && steps.ccache.outputs.cache-hit != 'true' }}
+        # NativeWebGPU shares this restore key but does not fill the compiler cache.
+        if: ${{ github.event_name == 'push' && success() && !inputs.nativewebgpu && steps.ccache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v5
         with:
           path: ${{ github.workspace }}/.ccache

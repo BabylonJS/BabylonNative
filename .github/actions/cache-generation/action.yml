@@ -1,5 +1,5 @@
 name: Cache generation
-description: Selects the UTC ISO week used for bounded rolling caches.
+description: Selects the UTC ISO week used for rolling caches.
 
 outputs:
   value:
