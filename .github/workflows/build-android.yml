@@ -185,7 +185,13 @@ jobs:
         continue-on-error: true
         env:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
-        run: ./.github/scripts/build-metrics.ps1 Finalize -BuildDirectory Build/Android -PhaseProfile Android
+        run: |
+          $artifactDirectories = @(
+            'Apps/Playground/Android/app/build',
+            'Apps/Playground/Android/BabylonNative/build',
+            'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/app/build'
+          )
+          ./.github/scripts/build-metrics.ps1 Finalize -BuildDirectory Build/Android -ArtifactDirectories $artifactDirectories -PhaseProfile Android
 
       - name: Upload build metrics
         if: ${{ always() && hashFiles('build-metrics.json') != '' }}

@@ -150,12 +150,6 @@ jobs:
         continue-on-error: true
         run: ./.github/scripts/build-metrics.ps1 Stop -Phase Build
 
-      - name: Measure incremental X11 configure and build
-        if: ${{ inputs.cc == 'clang' && inputs.js-engine == 'JavaScriptCore' && inputs.graphics-api == 'OpenGL' && !inputs.enable-sanitizers && !inputs.nativewebgpu }}
-        shell: pwsh
-        continue-on-error: true
-        run: ./.github/scripts/build-metrics.ps1 MeasureIncremental -BuildDirectory build/Linux
-
       - name: Save ccache
         if: ${{ github.event_name == 'push' && success() }}
         uses: actions/cache/save@v5
@@ -366,6 +360,13 @@ jobs:
         shell: pwsh
         continue-on-error: true
         run: ./.github/scripts/build-metrics.ps1 Stop -Phase Test
+
+      - name: Measure incremental X11 configure and build
+        if: ${{ inputs.cc == 'clang' && inputs.js-engine == 'JavaScriptCore' && inputs.graphics-api == 'OpenGL' && !inputs.enable-sanitizers && !inputs.nativewebgpu }}
+        timeout-minutes: 10
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 MeasureIncremental -BuildDirectory build/Linux -BuildTargets all
 
       - name: Report build metrics
         if: ${{ always() }}

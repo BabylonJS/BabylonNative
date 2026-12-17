@@ -29,9 +29,12 @@ job summaries. They report configure, build, test, dependency, ccache, and build
 metrics. The representative Win32 x64 V8 D3D11 and Linux Clang JavaScriptCore OpenGL jobs
 also rerun CMake configure and the same build targets to record immediate incremental times.
 Build-directory usage includes intermediates, `_deps` reports the FetchContent subtree, and
-produced executables/libraries reports their aggregate on-disk footprint. These footprint
-metrics are distinct from final binary size, which is compared by `binary-size.yml`. Metrics
-collection and the incremental measurement cannot fail the build.
+produced executables/libraries reports their aggregate on-disk footprint, including Node-API
+addons. Android inventories the Playground and unit-test Gradle output directories rather than
+the native staging tree. These footprint metrics are distinct from final binary size, which is
+compared by `binary-size.yml`. Failed incremental commands are marked failed without publishing
+their durations. Metrics collection and the post-test incremental measurement cannot fail the
+build.
 
 `.github/workflows/binary-size.yml` reports how a PR changes three Playground binaries:
 the Win32 x64 D3D11 (Chakra) `RelWithDebInfo` executable, the Android arm64-v8a
