@@ -1,10 +1,12 @@
 # Babylon.js versions in CI
 
 Babylon Native installs the dependencies in `Apps/package.json` during CMake configuration.
-`Apps/CMakeLists.txt` calls the shared `npm(install)` helper, so CI runs `npm install`, not
-`npm ci`. The lock file still resolves the published package baseline exactly; the CI summary
-reads the installed `Apps/node_modules/*/package.json` files rather than reporting only the
-semver ranges in `Apps/package.json`.
+`Apps/CMakeLists.txt` calls the shared `npm(install)` helper, so the app and native test builds run
+`npm install`, not `npm ci`. The lock file still resolves the published package baseline exactly;
+the CI summary reads the installed `Apps/node_modules/*/package.json` files rather than reporting
+only the semver ranges in `Apps/package.json`. The mobile visual workflow separately runs
+`npm ci` for its portable runner and pinned Babylon.js shared-suite checkout; those installs
+provide the test harness and visual inputs, not the bundle packaged in the native app.
 
 ## Pull-request jobs
 
@@ -14,10 +16,14 @@ semver ranges in `Apps/package.json`.
 | Win32 NativeWebGPU | Published versions resolved by `Apps/package-lock.json` | `UnitTests` and Playground validation |
 | Linux OpenGL/Vulkan (JSC, QuickJS) | Published versions resolved by `Apps/package-lock.json` | `UnitTests`, including `JavaScript.All`; Clang/JSC also runs Playground validation |
 | Win32 and Linux installation tests | Published versions resolved by `Apps/package-lock.json` during `Install/Test` configuration | `TestInstall`, including `JavaScript.All` and `ShaderCache.SaveAndLoad` |
+| Android mobile visual tests (BrowserStack) | App bundle: published versions resolved by `Apps/package-lock.json`; scenes and references: Babylon.js commit pinned by `Apps/Playground/Tests/Mobile/babylonjs-ref.txt` | Nine-scene native framebuffer validation against the packaged app |
 
 The Win32 D3D12 and Linux NativeWebGPU jobs do not run the Babylon.js JavaScript or Playground
-validation suites. Android pull-request jobs package the same lock-file baseline into Playground,
-but their runtime jobs exercise JsRuntimeHost rather than the Babylon.js bundles.
+validation suites. The `AndroidTests` pull-request job exercises JsRuntimeHost rather than the
+Babylon.js bundle. Separately, `Mobile visual tests` packages the lock-file baseline into the
+Android Playground app, and the trusted BrowserStack workflow runs the nine-scene visual check.
+That check takes its scene catalog and reference images from the pinned Babylon.js checkout, not
+from the native Playground catalog and images described below.
 
 ## Nightly jobs
 
