@@ -14,7 +14,7 @@ namespace Helpers
         // Allocates one texture-complete mip level on the target implied by layers, and hands back
         // a reference-counted image whose release callback owns the GL name.
         //
-        // glGenTextures/glTexImage* require a current GL context, which the single-threaded
+        // glGenTextures/glTex* require a current GL context, which the single-threaded
         // Graphics::Device makes current on the calling thread between
         // StartRenderingCurrentFrame/FinishRenderingCurrentFrame (the same thread the tests create
         // textures on).
@@ -35,8 +35,13 @@ namespace Helpers
 
             if (isArray)
             {
-                glTexImage3D(target, 0, GL_RGBA8, static_cast<GLsizei>(width), static_cast<GLsizei>(height),
-                    static_cast<GLsizei>(layers), 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+                glTexStorage3D(target, 1, GL_RGBA8, static_cast<GLsizei>(width), static_cast<GLsizei>(height),
+                    static_cast<GLsizei>(layers));
+                if (pixels != nullptr)
+                {
+                    glTexSubImage3D(target, 0, 0, 0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height),
+                        static_cast<GLsizei>(layers), GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+                }
             }
             else
             {
@@ -92,6 +97,11 @@ namespace Helpers
         return CreateGLTexture(width, height, arraySize, renderTarget, nullptr);
     }
 
+    Babylon::Graphics::TextureT CreateOutputOnlyTexture(Babylon::Graphics::DeviceT, uint32_t width, uint32_t height)
+    {
+        return CreateGLTexture(width, height, 1, true, nullptr);
+    }
+
     void DestroyTexture(Babylon::Graphics::TextureT texture)
     {
         if (texture != nullptr)
@@ -102,7 +112,7 @@ namespace Helpers
 
     Babylon::Graphics::TextureT CreateTextureArrayWithData(Babylon::Graphics::DeviceT, uint32_t width, uint32_t height, const Color* sliceColors, uint32_t sliceCount)
     {
-        // glTexImage3D takes the whole array as one tightly packed buffer, slice-major. Color is
+        // glTexSubImage3D takes the whole array as one tightly packed buffer, slice-major. Color is
         // laid out exactly as GL_RGBA/GL_UNSIGNED_BYTE expects, so the slices upload as they are.
         const size_t texelsPerSlice = static_cast<size_t>(width) * height;
         std::vector<Color> pixels(texelsPerSlice * sliceCount);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Babylon/Embedding/Config.h>
 #include <Babylon/Graphics/Platform.h>
 
 #include <cstdint>
@@ -44,6 +45,14 @@ namespace Babylon::Embedding
         //
         // Throws `std::runtime_error` if another View is already attached
         // to this Runtime.
+        //
+        // The host keeps `nativeWindow` valid while the View exists. The
+        // Device keeps rendering to the window after the View is destroyed,
+        // until the next View attaches and renders a frame, so the Runtime
+        // holds its own reference on reference-counted windows
+        // (ANativeWindow, CA::MetalLayer, winrt::IInspectable) until then.
+        // HWND and X11 windows can't be retained: keep them valid until the
+        // next View renders a frame or the Runtime is destroyed.
         //
         // The first attach for a given Runtime is the heavy step: the
         // first `Resize` after this constructs the Device, initializes

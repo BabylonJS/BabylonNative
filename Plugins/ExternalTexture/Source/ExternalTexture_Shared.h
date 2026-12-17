@@ -21,7 +21,7 @@ namespace Babylon::Plugins
 
     void ExternalTexture::Impl::Update(Graphics::TextureT ptr, std::optional<Graphics::TextureFormatT> overrideFormat, std::optional<uint16_t> layerIndex)
     {
-        Info info;
+        Info info{};
         GetInfo(ptr, overrideFormat, info);
         Info nativeInfo{};
         nativeInfo.ImportedFormat = info.Format;
@@ -36,6 +36,7 @@ namespace Babylon::Plugins
         // reader currently in CreateTexture.
         {
             std::scoped_lock lock{m_mutex};
+            ValidateReplacement(info);
             m_info = info;
             Set(ptr);
             UpdateTextures(ptr, layerIndex);
@@ -46,6 +47,8 @@ namespace Babylon::Plugins
     {
         std::scoped_lock lock{m_mutex};
 
+        const auto flags = Flags();
+        const auto blitFlags = BlitFlags();
         auto texture = std::make_unique<Graphics::Texture>(context);
         texture->Create2D(
             m_info.Width,
@@ -53,14 +56,14 @@ namespace Babylon::Plugins
             HasMips(),
             m_info.NumLayers,
             m_info.Format,
-            m_info.Flags,
+            flags,
             NativeTextureHandle(static_cast<Impl*>(this)->Get()),
             {},
             m_info.BlitFormat,
-            m_info.BlitFlags);
+            blitFlags);
 
         DEBUG_TRACE("ExternalTexture [0x%p] CreateForJavaScript %d x %d %d mips %d layers. Format : %d Flags : %d. (bgfx handle id %d)",
-            this, int(m_info.Width), int(m_info.Height), int(HasMips()), int(m_info.NumLayers), int(m_info.Format), int(m_info.Flags), int(texture->Handle().idx));
+            this, int(m_info.Width), int(m_info.Height), int(HasMips()), int(m_info.NumLayers), int(m_info.Format), int(flags), int(texture->Handle().idx));
 
         texture->ViewFirstLayer(layerIndex.value_or(0));
         texture->ViewNumLayers(layerIndex.has_value() ? 1 : 0);

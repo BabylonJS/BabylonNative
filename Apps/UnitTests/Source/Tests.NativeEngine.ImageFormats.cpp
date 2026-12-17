@@ -125,6 +125,35 @@ TEST(NativeEngineImageFormats, Png16GrayscaleReplicatesColorAndPreservesAlpha)
     }
 }
 
+TEST(NativeEngineImageFormats, RejectsNon2DImages)
+{
+    bx::DefaultAllocator allocator;
+
+    for (const auto& fixture : std::array<std::array<uint32_t, 3>, 3>{{
+             {2, 1, 0},
+             {0, 2, 0},
+             {0, 1, 1},
+         }})
+    {
+        auto* image = bimg::imageAlloc(
+            &allocator,
+            bimg::TextureFormat::RGBA8,
+            4,
+            4,
+            fixture[0],
+            fixture[1],
+            fixture[2] != 0,
+            false);
+        ASSERT_NE(image, nullptr);
+        EXPECT_EQ(Babylon::Graphics::Require2DImage(image), nullptr);
+    }
+
+    auto* image = bimg::imageAlloc(&allocator, bimg::TextureFormat::RGBA8, 4, 4, 0, 1, false, false);
+    ASSERT_NE(image, nullptr);
+    EXPECT_EQ(Babylon::Graphics::Require2DImage(image), image);
+    bimg::imageFree(image);
+}
+
 TEST(NativeEngineImageFormats, Png8GrayscaleReplicatesColorAndPreservesAlpha)
 {
     bx::DefaultAllocator allocator;

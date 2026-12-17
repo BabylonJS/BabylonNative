@@ -15,11 +15,12 @@ if(NOT IS_DIRECTORY ${BIMG_DIR})
 endif()
 
 if(NOT EDTAA3_LIBRARIES)
-	file(
-		GLOB_RECURSE #
-		EDTAA3_SOURCES #
-		${BIMG_DIR}/3rdparty/edtaa3/**.cpp #
-		${BIMG_DIR}/3rdparty/edtaa3/**.h #
-	)
-	set(EDTAA3_INCLUDE_DIR ${BIMG_DIR}/3rdparty)
+    set(EDTAA3_SOURCES ${BIMG_DIR}/3rdparty/edtaa3/edtaa3-amalgamated.cpp)
+    file(
+        GLOB_RECURSE #
+        EDTAA3_HEADERS #
+        ${BIMG_DIR}/3rdparty/edtaa3/**.h #
+    )
+    list(APPEND EDTAA3_SOURCES ${EDTAA3_HEADERS})
+    set(EDTAA3_INCLUDE_DIR ${BIMG_DIR}/3rdparty)
 endif()

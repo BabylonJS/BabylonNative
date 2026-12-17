@@ -534,6 +534,38 @@ TEST(CanvasImages, SvgRejectsInvalidDimensions)
     EXPECT_EQ(image, nullptr);
     EXPECT_FALSE(error.isOk());
 }
+
+TEST(CanvasImages, LutParsersAreDisabledByDefault)
+{
+    bx::DefaultAllocator allocator;
+
+    constexpr std::array<std::string_view, 2> imageLuts{{
+        "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n",
+        "0 1023\n0 0 0\n1023 0 0\n0 1023 0\n1023 1023 0\n0 0 1023\n1023 0 1023\n0 1023 1023\n1023 1023 1023\n",
+    }};
+    for (const auto lut : imageLuts)
+    {
+        bx::Error error;
+        const std::unique_ptr<bimg::ImageContainer, decltype(&bimg::imageFree)> image{
+            bimg::imageParse(&allocator, lut.data(), static_cast<uint32_t>(lut.size()), bimg::TextureFormat::Count, &error),
+            bimg::imageFree};
+        EXPECT_EQ(image, nullptr);
+        EXPECT_FALSE(error.isOk());
+    }
+
+    constexpr std::array<std::string_view, 2> colorLuts{{
+        "CSPLUTV100\n",
+        "<ProcessList></ProcessList>",
+    }};
+    for (const auto lut : colorLuts)
+    {
+        bx::Error error;
+        const std::unique_ptr<bimg::LutContainer, decltype(&bimg::lutFree)> colorLut{
+            bimg::lutParse(&allocator, lut.data(), static_cast<uint32_t>(lut.size()), &error), bimg::lutFree};
+        EXPECT_EQ(colorLut, nullptr);
+        EXPECT_FALSE(error.isOk());
+    }
+}
 #endif
 
 TEST(CanvasReadback, DrawImageRejectsArityAndNoOpGeometryBeforeReadbackOrUpload)
@@ -930,8 +962,7 @@ TEST(CanvasReadback, DefaultFontUsesSpec10PxBeforeFontAssignment)
         canvas.Set("height", 64);
         auto ctx = canvas.Get("getContext").As<Napi::Function>().Call(canvas, {Napi::String::New(env, "2d")}).As<Napi::Object>();
         auto measureWidth = [&](const char* text) {
-            return ctx.Get("measureText").As<Napi::Function>().Call(ctx, {Napi::String::New(env, text)}).As<Napi::Object>()
-                .Get("width").As<Napi::Number>().FloatValue();
+            return ctx.Get("measureText").As<Napi::Function>().Call(ctx, {Napi::String::New(env, text)}).As<Napi::Object>().Get("width").As<Napi::Number>().FloatValue();
         };
 
         // Fresh context defaults to 10px even before ctx.font is assigned (not NanoVG's 16px default).

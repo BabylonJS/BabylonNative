@@ -1,0 +1,4 @@
+# Keep the vendored tests in this directory byte-identical to upstream; don't reformat them.
+---
+DisableFormat: true
+SortIncludes: false

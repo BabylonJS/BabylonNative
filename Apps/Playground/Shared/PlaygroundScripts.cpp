@@ -140,6 +140,16 @@ namespace Playground
             js.Set("generateReferences", Napi::Boolean::New(env, options.GenerateReferences));
             js.Set("runOnce", Napi::Boolean::New(env, options.RunOnce));
             js.Set("includeExcluded", Napi::Boolean::New(env, options.IncludeExcluded));
+            js.Set("performance", Napi::Boolean::New(env, options.Performance));
+            if (options.Performance)
+            {
+                js.Set("performanceWarmupFrames", Napi::Number::New(env, options.PerformanceWarmupFrames));
+                js.Set("performanceMeasuredFrames", Napi::Number::New(env, options.PerformanceMeasuredFrames));
+                js.Set("performanceRuns", Napi::Number::New(env, options.PerformanceRuns));
+                js.Set("performanceReport", Napi::String::New(env, options.PerformanceReport));
+                js.Set("performanceRevision", Napi::String::New(env, options.PerformanceRevision));
+                js.Set("performanceConfiguration", Napi::String::New(env, options.PerformanceConfiguration));
+            }
             if (options.SaveResults.has_value())
             {
                 js.Set("saveResults", Napi::Boolean::New(env, *options.SaveResults));

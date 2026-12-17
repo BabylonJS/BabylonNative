@@ -225,12 +225,9 @@ namespace Babylon::Polyfills::Internal
             headers.Set("get", Napi::Function::New(env, [data](const Napi::CallbackInfo& info) -> Napi::Value {
                 Napi::Env env = info.Env();
                 const auto value = FindHeader(*data, info[0].ToString().Utf8Value());
-                return value ? Napi::Value{Napi::String::New(env, *value)} : Napi::Value{env.Null()};
-            }, "get"));
+                return value ? Napi::Value{Napi::String::New(env, *value)} : Napi::Value{env.Null()}; }, "get"));
 
-            headers.Set("has", Napi::Function::New(env, [data](const Napi::CallbackInfo& info) -> Napi::Value {
-                return Napi::Boolean::New(info.Env(), FindHeader(*data, info[0].ToString().Utf8Value()).has_value());
-            }, "has"));
+            headers.Set("has", Napi::Function::New(env, [data](const Napi::CallbackInfo& info) -> Napi::Value { return Napi::Boolean::New(info.Env(), FindHeader(*data, info[0].ToString().Utf8Value()).has_value()); }, "has"));
 
             headers.Set("forEach", Napi::Function::New(env, [data](const Napi::CallbackInfo& info) -> Napi::Value {
                 Napi::Env env = info.Env();
@@ -240,8 +237,7 @@ namespace Babylon::Polyfills::Internal
                 {
                     callback.Call(thisArg, {Napi::String::New(env, header.second), Napi::String::New(env, header.first)});
                 }
-                return env.Undefined();
-            }, "forEach"));
+                return env.Undefined(); }, "forEach"));
 
             return headers;
         }
@@ -265,8 +261,7 @@ namespace Babylon::Polyfills::Internal
                 const auto deferred = Napi::Promise::Deferred::New(env);
                 std::string text{reinterpret_cast<const char*>(data->body.data()), data->body.size()};
                 deferred.Resolve(Napi::String::New(env, text));
-                return deferred.Promise();
-            }, "text"));
+                return deferred.Promise(); }, "text"));
 
             response.Set("arrayBuffer", Napi::Function::New(env, [data](const Napi::CallbackInfo& info) -> Napi::Value {
                 Napi::Env env = info.Env();
@@ -277,8 +272,7 @@ namespace Babylon::Polyfills::Internal
                     std::memcpy(arrayBuffer.Data(), data->body.data(), data->body.size());
                 }
                 deferred.Resolve(arrayBuffer);
-                return deferred.Promise();
-            }, "arrayBuffer"));
+                return deferred.Promise(); }, "arrayBuffer"));
 
             response.Set("json", Napi::Function::New(env, [data](const Napi::CallbackInfo& info) -> Napi::Value {
                 Napi::Env env = info.Env();
@@ -294,8 +288,7 @@ namespace Babylon::Polyfills::Internal
                 {
                     deferred.Reject(error.Value());
                 }
-                return deferred.Promise();
-            }, "json"));
+                return deferred.Promise(); }, "json"));
 
             response.Set("blob", Napi::Function::New(env, [data](const Napi::CallbackInfo& info) -> Napi::Value {
                 Napi::Env env = info.Env();
@@ -324,12 +317,9 @@ namespace Babylon::Polyfills::Internal
                 options.Set("type", Napi::String::New(env, contentType.value_or("")));
 
                 deferred.Resolve(blobConstructor.As<Napi::Function>().New({parts, options}));
-                return deferred.Promise();
-            }, "blob"));
+                return deferred.Promise(); }, "blob"));
 
-            response.Set("clone", Napi::Function::New(env, [data](const Napi::CallbackInfo& info) -> Napi::Value {
-                return BuildResponse(info.Env(), data);
-            }, "clone"));
+            response.Set("clone", Napi::Function::New(env, [data](const Napi::CallbackInfo& info) -> Napi::Value { return BuildResponse(info.Env(), data); }, "clone"));
 
             return response;
         }
@@ -444,73 +434,73 @@ namespace Babylon::Polyfills::Internal
                         signalObject.Get("addEventListener").As<Napi::Function>().Call(signalObject, {Napi::String::New(env, "abort"), listener});
                     }
 
-                    // arcana::task::then captures the scheduler by reference (see arcana task.h) and
-                    // invokes it on the worker thread when the request completes -- after this fetch()
-                    // call has returned. A stack-local scheduler would therefore dangle. Heap-allocate
-                    // it and co-own it from the continuation so it stays alive until the request finishes.
-                    auto scheduler = std::make_shared<JsRuntimeScheduler>(JsRuntime::GetFromJavaScript(env));
+                    JsRuntimeScheduler runtimeScheduler{JsRuntime::GetFromJavaScript(env)};
+                    struct JavaScriptState final
+                    {
+                        Napi::Promise::Deferred Deferred;
+                        Napi::Env Env;
+                        std::shared_ptr<AbortState> Abort;
+                    };
+                    auto jsState{std::make_unique<JavaScriptState>(JavaScriptState{deferred, env, std::move(abortState)})};
                     request->SendAsync()
-                        .then(*scheduler, arcana::cancellation::none(),
-                            [deferred, request, env, url, capturedStack, abortState](const arcana::expected<void, std::exception_ptr>& result) {
-                                // The request has settled: stop listening for aborts (breaking the
-                                // listener <-> abortState ownership cycle) before deciding the outcome.
-                                if (abortState)
-                                {
-                                    if (!abortState->signal.IsEmpty() && !abortState->listener.IsEmpty())
+                        .then(arcana::inline_scheduler, arcana::cancellation::none(),
+                            [runtimeScheduler{std::move(runtimeScheduler)}, jsState{std::move(jsState)}, request, url, capturedStack](arcana::expected<void, std::exception_ptr> result) mutable {
+                                runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [request, url, capturedStack, result{std::move(result)}](JavaScriptState& jsState) mutable {
+                                    try
                                     {
-                                        Napi::Object signalObject = abortState->signal.Value();
-                                        signalObject.Get("removeEventListener").As<Napi::Function>().Call(signalObject, {Napi::String::New(env, "abort"), abortState->listener.Value()});
-                                    }
-                                    abortState->listener.Reset();
-                                    abortState->signal.Reset();
+                                        // The request has settled: stop listening for aborts (breaking the
+                                        // listener <-> abortState ownership cycle) before deciding the outcome.
+                                        if (jsState.Abort)
+                                        {
+                                            if (!jsState.Abort->signal.IsEmpty() && !jsState.Abort->listener.IsEmpty())
+                                            {
+                                                Napi::Object signalObject = jsState.Abort->signal.Value();
+                                                signalObject.Get("removeEventListener").As<Napi::Function>().Call(signalObject, {Napi::String::New(jsState.Env, "abort"), jsState.Abort->listener.Value()});
+                                            }
+                                            jsState.Abort->listener.Reset();
+                                            jsState.Abort->signal.Reset();
 
-                                    if (abortState->aborted)
+                                            if (jsState.Abort->aborted)
+                                            {
+                                                // Per the fetch spec, an aborted request rejects with the
+                                                // signal's reason (an AbortError), not a network error.
+                                                jsState.Deferred.Reject(jsState.Abort->reason.Value());
+                                                return;
+                                            }
+                                        }
+
+                                        const int status = static_cast<int>(request->StatusCode());
+
+                                        // Per the WHATWG fetch spec, only transport-level failures reject. A completed
+                                        // request with a non-2xx status (e.g. 404) still resolves with response.ok === false.
+                                        // A status of 0 indicates the transport never produced a response (network error).
+                                        if (result.has_error() || status == 0)
+                                        {
+                                            // Reject with a TypeError carrying the normalized transport detail on `cause`
+                                            // (built here, where the UrlRequest's ErrorString()/ErrorSymbol() are still in
+                                            // scope) instead of throwing a constant string that discards them.
+                                            jsState.Deferred.Reject(BuildTransportError(jsState.Env, *request, url, capturedStack).Value());
+                                            return;
+                                        }
+
+                                        auto data = std::make_shared<ResponseData>();
+                                        data->statusCode = status;
+                                        data->statusText = std::string{request->StatusText()};
+                                        data->url = std::string{request->ResponseUrl()};
+                                        for (const auto& header : request->GetAllResponseHeaders())
+                                        {
+                                            data->headers.emplace_back(header.first, header.second);
+                                        }
+                                        const auto responseBuffer = request->ResponseBuffer();
+                                        data->body.assign(responseBuffer.begin(), responseBuffer.end());
+
+                                        jsState.Deferred.Resolve(BuildResponse(jsState.Env, data));
+                                    }
+                                    catch (...)
                                     {
-                                        // Per the fetch spec, an aborted request rejects with the
-                                        // signal's reason (an AbortError), not a network error.
-                                        deferred.Reject(abortState->reason.Value());
-                                        return;
+                                        jsState.Deferred.Reject(Napi::Error::New(jsState.Env, std::current_exception()).Value());
                                     }
-                                }
-
-                                const int status = static_cast<int>(request->StatusCode());
-
-                                // Per the WHATWG fetch spec, only transport-level failures reject. A completed
-                                // request with a non-2xx status (e.g. 404) still resolves with response.ok === false.
-                                // A status of 0 indicates the transport never produced a response (network error).
-                                if (result.has_error() || status == 0)
-                                {
-                                    // Reject with a TypeError carrying the normalized transport detail on `cause`
-                                    // (built here, where the UrlRequest's ErrorString()/ErrorSymbol() are still in
-                                    // scope) instead of throwing a constant string that discards them.
-                                    deferred.Reject(BuildTransportError(env, *request, url, capturedStack).Value());
-                                    return;
-                                }
-
-                                auto data = std::make_shared<ResponseData>();
-                                data->statusCode = status;
-                                data->statusText = std::string{request->StatusText()};
-                                data->url = std::string{request->ResponseUrl()};
-                                for (const auto& header : request->GetAllResponseHeaders())
-                                {
-                                    data->headers.emplace_back(header.first, header.second);
-                                }
-                                const auto responseBuffer = request->ResponseBuffer();
-                                data->body.assign(responseBuffer.begin(), responseBuffer.end());
-
-                                deferred.Resolve(BuildResponse(env, data));
-                            })
-                        .then(*scheduler, arcana::cancellation::none(),
-                            [deferred, env, scheduler](const arcana::expected<void, std::exception_ptr>& result) {
-                                // A throw from the continuation above (e.g. a JS exception while building the
-                                // response) lands here as an error result; surface it as a promise rejection so
-                                // await fetch(...) settles. Transport failures are already rejected above, so this
-                                // only handles unexpected exceptions. The scheduler is co-owned here so it
-                                // outlives the in-flight request.
-                                if (result.has_error())
-                                {
-                                    deferred.Reject(Napi::Error::New(env, result.error()).Value());
-                                }
+                                });
                             });
                 }
                 catch (...)
@@ -518,8 +508,7 @@ namespace Babylon::Polyfills::Internal
                     deferred.Reject(Napi::Error::New(env, std::current_exception()).Value());
                 }
 
-                return deferred.Promise();
-            }, JS_FETCH_NAME);
+                return deferred.Promise(); }, JS_FETCH_NAME);
 
             if (env.Global().Get(JS_FETCH_NAME).IsUndefined())
             {

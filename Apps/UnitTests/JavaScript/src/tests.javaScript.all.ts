@@ -2607,6 +2607,33 @@ describe("NativeEncoding", function () {
     ));
     await Promise.all(results.map(b => expectValidPNG(b)));
   });
+
+  it("should reject if Blob construction fails", async function () {
+    this.timeout(10000);
+    const global: any = Function("return this")();
+    const originalBlob = global.Blob;
+    class ThrowingBlob {
+      constructor() {
+        throw new Error("Blob construction failed");
+      }
+    }
+
+    global.Blob = ThrowingBlob;
+    try {
+      const pixelData = new Uint8Array(4).fill(255);
+      let rejection: unknown;
+      try {
+        await _native.EncodeImageAsync(pixelData, 1, 1, "image/png", false);
+      } catch (error) {
+        rejection = error;
+      }
+
+      expect(rejection).to.be.instanceOf(Error);
+      expect((rejection as Error).message).to.contain("Blob construction failed");
+    } finally {
+      global.Blob = originalBlob;
+    }
+  });
 });
 
 function hexToBytes(hex: string): Uint8Array {
