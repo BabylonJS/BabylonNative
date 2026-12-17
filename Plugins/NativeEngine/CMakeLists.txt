@@ -106,6 +106,10 @@ target_compile_definitions(NativeEngine
 if(BABYLON_NATIVE_BUILD_APPS)
     target_compile_definitions(NativeEngine
         PUBLIC BABYLON_NATIVE_NATIVEENGINE_TEST_HOOKS)
+    if(NOT NAPI_JAVASCRIPT_ENGINE STREQUAL "JSI" AND NOT NAPI_JAVASCRIPT_ENGINE STREQUAL "Hermes")
+        target_compile_definitions(NativeEngine
+            PUBLIC BABYLON_NATIVE_NATIVEENGINE_NAPI_REMOVE_WRAP_TEST_HOOK)
+    endif()
 endif()
 
 set_property(TARGET NativeEngine PROPERTY FOLDER Plugins)

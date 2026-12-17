@@ -52,9 +52,11 @@ namespace bgfx
 #include <vector>
 
 #ifdef BABYLON_NATIVE_NATIVEENGINE_TEST_HOOKS
-#include <atomic>
 #include <chrono>
-#include <thread>
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <mutex>
 #endif
 namespace Babylon
 {
@@ -120,11 +122,13 @@ namespace Babylon
             X16 = 16,
         };
 
-        float PointSampleHeight(const Graphics::Texture& texture)
+        float ComputePointSampleHeight(const Graphics::Texture& texture, uint32_t samplerFlags, uint8_t samplerMaxLod)
         {
-            const auto filters = texture.SamplerFlags() & (BGFX_SAMPLER_MIN_MASK | BGFX_SAMPLER_MAG_MASK);
+            const auto filters = samplerFlags & (BGFX_SAMPLER_MIN_MASK | BGFX_SAMPLER_MAG_MASK);
             return filters == (BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT) &&
-                (!texture.HasMips() || texture.SamplerMaxLod() == 0) ? static_cast<float>(texture.Height()) : 0.0f;
+                           (!texture.HasMips() || samplerMaxLod == 0)
+                       ? static_cast<float>(texture.Height())
+                       : 0.0f;
         }
 
         uint32_t ReadUnsignedInteger(const Napi::Value& value, const char* name, uint32_t maximum, uint32_t minimum = 0, bool truncate = false)
@@ -299,19 +303,47 @@ namespace Babylon
             uint32_t alpha{0};
             switch (format)
             {
-                case bgfx::TextureFormat::RGBA8: componentBytes = sizeof(uint8_t); alpha = UINT8_MAX; break;
-                case bgfx::TextureFormat::RGBA8S: componentBytes = sizeof(int8_t); alpha = INT8_MAX; break;
+                case bgfx::TextureFormat::RGBA8:
+                    componentBytes = sizeof(uint8_t);
+                    alpha = UINT8_MAX;
+                    break;
+                case bgfx::TextureFormat::RGBA8S:
+                    componentBytes = sizeof(int8_t);
+                    alpha = INT8_MAX;
+                    break;
                 case bgfx::TextureFormat::RGBA8I:
-                case bgfx::TextureFormat::RGBA8U: componentBytes = sizeof(uint8_t); alpha = 1; break;
-                case bgfx::TextureFormat::RGBA16: componentBytes = sizeof(uint16_t); alpha = UINT16_MAX; break;
-                case bgfx::TextureFormat::RGBA16S: componentBytes = sizeof(int16_t); alpha = INT16_MAX; break;
-                case bgfx::TextureFormat::RGBA16F: componentBytes = sizeof(uint16_t); alpha = HALF_FLOAT_ONE_BITS; break;
+                case bgfx::TextureFormat::RGBA8U:
+                    componentBytes = sizeof(uint8_t);
+                    alpha = 1;
+                    break;
+                case bgfx::TextureFormat::RGBA16:
+                    componentBytes = sizeof(uint16_t);
+                    alpha = UINT16_MAX;
+                    break;
+                case bgfx::TextureFormat::RGBA16S:
+                    componentBytes = sizeof(int16_t);
+                    alpha = INT16_MAX;
+                    break;
+                case bgfx::TextureFormat::RGBA16F:
+                    componentBytes = sizeof(uint16_t);
+                    alpha = HALF_FLOAT_ONE_BITS;
+                    break;
                 case bgfx::TextureFormat::RGBA16I:
-                case bgfx::TextureFormat::RGBA16U: componentBytes = sizeof(uint16_t); alpha = 1; break;
-                case bgfx::TextureFormat::RGBA32F: componentBytes = sizeof(float); alpha = FLOAT_ONE_BITS; break;
+                case bgfx::TextureFormat::RGBA16U:
+                    componentBytes = sizeof(uint16_t);
+                    alpha = 1;
+                    break;
+                case bgfx::TextureFormat::RGBA32F:
+                    componentBytes = sizeof(float);
+                    alpha = FLOAT_ONE_BITS;
+                    break;
                 case bgfx::TextureFormat::RGBA32I:
-                case bgfx::TextureFormat::RGBA32U: componentBytes = sizeof(uint32_t); alpha = 1; break;
-                default: return {};
+                case bgfx::TextureFormat::RGBA32U:
+                    componentBytes = sizeof(uint32_t);
+                    alpha = 1;
+                    break;
+                default:
+                    return {};
             }
 
             if (texelCount == 0 || data.size() != texelCount * RGB_COMPONENT_COUNT * componentBytes || texelCount * RGBA_COMPONENT_COUNT * componentBytes != requiredSize)
@@ -535,6 +567,12 @@ namespace Babylon
                 throw std::runtime_error{"Failed to parse image."};
             }
 
+            image = Graphics::Require2DImage(image);
+            if (image == nullptr)
+            {
+                throw std::runtime_error{"Image is not a single 2D image."};
+            }
+
             image = Graphics::NormalizePngImage(allocator, image);
             if (image == nullptr)
             {
@@ -542,11 +580,6 @@ namespace Babylon
             }
 
             assert(image->m_offset == 0);
-            // bimg encodes "not a volume texture" as zero depth, so a 2D image reports
-            // m_depth == 0 rather than 1. Use isVolume rather than comparing m_depth.
-            assert(!bimg::isVolume(*image));
-            assert(image->m_numLayers == 1);
-            assert(!image->m_cubeMap);
 
             if (authoredMipCount != nullptr)
             {
@@ -1285,8 +1318,7 @@ namespace Babylon
 
         constexpr bool RequiresPrimitiveExpansion(uint32_t fillMode)
         {
-            return fillMode == static_cast<uint32_t>(PrimitiveModeExpansion::Mode::LineLoop)
-                || fillMode == static_cast<uint32_t>(PrimitiveModeExpansion::Mode::TriangleFan);
+            return fillMode == static_cast<uint32_t>(PrimitiveModeExpansion::Mode::LineLoop) || fillMode == static_cast<uint32_t>(PrimitiveModeExpansion::Mode::TriangleFan);
         }
 
         using CommandFunctionPointerT = void (NativeEngine::*)(NativeDataStream::Reader&);
@@ -1581,13 +1613,15 @@ namespace Babylon
                 InstanceValue("supportsPrimitiveModeExpansion", Napi::Boolean::From(env, true)),
                 // bgfx resolves multisampled render targets into mipmapped storage before generating mips.
                 InstanceValue("supportsMultisampledMipmaps", Napi::Boolean::From(env, true)),
-                InstanceValue("supportsDynamicTextureMipMaps", Napi::Boolean::From(env,
-                    0 != (bgfx::getCaps()->formats[bgfx::TextureFormat::RGBA8] & BGFX_CAPS_FORMAT_TEXTURE_MIP_AUTOGEN))),
+                InstanceValue("supportsDynamicTextureMipMaps", Napi::Boolean::From(env, 0 != (bgfx::getCaps()->formats[bgfx::TextureFormat::RGBA8] & BGFX_CAPS_FORMAT_TEXTURE_MIP_AUTOGEN))),
                 // There is no navigator.userAgent to sniff, so report mobile hosts explicitly.
                 InstanceValue("isMobile", Napi::Boolean::From(env, BX_PLATFORM_ANDROID || BX_PLATFORM_IOS)),
                 InstanceMethod("dispose", &NativeEngine::Dispose),
 #ifdef BABYLON_NATIVE_NATIVEENGINE_TEST_HOOKS
                 InstanceMethod("_disposeDrainTestSchedule", &NativeEngine::DisposeDrainTestSchedule),
+#ifdef BABYLON_NATIVE_NATIVEENGINE_NAPI_REMOVE_WRAP_TEST_HOOK
+                InstanceMethod("_textureContinuationTestArm", &NativeEngine::TextureContinuationTestArm),
+#endif
 #endif
 
                 InstanceMethod("requestAnimationFrame", &NativeEngine::RequestAnimationFrame),
@@ -1648,7 +1682,6 @@ namespace Babylon
                 InstanceMethod("setRenderResetCallback", &NativeEngine::SetRenderResetCallback),
                 InstanceMethod("setDeviceLostCallback", &NativeEngine::SetRenderResetCallback),
 
-
             });
 
         JsRuntime::NativeObject::GetFromJavaScript(env).Set(JS_CONSTRUCTOR_NAME, func);
@@ -1678,6 +1711,54 @@ namespace Babylon
         }
     }
 
+#ifdef BABYLON_NATIVE_NATIVEENGINE_TEST_HOOKS
+    // Test-only state for _disposeDrainTestSchedule. The scheduled task stays in flight until the
+    // test releases it, and Dispose on the scheduling engine records when its drain starts and returns.
+    struct DisposeDrainTestState
+    {
+        std::mutex Mutex{};
+        std::condition_variable Condition{};
+        const NativeEngine* Engine{};
+        bool TaskStarted{};
+        bool TaskReleased{};
+        bool TaskFinished{};
+        bool DisposeStarted{};
+        bool DisposeReturned{};
+        bool TaskFinishedBeforeDisposeReturned{};
+#ifdef BABYLON_NATIVE_NATIVEENGINE_NAPI_REMOVE_WRAP_TEST_HOOK
+        const arcana::cancellation_source* TextureCancellationSource{};
+        bool TextureContinuationArmed{};
+        bool TextureContinuationStarted{};
+        bool TextureContinuationReleased{};
+        bool TextureContinuationDispatched{};
+#endif
+    };
+
+    static DisposeDrainTestState& GetDisposeDrainTestState()
+    {
+        static DisposeDrainTestState state{};
+        return state;
+    }
+
+    template<typename PredicateT>
+    static bool WaitForDisposeDrainTestState(uint32_t timeoutMilliseconds, PredicateT predicate)
+    {
+        auto& state = GetDisposeDrainTestState();
+        std::unique_lock lock{state.Mutex};
+        return state.Condition.wait_for(lock, std::chrono::milliseconds{timeoutMilliseconds}, [&state, &predicate]() { return predicate(state); });
+    }
+
+    static void UpdateDisposeDrainTestState(const std::function<void(DisposeDrainTestState&)>& update)
+    {
+        auto& state = GetDisposeDrainTestState();
+        {
+            std::scoped_lock lock{state.Mutex};
+            update(state);
+        }
+        state.Condition.notify_all();
+    }
+#endif
+
     NativeEngine::~NativeEngine()
     {
         Dispose();
@@ -1689,9 +1770,27 @@ namespace Babylon
 
         m_cancellationSource->cancel();
 
+#ifdef BABYLON_NATIVE_NATIVEENGINE_TEST_HOOKS
+        bool disposeDrainTestEngine{};
+        UpdateDisposeDrainTestState([this, &disposeDrainTestEngine](DisposeDrainTestState& state) {
+            disposeDrainTestEngine = state.Engine == this;
+            state.DisposeStarted = state.DisposeStarted || disposeDrainTestEngine;
+        });
+#endif
+
         // Cancellation doesn't stop work already running on a threadpool thread, so wait for
         // any in-flight graphics tasks to finish before teardown frees the resources they use.
         m_asyncTaskTracker->Wait();
+
+#ifdef BABYLON_NATIVE_NATIVEENGINE_TEST_HOOKS
+        if (disposeDrainTestEngine)
+        {
+            UpdateDisposeDrainTestState([](DisposeDrainTestState& state) {
+                state.Engine = nullptr;
+                state.DisposeReturned = true;
+            });
+        }
+#endif
     }
 
     NativeEngine::AsyncTaskTracker::Scope::Scope(std::shared_ptr<AsyncTaskTracker> tracker)
@@ -2104,6 +2203,17 @@ void main() {
             program->SetSources(vertexSource, fragmentSource);
         }
 
+        struct JavaScriptState final
+        {
+            decltype(Napi::Persistent(jsProgram)) Program;
+            Napi::FunctionReference OnSuccess;
+            Napi::FunctionReference OnError;
+        };
+        auto jsState{std::make_unique<JavaScriptState>(JavaScriptState{
+            Napi::Persistent(jsProgram),
+            Napi::Persistent(onSuccess),
+            Napi::Persistent(onError)})};
+
         arcana::make_task(arcana::threadpool_scheduler, *m_cancellationSource,
             [this, vertexSource = std::move(vertexSource), fragmentSource = std::move(fragmentSource), varyings = std::move(varyings), program, cancellationSource{m_cancellationSource}, asyncTaskScope{TrackAsyncTask()}]() {
                 // DeleteProgram can win while this worker is queued; avoid compiling an unusable program.
@@ -2120,26 +2230,32 @@ void main() {
                     program->Initialize(m_shaderProvider.Get(vertexSource, fragmentSource));
                 }
             })
-            .then(m_runtimeScheduler, *m_cancellationSource, [program, jsProgramRef{Napi::Persistent(jsProgram)}, onSuccessRef{Napi::Persistent(onSuccess)}, onErrorRef{Napi::Persistent(onError)}, cancellationSource{m_cancellationSource}](const arcana::expected<void, std::exception_ptr>& result) {
-                // Covers deletions that have already been submitted: Babylon.js sends COMMAND_DELETEPROGRAM
-                // through the command buffer, so a deletion still pending submission is not visible here and
-                // onSuccess fires as before (harmless, the effect is disposed). Once deletion is visible, the
-                // callbacks are intentionally never called, so nothing waiting on the pipeline (onCompiled,
-                // whenCompiledAsync) resolves. This matches WebGL, where _isRenderingStateCompiled
-                // (thinEngine.functions.ts) returns early on _isDisposed. Reporting an error instead would make
-                // Babylon.js treat disposal as a compile failure, logging and recompiling fallbacks.
-                if (program->IsDisposed())
-                {
-                    return;
-                }
-                if (result.has_error())
-                {
-                    onErrorRef.Call({Napi::Error::New(onErrorRef.Env(), result.error()).Value()});
-                }
-                else
-                {
-                    onSuccessRef.Call({});
-                }
+            .then(arcana::inline_scheduler, arcana::cancellation::none(), [runtimeScheduler{m_runtimeScheduler}, program, jsState{std::move(jsState)}, cancellationSource{m_cancellationSource}](arcana::expected<void, std::exception_ptr> result) mutable {
+                runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [program, cancellationSource{std::move(cancellationSource)}, result{std::move(result)}](JavaScriptState& jsState) mutable {
+                    // Covers deletions that have already been submitted: Babylon.js sends COMMAND_DELETEPROGRAM
+                    // through the command buffer, so a deletion still pending submission is not visible here and
+                    // onSuccess fires as before (harmless, the effect is disposed). Once deletion is visible, the
+                    // callbacks are intentionally never called, so nothing waiting on the pipeline (onCompiled,
+                    // whenCompiledAsync) resolves. This matches WebGL, where _isRenderingStateCompiled
+                    // (thinEngine.functions.ts) returns early on _isDisposed. Reporting an error instead would make
+                    // Babylon.js treat disposal as a compile failure, logging and recompiling fallbacks.
+                    if (program->IsDisposed())
+                    {
+                        return;
+                    }
+                    if (cancellationSource->cancelled())
+                    {
+                        return;
+                    }
+                    if (result.has_error())
+                    {
+                        jsState.OnError.Call({Napi::Error::New(jsState.OnError.Env(), result.error()).Value()});
+                    }
+                    else
+                    {
+                        jsState.OnSuccess.Call({});
+                    }
+                });
             });
 
         return jsProgram;
@@ -2528,7 +2644,8 @@ void main() {
         const uint16_t textureDepth = is3D ? (numLayers > 0 ? numLayers : 1) : 0;
         const uint16_t textureLayers = (isCube || is3D) ? 1 : (numLayers > 0 ? numLayers : 1);
         auto createFlags = (!isCube && !is3D) || (is3D && textureDepth == 1 && renderTarget)
-            ? flags | BGFX_TEXTURE_BLIT_DST : flags;
+                               ? flags | BGFX_TEXTURE_BLIT_DST
+                               : flags;
         const uint16_t physicalDepth = is3D ? std::max(MINIMUM_3D_TEXTURE_LAYER_COUNT, textureDepth) : 0;
         if ((createFlags & BGFX_TEXTURE_MSAA_SAMPLE) != 0 && textureLayers == 1 &&
             !bgfx::isTextureValid(physicalDepth, isCube, textureLayers, format, createFlags) &&
@@ -2597,6 +2714,16 @@ void main() {
         const auto onError = info[6].As<Napi::Function>();
 
         const auto dataSpan = gsl::make_span(static_cast<uint8_t*>(data.ArrayBuffer().Data()) + data.ByteOffset(), data.ByteLength());
+        struct JavaScriptState final
+        {
+            decltype(Napi::Persistent(data)) Data;
+            Napi::FunctionReference OnSuccess;
+            Napi::FunctionReference OnError;
+        };
+        auto jsState{std::make_unique<JavaScriptState>(JavaScriptState{
+            Napi::Persistent(data),
+            Napi::Persistent(onSuccess),
+            Napi::Persistent(onError)})};
 
         arcana::make_task(arcana::threadpool_scheduler, *m_cancellationSource,
             [dataSpan, generateMips, invertY, srgb, texture, cancellationSource{m_cancellationSource}, asyncTaskScope{TrackAsyncTask()}]() {
@@ -2615,15 +2742,37 @@ void main() {
                 }
                 LoadTextureFromImage(texture, image, srgb);
             })
-            .then(m_runtimeScheduler, *m_cancellationSource, [dataRef{Napi::Persistent(data)}, onSuccessRef{Napi::Persistent(onSuccess)}, onErrorRef{Napi::Persistent(onError)}, cancellationSource{m_cancellationSource}](arcana::expected<void, std::exception_ptr> result) {
-                if (result.has_error())
+            .then(arcana::inline_scheduler, arcana::cancellation::none(), [runtimeScheduler{m_runtimeScheduler}, jsState{std::move(jsState)}, cancellationSource{m_cancellationSource}](arcana::expected<void, std::exception_ptr> result) mutable {
+#ifdef BABYLON_NATIVE_NATIVEENGINE_NAPI_REMOVE_WRAP_TEST_HOOK
+                bool gateContinuation{};
                 {
-                    onErrorRef.Call({});
+                    auto& state = GetDisposeDrainTestState();
+                    std::scoped_lock lock{state.Mutex};
+                    gateContinuation = state.TextureCancellationSource == cancellationSource.get() && state.TextureContinuationArmed;
                 }
-                else
+                if (gateContinuation)
                 {
-                    onSuccessRef.Call({});
+                    UpdateDisposeDrainTestState([](DisposeDrainTestState& state) { state.TextureContinuationStarted = true; });
+                    WaitForDisposeDrainTestState(30000, [](const DisposeDrainTestState& state) { return state.TextureContinuationReleased; });
                 }
+#endif
+                runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [cancellationSource{std::move(cancellationSource)}, result{std::move(result)}](JavaScriptState& jsState) mutable {
+#ifdef BABYLON_NATIVE_NATIVEENGINE_NAPI_REMOVE_WRAP_TEST_HOOK
+                    UpdateDisposeDrainTestState([](DisposeDrainTestState& state) { state.TextureContinuationDispatched = true; });
+#endif
+                    if (cancellationSource->cancelled())
+                    {
+                        return;
+                    }
+                    if (result.has_error())
+                    {
+                        jsState.OnError.Call({});
+                    }
+                    else
+                    {
+                        jsState.OnSuccess.Call({});
+                    }
+                });
             });
 #endif
     }
@@ -3109,33 +3258,47 @@ void main() {
             const auto typedArray{data[0u].As<Napi::TypedArray>()};
             const auto dataSpan{gsl::make_span(static_cast<uint8_t*>(typedArray.ArrayBuffer().Data()) + typedArray.ByteOffset(), typedArray.ByteLength())};
             auto dataRef{Napi::Persistent(typedArray)};
+            struct JavaScriptState final
+            {
+                decltype(dataRef) Data;
+                Napi::FunctionReference OnSuccess;
+                Napi::FunctionReference OnError;
+            };
+            auto jsState{std::make_unique<JavaScriptState>(JavaScriptState{
+                std::move(dataRef),
+                Napi::Persistent(onSuccess),
+                Napi::Persistent(onError)})};
             arcana::make_task(arcana::threadpool_scheduler, *m_cancellationSource, [dataSpan]() {
                 return ParseCubeImage(Graphics::DeviceContext::GetDefaultAllocator(), dataSpan);
-            })
-                .then(arcana::inline_scheduler, *m_cancellationSource, [texture, srgb, cancellationSource{m_cancellationSource}](bimg::ImageContainer* image) {
-                    // Compute the spherical harmonics from the decoded top mip before the upload
-                    // hands the container's memory to bgfx.
-                    auto sphericalPolynomial = ComputeCubeSphericalPolynomial(Graphics::DeviceContext::GetDefaultAllocator(), image);
-                    LoadCubeTextureFromContainer(texture, image, srgb);
-                    return sphericalPolynomial;
-                })
-                .then(m_runtimeScheduler, *m_cancellationSource, [dataRef{std::move(dataRef)}, onSuccessRef{Napi::Persistent(onSuccess)}, onErrorRef{Napi::Persistent(onError)}, cancellationSource{m_cancellationSource}](arcana::expected<std::array<float, SPHERICAL_POLYNOMIAL_VALUE_COUNT>, std::exception_ptr> result) {
+            }).then(arcana::inline_scheduler, *m_cancellationSource, [texture, srgb, cancellationSource{m_cancellationSource}](bimg::ImageContainer* image) {
+                  // Compute the spherical harmonics from the decoded top mip before the upload
+                  // hands the container's memory to bgfx.
+                  auto sphericalPolynomial = ComputeCubeSphericalPolynomial(Graphics::DeviceContext::GetDefaultAllocator(), image);
+                  LoadCubeTextureFromContainer(texture, image, srgb);
+                  return sphericalPolynomial;
+              }).then(arcana::inline_scheduler, arcana::cancellation::none(), [runtimeScheduler{m_runtimeScheduler}, jsState{std::move(jsState)}, cancellationSource{m_cancellationSource}](arcana::expected<std::array<float, SPHERICAL_POLYNOMIAL_VALUE_COUNT>, std::exception_ptr> result) mutable {
+                runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [cancellationSource{std::move(cancellationSource)}, result{std::move(result)}](JavaScriptState& jsState) mutable {
+                    if (cancellationSource->cancelled())
+                    {
+                        return;
+                    }
                     if (result.has_error())
                     {
-                        onErrorRef.Call({});
+                        jsState.OnError.Call({});
                     }
                     else
                     {
                         const auto& sphericalPolynomial{result.value()};
-                        auto array{Napi::Float32Array::New(onSuccessRef.Env(), sphericalPolynomial.size())};
+                        auto array{Napi::Float32Array::New(jsState.OnSuccess.Env(), sphericalPolynomial.size())};
                         float* dst{array.Data()};
                         for (size_t i = 0; i < sphericalPolynomial.size(); ++i)
                         {
                             dst[i] = sphericalPolynomial[i];
                         }
-                        onSuccessRef.Call({array});
+                        jsState.OnSuccess.Call({array});
                     }
                 });
+            });
             return;
         }
 
@@ -3154,19 +3317,35 @@ void main() {
             });
         }
 
+        struct JavaScriptState final
+        {
+            decltype(dataRefs) Data;
+            Napi::FunctionReference OnSuccess;
+            Napi::FunctionReference OnError;
+        };
+        auto jsState{std::make_unique<JavaScriptState>(JavaScriptState{
+            std::move(dataRefs),
+            Napi::Persistent(onSuccess),
+            Napi::Persistent(onError)})};
         arcana::when_all(gsl::make_span(tasks))
             .then(arcana::inline_scheduler, *m_cancellationSource, [texture, srgb, cancellationSource{m_cancellationSource}, asyncTaskScope{TrackAsyncTask()}](std::vector<bimg::ImageContainer*> images) {
                 LoadCubeTextureFromImages(texture, images, srgb);
             })
-            .then(m_runtimeScheduler, *m_cancellationSource, [dataRefs{std::move(dataRefs)}, onSuccessRef{Napi::Persistent(onSuccess)}, onErrorRef{Napi::Persistent(onError)}, cancellationSource{m_cancellationSource}](arcana::expected<void, std::exception_ptr> result) {
-                if (result.has_error())
-                {
-                    onErrorRef.Call({});
-                }
-                else
-                {
-                    onSuccessRef.Call({});
-                }
+            .then(arcana::inline_scheduler, arcana::cancellation::none(), [runtimeScheduler{m_runtimeScheduler}, jsState{std::move(jsState)}, cancellationSource{m_cancellationSource}](arcana::expected<void, std::exception_ptr> result) mutable {
+                runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [cancellationSource{std::move(cancellationSource)}, result{std::move(result)}](JavaScriptState& jsState) mutable {
+                    if (cancellationSource->cancelled())
+                    {
+                        return;
+                    }
+                    if (result.has_error())
+                    {
+                        jsState.OnError.Call({});
+                    }
+                    else
+                    {
+                        jsState.OnSuccess.Call({});
+                    }
+                });
             });
 #endif
     }
@@ -3203,19 +3382,35 @@ void main() {
             }
         }
 
+        struct JavaScriptState final
+        {
+            decltype(dataRefs) Data;
+            Napi::FunctionReference OnSuccess;
+            Napi::FunctionReference OnError;
+        };
+        auto jsState{std::make_unique<JavaScriptState>(JavaScriptState{
+            std::move(dataRefs),
+            Napi::Persistent(onSuccess),
+            Napi::Persistent(onError)})};
         arcana::when_all(gsl::make_span(tasks))
             .then(arcana::inline_scheduler, *m_cancellationSource, [texture, srgb, cancellationSource{m_cancellationSource}, asyncTaskScope{TrackAsyncTask()}](std::vector<bimg::ImageContainer*> images) {
                 LoadCubeTextureFromImages(texture, images, srgb);
             })
-            .then(m_runtimeScheduler, *m_cancellationSource, [dataRefs{std::move(dataRefs)}, onSuccessRef{Napi::Persistent(onSuccess)}, onErrorRef{Napi::Persistent(onError)}, cancellationSource{m_cancellationSource}](arcana::expected<void, std::exception_ptr> result) {
-                if (result.has_error())
-                {
-                    onErrorRef.Call({});
-                }
-                else
-                {
-                    onSuccessRef.Call({});
-                }
+            .then(arcana::inline_scheduler, arcana::cancellation::none(), [runtimeScheduler{m_runtimeScheduler}, jsState{std::move(jsState)}, cancellationSource{m_cancellationSource}](arcana::expected<void, std::exception_ptr> result) mutable {
+                runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [cancellationSource{std::move(cancellationSource)}, result{std::move(result)}](JavaScriptState& jsState) mutable {
+                    if (cancellationSource->cancelled())
+                    {
+                        return;
+                    }
+                    if (result.has_error())
+                    {
+                        jsState.OnError.Call({});
+                    }
+                    else
+                    {
+                        jsState.OnSuccess.Call({});
+                    }
+                });
             });
 #endif
     }
@@ -3352,14 +3547,23 @@ void main() {
         const UniformInfo* uniformInfo = data.ReadPointer<UniformInfo>();
         const Graphics::Texture* texture = data.ReadPointer<Graphics::Texture>();
 
+        if ((texture->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY) != 0)
+        {
+            m_boundTextures.erase(uniformInfo->Stage);
+            m_boundExternalTextureStages.reset(uniformInfo->Stage);
+            throw std::runtime_error{"Cannot sample a render-target-only texture"};
+        }
+
         BoundTexture bound{};
         bound.Texture = texture->Handle();
         bound.Flags = texture->SamplerFlags();
         bound.FirstLayer = texture->ViewNumLayers() != 0 ? texture->ViewFirstLayer() : 0;
         bound.NumLayers = texture->ViewNumLayers() != 0 ? texture->ViewNumLayers() : UINT16_MAX;
         bound.MaxLod = texture->SamplerMaxLod();
-        bound.PointSampleHeight = PointSampleHeight(*texture);
+        bound.PointSampleHeight = ComputePointSampleHeight(*texture, bound.Flags, bound.MaxLod);
+        bound.ExternalBinding = texture->GetExternalBinding();
         m_boundTextures[uniformInfo->Stage] = bound;
+        m_boundExternalTextureStages.set(uniformInfo->Stage, bound.ExternalBinding != nullptr);
     }
 
     void NativeEngine::UnsetTexture(NativeDataStream::Reader& data)
@@ -3367,11 +3571,43 @@ void main() {
         const UniformInfo* uniformInfo = data.ReadPointer<UniformInfo>();
 
         m_boundTextures.erase(uniformInfo->Stage);
+        m_boundExternalTextureStages.reset(uniformInfo->Stage);
     }
 
     void NativeEngine::DiscardAllTextures(NativeDataStream::Reader&)
     {
         m_boundTextures.clear();
+        m_boundExternalTextureStages.reset();
+    }
+
+    float NativeEngine::BoundTexture::GetPointSampleHeight() const
+    {
+        if (!ExternalBinding)
+        {
+            return PointSampleHeight;
+        }
+        const auto* current = ExternalBinding->Value;
+        return current != nullptr ? ComputePointSampleHeight(*current, Flags, MaxLod) : 0.0f;
+    }
+
+    void NativeEngine::ValidateBoundTextures() const
+    {
+        if (m_boundExternalTextureStages.none() || m_currentProgram == nullptr)
+        {
+            return;
+        }
+        for (const auto& [stage, sampler] : m_currentProgram->SamplerUniforms())
+        {
+            const auto texture = m_boundTextures.find(stage);
+            if (texture != m_boundTextures.end() && texture->second.ExternalBinding)
+            {
+                const auto* current = texture->second.ExternalBinding->Value;
+                if (current != nullptr && (current->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY) != 0)
+                {
+                    throw std::runtime_error{"Cannot sample a render-target-only texture"};
+                }
+            }
+        }
     }
 
     void NativeEngine::ApplyBoundTextures(bgfx::Encoder* encoder)
@@ -3385,8 +3621,22 @@ void main() {
                 continue;
             }
             const auto& bound = texture->second;
-            encoder->setTexture(stage, sampler, bound.Texture,
-                bound.FirstLayer, bound.NumLayers, 0, UINT8_MAX, bound.Flags, 0, bound.MaxLod);
+            if (bound.ExternalBinding)
+            {
+                const auto* current = bound.ExternalBinding->Value;
+                if (current == nullptr)
+                {
+                    encoder->setTexture(stage, sampler, BGFX_INVALID_HANDLE);
+                    continue;
+                }
+                encoder->setTexture(stage, sampler, current->Handle(),
+                    current->ViewNumLayers() != 0 ? current->ViewFirstLayer() : 0,
+                    current->ViewNumLayers() != 0 ? current->ViewNumLayers() : UINT16_MAX,
+                    0, UINT8_MAX, bound.Flags, 0, bound.MaxLod);
+                continue;
+            }
+            encoder->setTexture(stage, sampler, bound.Texture, bound.FirstLayer, bound.NumLayers,
+                0, UINT8_MAX, bound.Flags, 0, bound.MaxLod);
         }
     }
 
@@ -3405,7 +3655,22 @@ void main() {
         // Deleting a bound WebGL texture unbinds it.
         for (auto it = m_boundTextures.begin(); it != m_boundTextures.end();)
         {
-            it = it->second.Texture.idx == texture->Handle().idx ? m_boundTextures.erase(it) : std::next(it);
+            const auto& bound = it->second;
+            const auto* current = bound.ExternalBinding ? bound.ExternalBinding->Value : nullptr;
+            const auto handle = bound.ExternalBinding
+                                    ? (current != nullptr ? current->Handle() : bgfx::TextureHandle{bgfx::kInvalidHandle})
+                                    : bound.Texture;
+            const bool sameExternal = bound.ExternalBinding && bound.ExternalBinding == texture->GetExternalBinding();
+            const bool sameHandle = bgfx::isValid(handle) && handle.idx == texture->Handle().idx;
+            if (sameExternal || sameHandle)
+            {
+                m_boundExternalTextureStages.reset(it->first);
+                it = m_boundTextures.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
         }
         m_deviceContext.RemoveTexture(texture->Handle());
         texture->Dispose();
@@ -3607,6 +3872,16 @@ void main() {
 
             // Allocate a buffer to store the source pixel data.
             std::vector<uint8_t> textureBuffer(sourceTextureInfo.storageSize);
+            struct JavaScriptState final
+            {
+                Napi::Env Env;
+                decltype(Napi::Persistent(buffer)) Buffer;
+                Napi::Promise::Deferred Deferred;
+            };
+            auto jsState{std::make_unique<JavaScriptState>(JavaScriptState{
+                Env(),
+                Napi::Persistent(buffer),
+                deferred})};
 
             // Read the source texture (async — completes after bgfx::frame).
             m_deviceContext.ReadTextureAsync(sourceTextureHandle, textureBuffer, mipLevel)
@@ -3632,26 +3907,35 @@ void main() {
                     }
                     return textureBuffer;
                 })
-                .then(m_runtimeScheduler, *m_cancellationSource, [this, bufferRef{Napi::Persistent(buffer)}, bufferOffset, deferred, tempTexture, sourceTextureHandle](std::vector<uint8_t> textureBuffer) mutable {
-                    assert(bufferRef.Value().ByteLength() - bufferOffset >= textureBuffer.size());
-                    uint8_t* buf{static_cast<uint8_t*>(bufferRef.Value().Data())};
-                    std::memcpy(buf + bufferOffset, textureBuffer.data(), textureBuffer.size());
-                    if (*tempTexture && !m_cancellationSource->cancelled())
-                    {
-                        bgfx::destroy(sourceTextureHandle);
-                        *tempTexture = false;
-                    }
-                    deferred.Resolve(bufferRef.Value());
-                })
-                .then(m_runtimeScheduler, arcana::cancellation::none(), [this, deferred, tempTexture, sourceTextureHandle](const arcana::expected<void, std::exception_ptr>& result) {
-                    if (*tempTexture && !m_cancellationSource->cancelled())
-                    {
-                        bgfx::destroy(sourceTextureHandle);
-                    }
-                    if (result.has_error())
-                    {
-                        deferred.Reject(Napi::Error::New(Env(), result.error()).Value());
-                    }
+                .then(arcana::inline_scheduler, arcana::cancellation::none(), [runtimeScheduler{m_runtimeScheduler}, jsState{std::move(jsState)}, bufferOffset, tempTexture, sourceTextureHandle, cancellationSource{m_cancellationSource}](arcana::expected<std::vector<uint8_t>, std::exception_ptr> result) mutable {
+                    runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [bufferOffset, tempTexture, sourceTextureHandle, cancellationSource{std::move(cancellationSource)}, result{std::move(result)}](JavaScriptState& jsState) mutable {
+                        try
+                        {
+                            if (*tempTexture && !cancellationSource->cancelled())
+                            {
+                                bgfx::destroy(sourceTextureHandle);
+                                *tempTexture = false;
+                            }
+                            if (cancellationSource->cancelled())
+                            {
+                                throw std::runtime_error{"NativeEngine was disposed before texture readback completed."};
+                            }
+                            if (result.has_error())
+                            {
+                                std::rethrow_exception(result.error());
+                            }
+
+                            const auto& textureBuffer{result.value()};
+                            assert(jsState.Buffer.Value().ByteLength() - bufferOffset >= textureBuffer.size());
+                            uint8_t* buf{static_cast<uint8_t*>(jsState.Buffer.Value().Data())};
+                            std::memcpy(buf + bufferOffset, textureBuffer.data(), textureBuffer.size());
+                            jsState.Deferred.Resolve(jsState.Buffer.Value());
+                        }
+                        catch (...)
+                        {
+                            jsState.Deferred.Reject(Napi::Error::New(jsState.Env, std::current_exception()).Value());
+                        }
+                    });
                 });
         }
 
@@ -3672,8 +3956,9 @@ void main() {
         {
             throw Napi::Error::New(info.Env(), "Multisampled cube render targets are not supported");
         }
-        const uint16_t maxLayer = texture == nullptr ? 0 : isCube ? LAST_CUBE_FACE :
-            texture->Is3D() ? texture->Depth() - 1 : texture->NumLayers() - 1;
+        const uint16_t maxLayer = texture == nullptr ? 0 : isCube        ? LAST_CUBE_FACE
+                                                       : texture->Is3D() ? texture->Depth() - 1
+                                                                         : texture->NumLayers() - 1;
         if (!std::isfinite(layer) || layer != std::floor(layer) || layer < 0 || layer > maxLayer)
         {
             throw Napi::RangeError::New(info.Env(), isCube
@@ -3824,8 +4109,8 @@ void main() {
                 continue;
             }
 
-            const auto layers = texture->IsCube() ? CUBE_FACE_COUNT : texture->Is3D()
-                ? std::max(1, texture->Depth() >> mip) : texture->NumLayers();
+            const auto layers = texture->IsCube() ? CUBE_FACE_COUNT : texture->Is3D() ? std::max(1, texture->Depth() >> mip)
+                                                                                      : texture->NumLayers();
             if (attachmentLayer >= layers)
             {
                 throw Napi::RangeError::New(env, "Frame buffer layer must be an integer within the texture");
@@ -3835,12 +4120,18 @@ void main() {
                 depthOneVolumeAttachmentMask |= static_cast<uint8_t>(1 << numAttachments);
             }
 
+            if (mip == 0 && autoGenerateMips && texture->HasMips() &&
+                (texture->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY) != 0)
+            {
+                throw Napi::Error::New(env, "Cannot generate mipmaps for a render-target-only texture");
+            }
+
             // Auto-generation requires format support and a base-mip attachment.
             // Never regenerate explicitly authored chains: resolving mip 0 would overwrite higher levels.
-            const bool autoGenMips = (mip == 0) && autoGenerateMips && (0 != (caps->formats[texture->Format()] & BGFX_CAPS_FORMAT_TEXTURE_MIP_AUTOGEN));
-            attachments[numAttachments++].init(texture->Handle(), bgfx::Access::Write, attachmentLayer, 1, mip
-                , autoGenMips ? BGFX_ATTACHMENT_AUTO_GEN_MIPS : BGFX_ATTACHMENT_NONE
-                );
+            const bool autoGenMips = (mip == 0) && autoGenerateMips &&
+                                     (texture->Flags() & BGFX_TEXTURE_RT_WRITE_ONLY) == 0 &&
+                                     (0 != (caps->formats[texture->Format()] & BGFX_CAPS_FORMAT_TEXTURE_MIP_AUTOGEN));
+            attachments[numAttachments++].init(texture->Handle(), bgfx::Access::Write, attachmentLayer, 1, mip, autoGenMips ? BGFX_ATTACHMENT_AUTO_GEN_MIPS : BGFX_ATTACHMENT_NONE);
 
             const auto encoding = bx::EncodingType::Enum(bimg::getBlockInfo(bimg::TextureFormat::Enum(texture->Format())).encoding);
             if (encoding == bx::EncodingType::Int)
@@ -4142,6 +4433,7 @@ void main() {
         const uint32_t indexCount = data.ReadUint32();
         const uint32_t instanceCount = instanced ? data.ReadUint32() : 0;
 
+        ValidateBoundTextures();
         bgfx::Encoder* encoder = GetEncoder();
         // A pending back buffer reset clears the encoder, so run it before binding geometry.
         GetBoundFrameBuffer();
@@ -4201,6 +4493,7 @@ void main() {
         const uint32_t verticesCount = data.ReadUint32();
         const uint32_t instanceCount = instanced ? data.ReadUint32() : 0;
 
+        ValidateBoundTextures();
         bgfx::Encoder* encoder = GetEncoder();
         // A pending back buffer reset clears the encoder, so run it before binding geometry.
         GetBoundFrameBuffer();
@@ -4368,8 +4661,7 @@ void main() {
             auto self{info.This().As<Napi::Object>()};
             self.Set("data", info.Env().Undefined());
             self.Set("width", Napi::Value::From(info.Env(), 0));
-            self.Set("height", Napi::Value::From(info.Env(), 0));
-        }, "close"));
+            self.Set("height", Napi::Value::From(info.Env(), 0)); }, "close"));
 
         if (allocatedImage)
         {
@@ -4622,6 +4914,7 @@ void main() {
             return;
         }
 
+        ValidateBoundTextures();
         std::vector<VertexBuffer*> inputs;
         std::vector<uint32_t> inputStrides;
         const uint32_t inputCount = m_currentProgram->TransformFeedbackInputCount();
@@ -4672,7 +4965,8 @@ void main() {
         {
             const auto texture = m_boundTextures.find(stage);
             const float values[4]{
-                texture == m_boundTextures.end() ? 0.0f : texture->second.PointSampleHeight, 0.0f, 0.0f, 0.0f};
+                texture == m_boundTextures.end() ? 0.0f : texture->second.GetPointSampleHeight(),
+                0.0f, 0.0f, 0.0f};
             encoder->setUniform(uniform, values);
         }
         const float params[4]{static_cast<float>(count), static_cast<float>(first), 0.0f, 0.0f};
@@ -4782,7 +5076,8 @@ void main() {
         {
             const auto texture = m_boundTextures.find(stage);
             const float values[4]{
-                texture == m_boundTextures.end() ? 0.0f : texture->second.PointSampleHeight, 0.0f, 0.0f, 0.0f};
+                texture == m_boundTextures.end() ? 0.0f : texture->second.GetPointSampleHeight(),
+                0.0f, 0.0f, 0.0f};
             encoder->setUniform(uniform, values);
         }
 
@@ -4918,30 +5213,25 @@ void main() {
         // JS dispatch, protecting any follow-up bgfx work from concurrent bgfx::frame().
         arcana::make_task(m_deviceContext.FrameStartScheduler(), *m_cancellationSource, [this, cancellationSource{m_cancellationSource}]() {
             return arcana::make_task(
-				  m_runtimeScheduler
-				, *m_cancellationSource
-				, [this
-					, frameScope{std::make_shared<Graphics::FrameCompletionScope>(m_deviceContext.AcquireFrameCompletionScope())}
-					, cancellationSource{m_cancellationSource}
-				  ]()
-			{
-                m_requestAnimationFrameCallbacksScheduled = false;
+                m_runtimeScheduler, *m_cancellationSource, [this, frameScope{std::make_shared<Graphics::FrameCompletionScope>(m_deviceContext.AcquireFrameCompletionScope())}, cancellationSource{m_cancellationSource}]() {
+                    m_requestAnimationFrameCallbacksScheduled = false;
 
-                arcana::trace_region scheduleRegion{"NativeEngine::ScheduleRequestAnimationFrameCallbacks invoke JS callbacks"};
-                auto callbacks{std::move(m_requestAnimationFrameCallbacks)};
-                for (auto& callback : callbacks)
-                {
-                    callback.Value().Call({});
-                }
+                    arcana::trace_region scheduleRegion{"NativeEngine::ScheduleRequestAnimationFrameCallbacks invoke JS callbacks"};
+                    auto callbacks{std::move(m_requestAnimationFrameCallbacks)};
+                    for (auto& callback : callbacks)
+                    {
+                        callback.Value().Call({});
+                    }
 
-                // Release the last scope reference on the next dispatch cycle.
-                m_runtime.Dispatch([prevent_frame = frameScope](auto) {});
-            }).then(arcana::inline_scheduler, *m_cancellationSource, [this, cancellationSource{m_cancellationSource}](const arcana::expected<void, std::exception_ptr>& result) {
-                if (!cancellationSource->cancelled() && result.has_error())
-                {
-                    Napi::Error::New(Env(), result.error()).ThrowAsJavaScriptException();
-                }
-            });
+                    // Release the last scope reference on the next dispatch cycle.
+                    m_runtime.Dispatch([prevent_frame = frameScope](auto) {});
+                })
+                .then(arcana::inline_scheduler, *m_cancellationSource, [this, cancellationSource{m_cancellationSource}](const arcana::expected<void, std::exception_ptr>& result) {
+                    if (!cancellationSource->cancelled() && result.has_error())
+                    {
+                        Napi::Error::New(Env(), result.error()).ThrowAsJavaScriptException();
+                    }
+                });
         });
     }
 
@@ -4956,35 +5246,110 @@ void main() {
     }
 
 #ifdef BABYLON_NATIVE_NATIVEENGINE_TEST_HOOKS
-    static std::atomic<bool> s_disposeDrainTestTaskStarted{false};
-    static std::atomic<bool> s_disposeDrainTestTaskFinished{false};
-
     void NativeEngine::DisposeDrainTestSchedule(const Napi::CallbackInfo&)
     {
-        static constexpr auto TEST_TASK_DELAY = std::chrono::milliseconds{500};
-        s_disposeDrainTestTaskStarted = false;
-        s_disposeDrainTestTaskFinished = false;
+        // Bounds the gate so a failed test can't leave the task, and the drain waiting on it, stuck.
+        static constexpr uint32_t MAX_GATE_MILLISECONDS{30000};
+
+        UpdateDisposeDrainTestState([this](DisposeDrainTestState& state) {
+            state.Engine = this;
+            state.TaskStarted = false;
+            state.TaskReleased = false;
+            state.TaskFinished = false;
+            state.DisposeStarted = false;
+            state.DisposeReturned = false;
+            state.TaskFinishedBeforeDisposeReturned = false;
+        });
         arcana::make_task(arcana::threadpool_scheduler, *m_cancellationSource,
             [asyncTaskScope{TrackAsyncTask()}]() {
-                s_disposeDrainTestTaskStarted = true;
-                std::this_thread::sleep_for(TEST_TASK_DELAY);
-                s_disposeDrainTestTaskFinished = true;
+                UpdateDisposeDrainTestState([](DisposeDrainTestState& state) { state.TaskStarted = true; });
+                WaitForDisposeDrainTestState(MAX_GATE_MILLISECONDS, [](const DisposeDrainTestState& state) { return state.TaskReleased; });
+                UpdateDisposeDrainTestState([](DisposeDrainTestState& state) {
+                    state.TaskFinished = true;
+                    state.TaskFinishedBeforeDisposeReturned = !state.DisposeReturned;
+                });
             });
     }
+
+#ifdef BABYLON_NATIVE_NATIVEENGINE_NAPI_REMOVE_WRAP_TEST_HOOK
+    void NativeEngine::TextureContinuationTestArm(const Napi::CallbackInfo&)
+    {
+        UpdateDisposeDrainTestState([this](DisposeDrainTestState& state) {
+            state.Engine = this;
+            state.TextureCancellationSource = m_cancellationSource.get();
+            state.TextureContinuationArmed = true;
+            state.TextureContinuationStarted = false;
+            state.TextureContinuationReleased = false;
+            state.TextureContinuationDispatched = false;
+        });
+    }
+#endif
 #endif
 }
 
 #ifdef BABYLON_NATIVE_NATIVEENGINE_TEST_HOOKS
 namespace Babylon::Plugins
 {
-    bool NativeEngineDisposeDrainTestTaskStarted()
+    bool NativeEngineDisposeDrainTestWaitForTaskStarted(uint32_t timeoutMilliseconds)
     {
-        return ::Babylon::s_disposeDrainTestTaskStarted.load();
+        return ::Babylon::WaitForDisposeDrainTestState(timeoutMilliseconds, [](const auto& state) { return state.TaskStarted; });
+    }
+
+    bool NativeEngineDisposeDrainTestWaitForDisposeStarted(uint32_t timeoutMilliseconds)
+    {
+        return ::Babylon::WaitForDisposeDrainTestState(timeoutMilliseconds, [](const auto& state) { return state.DisposeStarted; });
+    }
+
+    bool NativeEngineDisposeDrainTestWaitForDisposeReturned(uint32_t timeoutMilliseconds)
+    {
+        return ::Babylon::WaitForDisposeDrainTestState(timeoutMilliseconds, [](const auto& state) { return state.DisposeReturned; });
+    }
+
+    void NativeEngineDisposeDrainTestReleaseTask()
+    {
+        ::Babylon::UpdateDisposeDrainTestState([](auto& state) { state.TaskReleased = true; });
     }
 
     bool NativeEngineDisposeDrainTestTaskFinished()
     {
-        return ::Babylon::s_disposeDrainTestTaskFinished.load();
+        return ::Babylon::WaitForDisposeDrainTestState(0, [](const auto& state) { return state.TaskFinished; });
     }
+
+    bool NativeEngineDisposeDrainTestTaskFinishedBeforeDisposeReturned()
+    {
+        return ::Babylon::WaitForDisposeDrainTestState(0, [](const auto& state) { return state.TaskFinishedBeforeDisposeReturned; });
+    }
+
+#ifdef BABYLON_NATIVE_NATIVEENGINE_NAPI_REMOVE_WRAP_TEST_HOOK
+    bool NativeEngineTextureContinuationTestWaitForStarted(uint32_t timeoutMilliseconds)
+    {
+        return ::Babylon::WaitForDisposeDrainTestState(timeoutMilliseconds, [](const auto& state) { return state.TextureContinuationStarted; });
+    }
+
+    bool NativeEngineTextureContinuationTestWaitForDispatched(uint32_t timeoutMilliseconds)
+    {
+        return ::Babylon::WaitForDisposeDrainTestState(timeoutMilliseconds, [](const auto& state) { return state.TextureContinuationDispatched; });
+    }
+
+    void NativeEngineTextureContinuationTestRelease()
+    {
+        ::Babylon::UpdateDisposeDrainTestState([](auto& state) {
+            state.TextureCancellationSource = nullptr;
+            state.TextureContinuationArmed = false;
+            state.TextureContinuationReleased = true;
+        });
+    }
+
+    napi_status NativeEngineTextureContinuationTestDestroy(Napi::Env env, Napi::Object engine)
+    {
+        void* nativeEngine{};
+        const auto status{napi_remove_wrap(env, engine, &nativeEngine)};
+        if (status == napi_ok)
+        {
+            delete static_cast<::Babylon::NativeEngine*>(nativeEngine);
+        }
+        return status;
+    }
+#endif
 }
 #endif

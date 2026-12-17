@@ -1,0 +1,16 @@
+#pragma once
+
+// Generated from Embedding/Config.h.in. Do not edit.
+//
+// Build options that change the public Embedding headers. Projects that build against an
+// installed copy don't get the library's compile definitions, so the values are recorded here.
+// Add an entry when a public header starts to depend on another option.
+
+// View: pointer and mouse input methods.
+#cmakedefine01 BABYLON_NATIVE_PLUGIN_NATIVEINPUT
+
+// Runtime: SetXrWindow and IsXrActive.
+#cmakedefine01 BABYLON_NATIVE_PLUGIN_NATIVEXR
+
+// RuntimeOptions: shader cache path.
+#cmakedefine01 BABYLON_NATIVE_PLUGIN_SHADERCACHE

@@ -121,6 +121,10 @@ namespace Babylon::Polyfills::Internal
         m_imageContainer = bimg::imageParse(&allocator, buffer.data(), static_cast<uint32_t>(buffer.size_bytes()), bimg::TextureFormat::Count, bx::ErrorIgnore{});
         if (m_imageContainer != nullptr)
         {
+            m_imageContainer = Graphics::Require2DImage(m_imageContainer);
+        }
+        if (m_imageContainer != nullptr)
+        {
             m_imageContainer = Graphics::NormalizePngImage(allocator, m_imageContainer);
             if (m_imageContainer != nullptr && m_imageContainer->m_format != bimg::TextureFormat::RGBA8)
             {
@@ -191,29 +195,36 @@ namespace Babylon::Polyfills::Internal
         UrlLib::UrlRequest request{};
         request.Open(UrlLib::UrlMethod::Get, text);
         request.ResponseType(UrlLib::UrlResponseType::Buffer);
-        request.SendAsync().then(m_runtimeScheduler, *m_cancellationSource, [image{Napi::Persistent(info.This().As<Napi::Object>())}, this, cancellationSource{m_cancellationSource}, request{std::move(request)}](arcana::expected<void, std::exception_ptr> result) {
-            if (cancellationSource->cancelled())
-            {
-                return;
-            }
-            const auto self = image.Value();
-            if (result.has_error())
-            {
-                HandleLoadImageError(self, Napi::Error::New(image.Env(), result.error()));
-                return;
-            }
+        struct JavaScriptState final
+        {
+            Napi::ObjectReference Image;
+        };
+        auto jsState{std::make_unique<JavaScriptState>(JavaScriptState{Napi::Persistent(info.This().As<Napi::Object>())})};
+        request.SendAsync().then(arcana::inline_scheduler, arcana::cancellation::none(), [runtimeScheduler{m_runtimeScheduler}, jsState{std::move(jsState)}, this, cancellationSource{m_cancellationSource}, request{std::move(request)}](arcana::expected<void, std::exception_ptr> result) mutable {
+            runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [this, cancellationSource{std::move(cancellationSource)}, request{std::move(request)}, result{std::move(result)}](JavaScriptState& jsState) mutable {
+                if (cancellationSource->cancelled())
+                {
+                    return;
+                }
+                const auto self = jsState.Image.Value();
+                if (result.has_error())
+                {
+                    HandleLoadImageError(self, Napi::Error::New(jsState.Image.Env(), result.error()));
+                    return;
+                }
 
-            auto buffer{request.ResponseBuffer()};
-            if (buffer.data() == nullptr || buffer.size_bytes() == 0)
-            {
-                HandleLoadImageError(self, Napi::Error::New(image.Env(), "Image with provided source returned empty response or invalid base64."));
-                return;
-            }
+                auto buffer{request.ResponseBuffer()};
+                if (buffer.data() == nullptr || buffer.size_bytes() == 0)
+                {
+                    HandleLoadImageError(self, Napi::Error::New(jsState.Image.Env(), "Image with provided source returned empty response or invalid base64."));
+                    return;
+                }
 
-            if (!SetBuffer(self, buffer))
-            {
-                HandleLoadImageError(self, Napi::Error::New(image.Env(), "Unable to decode image with provided source URL."));
-            }
+                if (!SetBuffer(self, buffer))
+                {
+                    HandleLoadImageError(self, Napi::Error::New(jsState.Image.Env(), "Unable to decode image with provided source URL."));
+                }
+            });
         });
 #endif
     }

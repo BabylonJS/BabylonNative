@@ -3,6 +3,14 @@ name: Test Install Win32
 on:
   workflow_call: {}
 
+permissions:
+  contents: read
+
+env:
+  # Absorb transient npm registry / CDN flakes during `npm install` in Install/Test/CMakeLists.txt.
+  # npm's default fetch-retries is 2; bump to 5 (npm's own exponential backoff handles spacing).
+  npm_config_fetch_retries: '5'
+
 jobs:
   test-install:
     runs-on: windows-2022
@@ -31,3 +39,13 @@ jobs:
         run: |
           cmake Install/Test -B build/TestInstall -D INSTALL_DIR=%GITHUB_WORKSPACE%\build\Win32\Install
           cmake --build build/TestInstall --config RelWithDebInfo
+
+      # Run the consumer binaries so a mismatch between the installed headers and
+      # libraries fails here, not only in a downstream app.
+      - name: Run Test Install
+        shell: cmd
+        timeout-minutes: 5
+        working-directory: build/TestInstall/RelWithDebInfo
+        run: |
+          .\TestInstallEmbedding.exe || exit /b 1
+          .\TestInstall.exe || exit /b 1

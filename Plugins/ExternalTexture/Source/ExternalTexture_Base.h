@@ -19,6 +19,8 @@ namespace Babylon::Plugins
     class ExternalTexture::ImplBase
     {
     public:
+        virtual ~ImplBase() = default;
+
         // Per the ExternalTexture public contract, all read-only accessors are called
         // only from the graphics thread, where they are serialized against Update() (also
         // graphics-thread). They do not need to lock against themselves; the mutex below
@@ -30,8 +32,8 @@ namespace Babylon::Plugins
         bgfx::TextureFormat::Enum BlitFormat() const { return m_info.BlitFormat; }
         bool HasMips() const { return m_info.MipLevels != 1; }
         uint16_t NumLayers() const { return m_info.NumLayers; }
-        uint64_t Flags() const { return m_info.Flags; }
-        uint64_t BlitFlags() const { return m_info.BlitFlags; }
+        uint64_t Flags() const { return GetTextureFlags(m_info.Format, m_info.Flags); }
+        uint64_t BlitFlags() const { return GetTextureFlags(m_info.BlitFormat, m_info.BlitFlags); }
 
         // JS-thread entry points. These lock internally to read graphics-thread-written
         // state (m_info, derived m_ptr, m_textures) consistently and to mutate m_textures.
@@ -41,6 +43,11 @@ namespace Babylon::Plugins
         void DestroyTexture(Graphics::Texture* texture);
 
     protected:
+        virtual uint64_t GetTextureFlags(bgfx::TextureFormat::Enum, uint64_t flags) const
+        {
+            return flags;
+        }
+
         static bool IsFullMipChain(uint16_t mipLevel, uint16_t width, uint16_t height)
         {
             return mipLevel == static_cast<uint16_t>(std::floor(std::log2(std::max(static_cast<float>(width), static_cast<float>(height))) + 1));
@@ -107,6 +114,17 @@ namespace Babylon::Plugins
             // this to avoid selecting a different bgfx format family for the same resource.
             bgfx::TextureFormat::Enum ImportedFormat{bgfx::TextureFormat::Unknown};
         };
+
+        void ValidateReplacement(const Info& info) const
+        {
+            // Registered wrappers require initialized bgfx capabilities. Reject before
+            // releasing the retained resource that still backs those wrappers.
+            if (!m_textures.empty())
+            {
+                GetTextureFlags(info.Format, info.Flags);
+                GetTextureFlags(info.BlitFormat, info.BlitFlags);
+            }
+        }
 
         Info m_info{};
         mutable std::mutex m_mutex{};

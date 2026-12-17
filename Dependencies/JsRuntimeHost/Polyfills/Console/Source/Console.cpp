@@ -2,8 +2,8 @@
 
 #include <array>
 #include <functional>
+#include <memory>
 #include <sstream>
-#include <cmath>
 
 namespace
 {
@@ -35,12 +35,53 @@ namespace
         }
     }
 
-    void InvokeCallback(Babylon::Polyfills::Console::CallbackT callback, const Napi::CallbackInfo& info, Babylon::Polyfills::Console::LogLevel logLevel)
+    // The intrinsics the Console Standard's Formatter converts arguments with, cached when the
+    // polyfill is installed so that a script replacing the globals doesn't change them.
+    struct Conversions
+    {
+        Napi::FunctionReference String;
+        Napi::FunctionReference ParseInt;
+        Napi::FunctionReference ParseFloat;
+    };
+
+    // Formatter (https://console.spec.whatwg.org/#formatter) converts %s with %String%(current), and the
+    // Printer prints the other arguments the same way. Unlike ECMAScript ToString, String gives a Symbol's
+    // description instead of throwing. Strings already have the desired representation.
+    std::string FormatString(const Conversions& conversions, const Napi::Value& value)
+    {
+        // Napi::Value::Type() would be one check, but aborts for a BigInt on JSI.
+        if (value.IsString())
+        {
+            return value.As<Napi::String>().Utf8Value();
+        }
+
+        return conversions.String.Value().Call({value}).As<Napi::String>().Utf8Value();
+    }
+
+    // Formatter (https://console.spec.whatwg.org/#formatter): %d and %i convert with %parseInt%(current, 10)
+    // and %f with %parseFloat%(current), or to NaN if current is a Symbol. Unlike ECMAScript ToNumber, both
+    // accept a BigInt, since they convert their argument with ToString.
+    std::string FormatNumber(const Conversions& conversions, char specifier, const Napi::Value& value)
+    {
+        if (value.IsSymbol())
+        {
+            return "NaN";
+        }
+
+        if (specifier == 'f')
+        {
+            return FormatString(conversions, conversions.ParseFloat.Value().Call({value}));
+        }
+
+        return FormatString(conversions, conversions.ParseInt.Value().Call({value, Napi::Number::New(value.Env(), 10)}));
+    }
+
+    void InvokeCallback(Babylon::Polyfills::Console::CallbackT callback, const Conversions& conversions, const Napi::CallbackInfo& info, Babylon::Polyfills::Console::LogLevel logLevel)
     {
         std::ostringstream ss{};
         if (info.Length() > 0)
         {
-            std::string firstArg = info[0].ToString();
+            std::string firstArg = FormatString(conversions, info[0]);
             size_t currArgIndex = 1;
 
             std::size_t j = 0;
@@ -55,26 +96,13 @@ namespace
                     // the next character can be one of: [soO], when the substitution string specifies a string
                     if (nextChar == 'o' || nextChar == 'O' || nextChar == 's')
                     {
-                        ss << currArg.ToString().Utf8Value();
+                        ss << FormatString(conversions, currArg);
                         currArgIndex++;
                     }
                     // or [dif], when it specifies a number
                     else if (nextChar == 'd' || nextChar == 'i' || nextChar == 'f')
                     {
-                        double d = currArg.ToNumber().DoubleValue();
-                        if (std::isnan(d))
-                        {
-                            ss << "NaN";
-                        }
-                        else if (nextChar == 'd' || nextChar == 'i')
-                        {
-                            int64_t i = static_cast<int64_t>(d);
-                            ss << i;
-                        }
-                        else
-                        {
-                            ss << d;
-                        }
+                        ss << FormatNumber(conversions, nextChar, currArg);
                         currArgIndex++;
                     }
                     // otherwise it's an invalid format string, just dump it on the stream
@@ -98,20 +126,20 @@ namespace
             {
                 ss << " ";
                 Napi::Value currArg = info[currArgIndex];
-                ss << currArg.ToString().Utf8Value();
+                ss << FormatString(conversions, currArg);
             }
         }
 
         callback(ss.str().c_str(), logLevel);
     }
 
-    void AddMethod(Napi::Object& console, const char* functionName, Babylon::Polyfills::Console::LogLevel logLevel, Babylon::Polyfills::Console::CallbackT callback)
+    void AddMethod(Napi::Object& console, const char* functionName, Babylon::Polyfills::Console::LogLevel logLevel, Babylon::Polyfills::Console::CallbackT callback, std::shared_ptr<const Conversions> conversions)
     {
         auto existingFunction = std::make_shared<Napi::FunctionReference>(Napi::Persistent(console.Get(functionName).As<Napi::Function>()));
         console.Set(functionName,
             Napi::Function::New(
-                console.Env(), [callback, existingFunction = std::move(existingFunction), logLevel](const Napi::CallbackInfo& info) {
-                    InvokeCallback(callback, info, logLevel);
+                console.Env(), [callback, conversions = std::move(conversions), existingFunction = std::move(existingFunction), logLevel](const Napi::CallbackInfo& info) {
+                    InvokeCallback(callback, *conversions, info, logLevel);
 
                     if (!existingFunction->Value().IsUndefined())
                     {
@@ -135,9 +163,15 @@ namespace Babylon::Polyfills::Console
             env.Global().Set(JS_INSTANCE_NAME, console);
         }
 
-        AddMethod(console, "log", LogLevel::Log, callback);
-        AddMethod(console, "warn", LogLevel::Warn, callback);
-        AddMethod(console, "error", LogLevel::Error, callback);
+        const auto global = env.Global();
+        const auto conversions = std::make_shared<const Conversions>(Conversions{
+            Napi::Persistent(global.Get("String").As<Napi::Function>()),
+            Napi::Persistent(global.Get("parseInt").As<Napi::Function>()),
+            Napi::Persistent(global.Get("parseFloat").As<Napi::Function>())});
+
+        AddMethod(console, "log", LogLevel::Log, callback, conversions);
+        AddMethod(console, "warn", LogLevel::Warn, callback, conversions);
+        AddMethod(console, "error", LogLevel::Error, callback, conversions);
     }
 
     std::string BABYLON_API CaptureCurrentJsStack(Napi::Env env)

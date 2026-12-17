@@ -1,6 +1,7 @@
 #include <Babylon/Plugins/NativeXr.h>
 
 #include <Babylon/JsRuntimeScheduler.h>
+#include <napi/utilities.h>
 
 #include <XR.h>
 #include <Babylon/Graphics/DeviceContext.h>
@@ -27,10 +28,39 @@
 #include "XRFrame.h"
 #include "ImageTracking.h"
 
+#include <cstdio>
+#include <exception>
+
 namespace Babylon
 {
     namespace
     {
+        void ReportEventListenerError(Napi::Env env, std::exception_ptr exception) noexcept
+        {
+            try
+            {
+                auto error = Napi::Error::New(env, exception);
+                auto consoleValue = env.Global().Get("console");
+                if (consoleValue.IsObject())
+                {
+                    auto console = consoleValue.As<Napi::Object>();
+                    auto errorValue = console.Get("error");
+                    if (errorValue.IsFunction())
+                    {
+                        errorValue.As<Napi::Function>().Call(console, {error.Value()});
+                        return;
+                    }
+                }
+
+                const auto message = Napi::GetErrorString(error);
+                std::fprintf(stderr, "NativeXr event listener error: %s\n", message.c_str());
+            }
+            catch (...)
+            {
+                std::fprintf(stderr, "NativeXr event listener error\n");
+            }
+        }
+
         void SetXRGamepadObjectData(Napi::Object& jsInputSource, Napi::Object& jsGamepadObject, xr::System::Session::Frame::InputSource& inputSource)
         {
             auto env = jsInputSource.Env();
@@ -243,7 +273,6 @@ namespace Babylon
         Napi::Promise XRSession::CreateAsync(const Napi::CallbackInfo& info, std::shared_ptr<Plugins::NativeXr::Impl> nativeXr)
         {
             auto deferred{ Napi::Promise::Deferred::New(info.Env()) };
-
             // Every failure before the session starts rejects the returned promise, as requestSession()
             // does in a browser, including conversion errors that are not Napi::Error on every backend.
             RejectOnException(deferred, [&]() {
@@ -254,17 +283,26 @@ namespace Babylon
                 session.m_xr = std::move(nativeXr);
                 session.m_imageTrackingRequests = std::move(imageTrackingRequests);
 
+                struct JavaScriptState final
+                {
+                    Napi::Promise::Deferred Deferred;
+                    Napi::ObjectReference Session;
+                    Napi::Env Env;
+                };
+                auto jsState{std::make_unique<JavaScriptState>(JavaScriptState{deferred, std::move(jsSession), info.Env()})};
                 session.m_xr->BeginSessionAsync()
-                    .then(session.m_runtimeScheduler, arcana::cancellation::none(),
-                        [deferred, jsSession{std::move(jsSession)}, env{info.Env()}](const arcana::expected<void, std::exception_ptr>& result) {
-                            if (result.has_error())
-                            {
-                                deferred.Reject(Napi::Error::New(env, result.error()).Value());
-                            }
-                            else
-                            {
-                                deferred.Resolve(jsSession.Value());
-                            }
+                    .then(arcana::inline_scheduler, arcana::cancellation::none(),
+                        [runtimeScheduler{session.m_runtimeScheduler}, jsState{std::move(jsState)}](arcana::expected<void, std::exception_ptr> result) mutable {
+                            runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [result{std::move(result)}](JavaScriptState& jsState) mutable {
+                                if (result.has_error())
+                                {
+                                    jsState.Deferred.Reject(Napi::Error::New(jsState.Env, result.error()).Value());
+                                }
+                                else
+                                {
+                                    jsState.Deferred.Resolve(jsState.Session.Value());
+                                }
+                            });
                         });
             });
             return deferred.Promise();
@@ -660,23 +698,38 @@ namespace Babylon
 
             auto deferred{ Napi::Promise::Deferred::New(info.Env()) };
             m_endPromise = Napi::Persistent(deferred.Promise().As<Napi::Object>());
-            m_xr->EndSessionAsync().then(m_runtimeScheduler, arcana::cancellation::none(),
-                [this, deferred, jsSession{Napi::Persistent(info.This().As<Napi::Object>())}](const arcana::expected<void, std::exception_ptr>& result) {
-                    if (result.has_error())
-                    {
-                        deferred.Reject(Napi::Error::New(Env(), result.error()).Value());
-                        return;
-                    }
-
-                    for (const auto& [name, callback] : m_eventNamesAndCallbacks)
-                    {
-                        if (name == JS_EVENT_NAME_END)
+            struct JavaScriptState final
+            {
+                Napi::Promise::Deferred Deferred;
+                Napi::ObjectReference Session;
+            };
+            auto jsState{std::make_unique<JavaScriptState>(JavaScriptState{deferred, Napi::Persistent(info.This().As<Napi::Object>())})};
+            m_xr->EndSessionAsync().then(arcana::inline_scheduler, arcana::cancellation::none(),
+                [runtimeScheduler{m_runtimeScheduler}, this, jsState{std::move(jsState)}](arcana::expected<void, std::exception_ptr> result) mutable {
+                    runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [this, result{std::move(result)}](JavaScriptState& jsState) mutable {
+                        if (result.has_error())
                         {
-                            callback.Call({});
+                            jsState.Deferred.Reject(Napi::Error::New(Env(), result.error()).Value());
+                            return;
                         }
-                    }
 
-                    deferred.Resolve(Env().Undefined());
+                        for (const auto& [name, callback] : m_eventNamesAndCallbacks)
+                        {
+                            if (name == JS_EVENT_NAME_END)
+                            {
+                                try
+                                {
+                                    callback.Call({});
+                                }
+                                catch (...)
+                                {
+                                    ReportEventListenerError(Env(), std::current_exception());
+                                }
+                            }
+                        }
+
+                        jsState.Deferred.Resolve(Env().Undefined());
+                    });
                 });
 
             return deferred.Promise();
