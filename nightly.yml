@@ -13,9 +13,6 @@ parameters:
   type: object
   default: [JavaScriptCore, V8, QuickJS]
 
-pool:
-  vmImage: 'windows-latest'
-
 variables:
   CMAKE_VERSION: 3.30.3
   # Absorb transient npm registry / CDN flakes during `npm install` in Apps/CMakeLists.txt.
@@ -36,6 +33,8 @@ variables:
 jobs:
 - job: Nightly
   displayName: Nightly
+  pool:
+    vmImage: 'windows-2022'
   # Packaged VisualizationTests alone take ~40 min and grow as tests are enabled; the default
   # 60 min job limit cancels the run before the packages Babylon.js consumes are uploaded.
   timeoutInMinutes: 180
@@ -497,7 +496,17 @@ jobs:
       - script: command -v ninja >/dev/null 2>&1 || brew install ninja
         displayName: 'Install Ninja (Hermes host-compiler bootstrap)'
 
-    - script: command -v ccache >/dev/null 2>&1 || brew install ccache
+    - script: |
+        set -euo pipefail
+        version=4.13.4
+        archive="ccache-$version-darwin.tar.gz"
+        cd "$(Agent.TempDirectory)"
+        curl --fail --silent --show-error --location --retry 3 --output "$archive" \
+          "https://github.com/ccache/ccache/releases/download/v$version/$archive"
+        echo "cd5444ce79a2ca2b75147f84cdced1707db158866d38fc76337b7c82b59ec864  $archive" | shasum -a 256 -c -
+        tar -xzf "$archive"
+        "$PWD/ccache-$version-darwin/ccache" --version
+        echo "##vso[task.prependpath]$PWD/ccache-$version-darwin"
       displayName: Install ccache
 
     - task: Cache@2

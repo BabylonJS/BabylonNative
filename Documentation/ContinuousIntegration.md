@@ -15,7 +15,8 @@ runs a copy of `ccache.exe` named `cl.exe` (`CLToolPath`, set through `CMAKE_VS_
 with `UseMultiToolTask=true`. Debug info uses `/Z7` (embedded in each object file),
 and precompiled headers are disabled, because ccache can't cache `/Zi` or PCH compiles.
 The Hermes and Android jobs in `nightly.yml` also use ccache, kept with the Azure
-`Cache@2` task and restored from the job's previous run.
+`Cache@2` task and restored from the job's previous run. The macOS Android jobs use a
+versioned ccache binary rather than building Homebrew dependencies on the runner.
 The Android jobs in `ci.yml` also cache Gradle's downloaded dependencies
 (`~/.gradle/caches/modules-2`) with the same policy. The cache reduces how often the jobs
 download from Maven Central and hit its rate limit, but doesn't prevent it: the first run
@@ -85,7 +86,8 @@ the Babylon.js preview download and publishes packaged binaries.
 
 The nightly pipeline's downloadable binaries remain the existing Win32 x64
 `RelWithDebInfo` Playground and UnitTests packages, with their existing artifact
-names and contents.
+names and contents. The packaging job pins `windows-2022` to match its Visual Studio
+2022 generator.
 The `Nightly` job doesn't wait for the other jobs in the pipeline. It publishes
 packages after its own build and packaged validation/unit tests succeed.
 Babylon.js downloads these packages only from fully succeeded runs, so a failure
