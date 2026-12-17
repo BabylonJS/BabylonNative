@@ -5220,7 +5220,16 @@ void main() {
                     auto callbacks{std::move(m_requestAnimationFrameCallbacks)};
                     for (auto& callback : callbacks)
                     {
-                        callback.Value().Call({});
+                        try
+                        {
+                            callback.Value().Call({});
+                        }
+                        catch (...)
+                        {
+                            m_runtime.Dispatch([exception{std::current_exception()}](Napi::Env env) {
+                                Napi::Error::New(env, exception).ThrowAsJavaScriptException();
+                            });
+                        }
                     }
 
                     // Release the last scope reference on the next dispatch cycle.

@@ -26,6 +26,10 @@ set(SOURCES
 add_library(NativeCamera ${SOURCES})
 warnings_as_errors(NativeCamera)
 
+if(BABYLON_NATIVE_BUILD_APPS)
+    target_compile_definitions(NativeCamera PUBLIC BABYLON_NATIVE_NATIVECAMERA_TEST_HOOKS)
+endif()
+
 target_include_directories(NativeCamera
     PUBLIC "Include")
 

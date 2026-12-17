@@ -1,8 +1,20 @@
 #include "NativeVideo.h"
 #include "CameraDevice.h"
 
+#include <exception>
+
 namespace Babylon::Plugins
 {
+    namespace
+    {
+        void ReportEventListenerError(JsRuntime& runtime, std::exception_ptr exception)
+        {
+            runtime.Dispatch([exception{std::move(exception)}](Napi::Env env) {
+                Napi::Error::New(env, exception).ThrowAsJavaScriptException();
+            });
+        }
+    }
+
     static constexpr auto JS_CLASS_NAME = "HTMLVideoElement";
 
     void NativeVideo::Initialize(Napi::Env& env)
@@ -34,6 +46,7 @@ namespace Babylon::Plugins
 
     NativeVideo::NativeVideo(const Napi::CallbackInfo& info)
         : Napi::ObjectWrap<NativeVideo>{info}
+        , m_runtime{JsRuntime::GetFromJavaScript(info.Env())}
     {
     }
 
@@ -95,31 +108,32 @@ namespace Babylon::Plugins
         std::string eventType = info[0].As<Napi::String>().Utf8Value();
         Napi::Function eventHandler = info[1].As<Napi::Function>();
 
-        const auto& eventHandlerRefs = m_eventHandlerRefs[eventType];
-        for (auto it = eventHandlerRefs.begin(); it != eventHandlerRefs.end(); ++it)
+        const auto& eventListeners = m_eventListeners[eventType];
+        for (const auto& eventListener : eventListeners)
         {
-            if (it->Value() == eventHandler)
+            if (!eventListener->Removed && eventListener->Callback.Value() == eventHandler)
             {
                 throw Napi::Error::New(info.Env(), "Cannot add the same event handler twice");
             }
         }
 
-        m_eventHandlerRefs[eventType].push_back(Napi::Persistent(eventHandler));
+        m_eventListeners[eventType].push_back(std::make_shared<EventListener>(eventHandler));
     }
 
     void NativeVideo::RemoveEventListener(const Napi::CallbackInfo& info)
     {
         std::string eventType = info[0].As<Napi::String>().Utf8Value();
         Napi::Function eventHandler = info[1].As<Napi::Function>();
-        auto itType = m_eventHandlerRefs.find(eventType);
-        if (itType != m_eventHandlerRefs.end())
+        auto itType = m_eventListeners.find(eventType);
+        if (itType != m_eventListeners.end())
         {
-            auto& eventHandlerRefs = itType->second;
-            for (auto it = eventHandlerRefs.begin(); it != eventHandlerRefs.end(); ++it)
+            auto& eventListeners = itType->second;
+            for (auto it = eventListeners.begin(); it != eventListeners.end(); ++it)
             {
-                if (it->Value() == eventHandler)
+                if (!(*it)->Removed && (*it)->Callback.Value() == eventHandler)
                 {
-                    eventHandlerRefs.erase(it);
+                    (*it)->Removed = true;
+                    eventListeners.erase(it);
                     break;
                 }
             }
@@ -128,16 +142,35 @@ namespace Babylon::Plugins
 
     void NativeVideo::RaiseEvent(const char* eventType)
     {
-        auto it = m_eventHandlerRefs.find(eventType);
-        if (it != m_eventHandlerRefs.end())
+        auto it = m_eventListeners.find(eventType);
+        if (it != m_eventListeners.end())
         {
-            const auto& eventHandlerRefs = it->second;
-            for (const auto& eventHandlerRef : eventHandlerRefs)
+            const auto eventListeners = it->second;
+            for (const auto& eventListener : eventListeners)
             {
-                eventHandlerRef.Call({});
+                if (eventListener->Removed)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    eventListener->Callback.Call({});
+                }
+                catch (...)
+                {
+                    ReportEventListenerError(m_runtime, std::current_exception());
+                }
             }
         }
     }
+
+#ifdef BABYLON_NATIVE_NATIVECAMERA_TEST_HOOKS
+    void NativeVideoRaiseEventForTest(Napi::Object video, const char* eventType)
+    {
+        NativeVideo::Unwrap(video)->RaiseEvent(eventType);
+    }
+#endif
 
     Napi::Value NativeVideo::Play(const Napi::CallbackInfo& info)
     {

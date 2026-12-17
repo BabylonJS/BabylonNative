@@ -64,6 +64,7 @@ set(SOURCES
     "Source/Tests.ExternalTexture.Render.cpp"
     "Source/Tests.JavaScript.cpp"
     "Source/Tests.JavaScript.ResourceLeaks.cpp"
+    "Source/Tests.ListenerDispatch.cpp"
     "Source/Tests.NativeEngine.InstanceData.cpp"
     "Source/Tests.NativeEngine.ImageFormats.cpp"
     "Source/Tests.NativeEngine.IntegerClear.cpp"
@@ -196,6 +197,11 @@ endif()
 if(BABYLON_NATIVE_PLUGIN_NATIVECAPTURE)
     target_link_libraries(UnitTests PRIVATE NativeCapture)
     target_compile_definitions(UnitTests PRIVATE HAS_NATIVE_CAPTURE)
+endif()
+
+if(BABYLON_NATIVE_PLUGIN_NATIVECAMERA)
+    target_link_libraries(UnitTests PRIVATE NativeCamera)
+    target_compile_definitions(UnitTests PRIVATE HAS_NATIVE_CAMERA)
 endif()
 
 # NativeDraco and NativeMeshopt default to OFF, so link and exercise them only when the
