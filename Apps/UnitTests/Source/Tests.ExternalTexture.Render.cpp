@@ -198,7 +198,13 @@ TEST(ExternalTexture, RenderTargetClearAndReplace)
 // If selectLayer is false, the whole array is bound to a sampler2DArray and the shader picks the
 // slice. If it is true, each slice is wrapped on its own with a layerIndex and sampled through a
 // sampler2D, the way a host binds one plane of an NV12 array.
-static void RenderTextureArraySlices(bool selectLayer, bool updateAfterWrapping = false);
+enum class TextureArrayUpdate
+{
+    None,
+    Replace,
+    RejectMissingLayer,
+};
+static void RenderTextureArraySlices(bool selectLayer, TextureArrayUpdate update = TextureArrayUpdate::None);
 #endif
 
 TEST(ExternalTexture, RenderTextureArray)
@@ -224,16 +230,27 @@ TEST(ExternalTexture, RenderTextureArrayLayerIndicesSurviveUpdate)
 #if (defined(SKIP_EXTERNAL_TEXTURE_TESTS) && !defined(RUN_EXTERNAL_TEXTURE_ARRAY_TESTS)) || defined(SKIP_RENDER_TESTS) || defined(SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS)
     GTEST_SKIP();
 #else
-    RenderTextureArraySlices(true, true);
+    RenderTextureArraySlices(true, TextureArrayUpdate::Replace);
+#endif
+}
+
+TEST(ExternalTexture, RenderTextureArrayRejectsReplacementMissingSelectedLayer)
+{
+#if (defined(SKIP_EXTERNAL_TEXTURE_TESTS) && !defined(RUN_EXTERNAL_TEXTURE_ARRAY_TESTS)) || defined(SKIP_RENDER_TESTS) || defined(SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS)
+    GTEST_SKIP();
+#else
+    RenderTextureArraySlices(true, TextureArrayUpdate::RejectMissingLayer);
 #endif
 }
 
 #if (!defined(SKIP_EXTERNAL_TEXTURE_TESTS) || defined(RUN_EXTERNAL_TEXTURE_ARRAY_TESTS)) && !defined(SKIP_RENDER_TESTS) && !defined(SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS)
-static void RenderTextureArraySlices(bool selectLayer, bool updateAfterWrapping)
+static void RenderTextureArraySlices(bool selectLayer, TextureArrayUpdate update)
 {
     constexpr uint32_t TEX_SIZE = 64;
     constexpr uint32_t SLICE_COUNT = 3;
-    const uint32_t sliceCount = updateAfterWrapping ? 2 : SLICE_COUNT;
+    constexpr uint32_t REPLACEMENT_SLICE_COUNT = 2;
+    const uint32_t sliceCount = update == TextureArrayUpdate::Replace ? REPLACEMENT_SLICE_COUNT : SLICE_COUNT;
+    const bool updateAfterWrapping = update != TextureArrayUpdate::None;
 
     const Helpers::Color sliceColors[SLICE_COUNT] = {
         {255, 0, 0, 255},
@@ -316,8 +333,15 @@ static void RenderTextureArraySlices(bool selectLayer, bool updateAfterWrapping)
     {
         device.StartRenderingCurrentFrame();
         auto replacementInputTexture = Helpers::CreateTextureArrayWithData(
-            device.GetPlatformInfo().Device, TEX_SIZE, TEX_SIZE, replacementSliceColors, sliceCount);
-        inputExternalTexture.Update(replacementInputTexture, {}, 0);
+            device.GetPlatformInfo().Device, TEX_SIZE, TEX_SIZE, replacementSliceColors, REPLACEMENT_SLICE_COUNT);
+        if (update == TextureArrayUpdate::RejectMissingLayer)
+        {
+            EXPECT_THROW(inputExternalTexture.Update(replacementInputTexture, {}, 0), std::runtime_error);
+        }
+        else
+        {
+            EXPECT_NO_THROW(inputExternalTexture.Update(replacementInputTexture, {}, 0));
+        }
         Helpers::DestroyTexture(replacementInputTexture);
         device.FinishRenderingCurrentFrame();
     }
@@ -366,7 +390,7 @@ static void RenderTextureArraySlices(bool selectLayer, bool updateAfterWrapping)
         auto pixels = Helpers::ReadPixels(
             device.GetPlatformInfo(), outputTexture, TEX_SIZE, TEX_SIZE);
 
-        const auto& expected = updateAfterWrapping ? replacementSliceColors[sliceIndex] : sliceColors[sliceIndex];
+        const auto& expected = update == TextureArrayUpdate::Replace ? replacementSliceColors[sliceIndex] : sliceColors[sliceIndex];
         uint32_t matchCount = 0;
         const uint32_t totalPixels = TEX_SIZE * TEX_SIZE;
 

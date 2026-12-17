@@ -122,6 +122,17 @@ namespace Babylon::Plugins
                 GetTextureFlags(info.Format, info.Flags);
                 GetTextureFlags(info.BlitFormat, info.BlitFlags);
             }
+
+            for (const auto* texture : m_textures)
+            {
+                const uint16_t viewNumLayers = texture->ViewNumLayers();
+                const uint16_t viewFirstLayer = texture->ViewFirstLayer();
+                if (texture->IsValid() && viewNumLayers != 0 &&
+                    (viewFirstLayer >= info.NumLayers || viewNumLayers > info.NumLayers - viewFirstLayer))
+                {
+                    throw std::runtime_error{"External texture replacement does not contain a selected array layer"};
+                }
+            }
         }
 
         Info m_info{};
