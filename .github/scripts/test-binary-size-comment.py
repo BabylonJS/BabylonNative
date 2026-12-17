@@ -23,12 +23,12 @@ def extract_scripts(workflow):
     return [textwrap.dedent(block) for block in blocks]
 
 
-def write_zip(path, data, mode=0, extra=False):
+def write_zip(path, data, mode=0, extra=False, contents=None):
     info = zipfile.ZipInfo("comment-data.json")
     info.compress_type = zipfile.ZIP_DEFLATED
     info.external_attr = mode << 16
     with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr(info, json.dumps(data).encode())
+        archive.writestr(info, json.dumps(data).encode() if contents is None else contents)
         if extra:
             archive.writestr("extra.json", b"{}")
 
@@ -93,10 +93,19 @@ def main():
         "reports": {"win32": {"base": 1000, "head": 1100}},
     }
 
-    def validate(data=valid, *, event=workflow_run, pulls=(pull,), mode=0, extra=False, succeeds=True):
+    def validate(
+        data=valid,
+        *,
+        event=workflow_run,
+        pulls=(pull,),
+        mode=0,
+        extra=False,
+        contents=None,
+        succeeds=True,
+    ):
         event_path.write_text(json.dumps({"repository": repository, "workflow_run": event}), encoding="utf-8")
         pulls_path.write_text(json.dumps([list(pulls)]), encoding="utf-8")
-        write_zip(artifact_path, data, mode, extra)
+        write_zip(artifact_path, data, mode, extra, contents)
         comment_path.unlink(missing_ok=True)
         output_path.unlink(missing_ok=True)
         run(
@@ -124,6 +133,9 @@ def main():
     validate({**valid, "version": True}, succeeds=False)
     validate({**valid, "reports": {"unknown": {"base": 1, "head": 2}}}, succeeds=False)
     validate({**valid, "pullRequest": 124}, succeeds=False)
+    validate(contents=json.dumps(valid).encode("utf-16"), succeeds=False)
+    duplicate = json.dumps(valid).replace('"version": 1', '"version": 1, "version": 1', 1).encode()
+    validate(contents=duplicate, succeeds=False)
     validate(pulls=({**pull, "head": {**pull["head"], "sha": "b" * 40}},), succeeds=False)
     validate(event={**workflow_run, "pull_requests": [{"number": 123, "head": {"sha": HEAD_SHA}}]})
 

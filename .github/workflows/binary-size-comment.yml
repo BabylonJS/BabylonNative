@@ -90,6 +90,13 @@ jobs:
           )
           def fail(message):
               raise SystemExit(message)
+          def reject_duplicate_keys(pairs):
+              result = {}
+              for key, value in pairs:
+                  if key in result:
+                      fail(f"comment-data.json contains duplicate key {key!r}.")
+                  result[key] = value
+              return result
           def require_integer(value, label, maximum=MAX_BINARY_BYTES):
               if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > maximum:
                   fail(f"{label} is not a bounded non-negative integer.")
@@ -161,7 +168,7 @@ jobs:
               if len(contents) != entry.file_size:
                   fail("comment-data.json has an invalid expanded size.")
           try:
-              data = json.loads(contents)
+              data = json.loads(contents.decode("utf-8"), object_pairs_hook=reject_duplicate_keys)
           except (UnicodeDecodeError, json.JSONDecodeError):
               fail("comment-data.json is not valid UTF-8 JSON.")
           if not isinstance(data, dict) or set(data) != {"version", "pullRequest", "headSha", "reports"}:
