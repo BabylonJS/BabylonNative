@@ -3,8 +3,8 @@ name: Binary Size
 # Builds Playground at the pull request's merge base and at its head, then reports how the size of
 # the Win32 executable, Android arm64 shared library and Linux executable changed. The report is
 # advisory: it's in each job summary, as annotations on the run, in binary-size artifacts, and in
-# a data-only artifact consumed by the privileged PR-comment workflow. It never fails the build
-# because of a size change.
+# a structured numeric artifact consumed by the privileged PR-comment workflow. It never fails
+# the build because of a size change.
 on:
   pull_request:
     branches: [master]
@@ -420,18 +420,33 @@ jobs:
           if ($env:HEAD_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Invalid pull request head SHA.' }
 
           $output = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/binary-size-pr-comment"
-          $reports = Get-ChildItem "$env:RUNNER_TEMP/binary-size-reports" -Recurse -Filter report.md -File -ErrorAction SilentlyContinue |
-              Sort-Object FullName
-          $summary = if ($reports) {
-              ($reports | ForEach-Object {
-                  [IO.File]::ReadAllText($_.FullName).Trim() -replace '^## Binary size\r?\n+', ''
-              }) -join "`n`n---`n`n"
-          } else {
-              'No binary-size report was produced by this run.'
+          $reports = [ordered]@{}
+          $artifacts = [ordered]@{
+              win32 = 'binary-size'
+              android = 'binary-size-android-arm64'
+              linux = 'binary-size-linux-x64'
           }
-          [IO.File]::WriteAllText((Join-Path $output 'summary.md'), "$summary`n")
-          [IO.File]::WriteAllText((Join-Path $output 'pr-number.txt'), "$env:PR_NUMBER`n")
-          [IO.File]::WriteAllText((Join-Path $output 'head-sha.txt'), "$env:HEAD_SHA`n")
+          foreach ($id in $artifacts.Keys) {
+              $path = "$env:RUNNER_TEMP/binary-size-reports/$($artifacts[$id])/report.json"
+              if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+              $report = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+              if ($report.head.sha -ne $env:HEAD_SHA) { throw "$id report has a different head SHA." }
+              $binaries = @($report.binaries)
+              if ($binaries.Count -ne 1) { throw "$id report must contain exactly one binary." }
+              $reports[$id] = [ordered]@{
+                  base = $binaries[0].base.size
+                  head = $binaries[0].head.size
+              }
+          }
+          $data = [ordered]@{
+              version = 1
+              pullRequest = [int64]$env:PR_NUMBER
+              headSha = $env:HEAD_SHA
+              reports = $reports
+          }
+          [IO.File]::WriteAllText(
+              (Join-Path $output 'comment-data.json'),
+              ($data | ConvertTo-Json -Depth 4 -Compress))
 
       - name: Upload comment data
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

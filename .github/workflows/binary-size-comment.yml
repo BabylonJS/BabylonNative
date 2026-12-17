@@ -1,9 +1,8 @@
 name: Binary Size PR Comment
 
-# This privileged workflow consumes one bounded data artifact from the unprivileged Binary Size
-# run. It never checks out or executes pull-request code. Artifact contents are passed only through
-# files and environment variables; the trusted inline scripts validate them before a comment is
-# created or updated.
+# This privileged workflow consumes one bounded numeric data artifact from the unprivileged Binary
+# Size run. It never checks out or executes pull-request code. The trusted inline scripts bind the
+# run and artifact to one live pull request and render the comment from fixed labels plus integers.
 on:
   workflow_run:
     workflows: [Binary Size]
@@ -34,42 +33,40 @@ jobs:
           [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/artifacts?name=binary-size-pr-comment&per_page=100" \
             > "$RUNNER_TEMP/artifacts.json"
-          python3 - "$RUNNER_TEMP/artifacts.json" "$GITHUB_OUTPUT" <<'PY'
-          import json
-          import sys
-
-          with open(sys.argv[1], encoding="utf-8") as source:
-              response = json.load(source)
-          artifacts = response.get("artifacts")
-          if response.get("total_count") != 1 or not isinstance(artifacts, list) or len(artifacts) != 1:
-              raise SystemExit("Expected exactly one binary-size-pr-comment artifact.")
-          artifact = artifacts[0]
-          if artifact.get("name") != "binary-size-pr-comment" or artifact.get("expired") is not False:
-              raise SystemExit("The comment artifact name or expiry state is invalid.")
-          artifact_id = artifact.get("id")
-          size = artifact.get("size_in_bytes")
-          if not isinstance(artifact_id, int) or artifact_id <= 0:
-              raise SystemExit("The comment artifact ID is invalid.")
-          if not isinstance(size, int) or size <= 0 or size > 131_072:
-              raise SystemExit("The comment artifact exceeds the 128 KiB compressed-size limit.")
-          with open(sys.argv[2], "a", encoding="utf-8") as output:
-              output.write(f"id={artifact_id}\n")
-          PY
-
+          artifact_id="$(jq -er '
+            if .total_count == 1
+              and (.artifacts | type == "array" and length == 1)
+              and .artifacts[0].name == "binary-size-pr-comment"
+              and .artifacts[0].expired == false
+              and (.artifacts[0].id | type == "number" and . > 0 and floor == .)
+              and (.artifacts[0].size_in_bytes | type == "number" and . > 0 and . <= 32768 and floor == .)
+            then .artifacts[0].id else error("Invalid binary-size-pr-comment artifact.") end
+          ' "$RUNNER_TEMP/artifacts.json")"
+          echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
       - name: Download comment artifact
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ steps.artifact.outputs.id }}
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact_id }}
         run: |
           set -euo pipefail
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" \
             > "$RUNNER_TEMP/binary-size-pr-comment.zip"
           test -s "$RUNNER_TEMP/binary-size-pr-comment.zip"
-          test "$(wc -c < "$RUNNER_TEMP/binary-size-pr-comment.zip")" -le 131072
+          test "$(wc -c < "$RUNNER_TEMP/binary-size-pr-comment.zip")" -le 32768
 
-      - name: Validate comment data
+      - name: Find matching open pull request
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" \
+            > "$RUNNER_TEMP/pulls.json"
+          test "$(wc -c < "$RUNNER_TEMP/pulls.json")" -le 10485760
+
+      - name: Validate data and render comment
         id: data
         shell: bash
         env:
@@ -77,21 +74,42 @@ jobs:
           ARTIFACT_ZIP: ${{ runner.temp }}/binary-size-pr-comment.zip
         run: |
           set -euo pipefail
-          python3 - "$EVENT_PATH" "$ARTIFACT_ZIP" "$RUNNER_TEMP/comment.json" "$GITHUB_OUTPUT" <<'PY'
+          python3 - "$EVENT_PATH" "$ARTIFACT_ZIP" "$RUNNER_TEMP/pulls.json" "$RUNNER_TEMP/comment.json" "$GITHUB_OUTPUT" <<'PY'
           import json
           import os
           import re
           import stat
           import sys
           import zipfile
-
           MARKER = "<!-- babylonnative-binary-size -->"
-          MAX_SUMMARY_BYTES = 56_000
-          EXPECTED_FILES = {"head-sha.txt", "pr-number.txt", "summary.md"}
-
+          MAX_BINARY_BYTES = 1_000_000_000_000
+          REPORTS = (
+              ("win32", "Win32 x64 D3D11 Chakra RelWithDebInfo", "Playground.exe"),
+              ("android", "Android arm64-v8a V8 release APK", "libBabylonNativeEmbedding.so"),
+              ("linux", "Linux x64 Clang JavaScriptCore OpenGL RelWithDebInfo", "Playground"),
+          )
           def fail(message):
               raise SystemExit(message)
-
+          def require_integer(value, label, maximum=MAX_BINARY_BYTES):
+              if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > maximum:
+                  fail(f"{label} is not a bounded non-negative integer.")
+              return value
+          def format_bytes(value, signed=False):
+              sign = "-" if value < 0 else "+" if signed and value > 0 else ""
+              absolute = abs(value)
+              if absolute >= 1024 * 1024:
+                  return f"{sign}{absolute / (1024 * 1024):.2f} MiB"
+              if absolute >= 1024:
+                  return f"{sign}{absolute / 1024:.1f} KiB"
+              return f"{sign}{absolute} B"
+          def classify(delta, percent):
+              absolute_percent = 0 if percent is None else abs(percent)
+              absolute_bytes = abs(delta)
+              if absolute_percent >= 5 or absolute_bytes >= 1024 * 1024:
+                  return "scrutiny" if delta > 0 else "large shrink"
+              if absolute_percent >= 1 or absolute_bytes >= 64 * 1024:
+                  return "notice"
+              return "ok"
           with open(sys.argv[1], encoding="utf-8") as source:
               event = json.load(source)
           workflow_run = event.get("workflow_run")
@@ -104,101 +122,144 @@ jobs:
           repository_id = repository.get("id")
           default_branch = repository.get("default_branch")
           head_sha = workflow_run.get("head_sha")
+          head_branch = workflow_run.get("head_branch")
+          head_repository = workflow_run.get("head_repository")
           run_id = workflow_run.get("id")
           if repository_name != os.environ.get("GITHUB_REPOSITORY"):
               fail("The event repository does not match GITHUB_REPOSITORY.")
           if not isinstance(repository_id, int) or repository_id <= 0:
               fail("The event repository ID is invalid.")
-          if not isinstance(default_branch, str) or not default_branch:
-              fail("The default branch is invalid.")
+          if workflow_run.get("repository", {}).get("id") != repository_id:
+              fail("The workflow run belongs to a different repository.")
+          if not isinstance(head_repository, dict):
+              fail("The workflow head repository is unavailable.")
+          head_repository_id = head_repository.get("id")
+          if not isinstance(head_repository_id, int) or head_repository_id <= 0:
+              fail("The workflow head repository ID is invalid.")
           if not isinstance(head_sha, str) or re.fullmatch(r"[0-9a-f]{40}", head_sha) is None:
               fail("The workflow head SHA is invalid.")
+          if not isinstance(head_branch, str) or not head_branch:
+              fail("The workflow head branch is invalid.")
+          if not isinstance(default_branch, str) or not default_branch:
+              fail("The default branch is invalid.")
           if not isinstance(run_id, int) or run_id <= 0:
               fail("The workflow run ID is invalid.")
-
           with zipfile.ZipFile(sys.argv[2]) as archive:
               entries = archive.infolist()
-              names = [entry.filename for entry in entries]
-              if len(entries) != len(EXPECTED_FILES) or set(names) != EXPECTED_FILES:
-                  fail("The comment artifact must contain exactly the three expected files.")
-              data = {}
-              for entry in entries:
-                  mode = entry.external_attr >> 16
-                  if entry.is_dir() or stat.S_ISLNK(mode) or entry.flag_bits & 1:
-                      fail("The comment artifact contains an unsupported entry.")
-                  if entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-                      fail("The comment artifact uses unsupported compression.")
-                  limit = MAX_SUMMARY_BYTES if entry.filename == "summary.md" else 128
-                  if entry.file_size <= 0 or entry.file_size > limit or entry.compress_size > 131_072:
-                      fail(f"{entry.filename} exceeds its size limit.")
-                  contents = archive.read(entry)
-                  if len(contents) != entry.file_size:
-                      fail(f"{entry.filename} has an invalid expanded size.")
-                  data[entry.filename] = contents
-
-          pr_text = data["pr-number.txt"]
-          sha_text = data["head-sha.txt"]
-          if re.fullmatch(rb"[1-9][0-9]{0,9}\r?\n?", pr_text) is None:
-              fail("The artifact pull request number is not digits.")
-          if re.fullmatch(rb"[0-9a-f]{40}\r?\n?", sha_text) is None:
-              fail("The artifact head SHA is invalid.")
-          pull_number = int(pr_text.strip())
-          artifact_sha = sha_text.strip().decode("ascii")
-          if artifact_sha != head_sha:
-              fail("The artifact head SHA does not match the workflow run.")
-
-          pulls = workflow_run.get("pull_requests")
-          if not isinstance(pulls, list):
-              fail("The workflow run pull-request list is invalid.")
-          matches = [pull for pull in pulls if isinstance(pull, dict) and pull.get("number") == pull_number]
-          if len(matches) != 1:
-              fail("The artifact pull request does not uniquely match the workflow run.")
-          matched = matches[0]
-          head = matched.get("head")
-          base = matched.get("base")
-          if not isinstance(head, dict) or head.get("sha") != head_sha:
-              fail("The workflow run pull request has a different head SHA.")
-          if not isinstance(base, dict) or base.get("ref") != default_branch:
-              fail("The workflow run pull request targets a different base branch.")
-          base_repository = base.get("repo")
-          if not isinstance(base_repository, dict) or base_repository.get("id") != repository_id:
-              fail("The workflow run pull request targets a different repository.")
-
+              if len(entries) != 1 or entries[0].filename != "comment-data.json":
+                  fail("The comment artifact must contain only comment-data.json.")
+              entry = entries[0]
+              mode = entry.external_attr >> 16
+              file_type = stat.S_IFMT(mode)
+              if entry.is_dir() or file_type not in (0, stat.S_IFREG) or entry.flag_bits & 1:
+                  fail("The comment artifact entry is not a supported regular file.")
+              if entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                  fail("The comment artifact uses unsupported compression.")
+              if entry.file_size <= 0 or entry.file_size > 8_192 or entry.compress_size > 32_768:
+                  fail("comment-data.json exceeds its size limit.")
+              contents = archive.read(entry)
+              if len(contents) != entry.file_size:
+                  fail("comment-data.json has an invalid expanded size.")
           try:
-              summary = data["summary.md"].decode("utf-8")
-          except UnicodeDecodeError:
-              fail("The artifact summary is not valid UTF-8.")
-          if any(ord(character) < 32 and character not in "\t\r\n" for character in summary):
-              fail("The artifact summary contains an unsupported control character.")
-          summary = (
-              summary
-              .replace(MARKER, "&lt;!-- babylonnative-binary-size --&gt;")
-              .replace("@", "&#64;")
-              .strip()
-          )
-          if not summary:
-              fail("The artifact summary is empty.")
-          conclusion = workflow_run.get("conclusion")
-          if not isinstance(conclusion, str) or re.fullmatch(r"[a-z_]{1,30}", conclusion) is None:
-              conclusion = "unknown"
-          run_url = f"https://github.com/{repository_name}/actions/runs/{run_id}"
-          body = (
-              f"{MARKER}\n"
-              "## Binary size\n\n"
-              "> [!NOTE]\n"
-              f"> Advisory data from the unprivileged [Binary Size run]({run_url}) "
-              f"for commit `{head_sha[:12]}` (conclusion: {conclusion}). "
-              "Artifact contents are untrusted text and are not executed.\n\n"
-              f"{summary}\n"
-          )
-          if len(body.encode("utf-8")) > 60_000:
-              fail("The rendered comment exceeds the 60 KiB limit.")
-          with open(sys.argv[3], "w", encoding="utf-8") as output:
-              json.dump({"body": body}, output, ensure_ascii=False)
-          with open(sys.argv[4], "a", encoding="utf-8") as output:
+              data = json.loads(contents)
+          except (UnicodeDecodeError, json.JSONDecodeError):
+              fail("comment-data.json is not valid UTF-8 JSON.")
+          if not isinstance(data, dict) or set(data) != {"version", "pullRequest", "headSha", "reports"}:
+              fail("comment-data.json has an invalid top-level shape.")
+          if isinstance(data["version"], bool) or data["version"] != 1:
+              fail("comment-data.json uses an unsupported version.")
+          pull_number = require_integer(data["pullRequest"], "pullRequest", 2_147_483_647)
+          if pull_number == 0:
+              fail("pullRequest must be positive.")
+          if data["headSha"] != head_sha:
+              fail("The artifact head SHA does not match the workflow run.")
+          reports = data["reports"]
+          report_ids = {report_id for report_id, _, _ in REPORTS}
+          if not isinstance(reports, dict) or not set(reports).issubset(report_ids):
+              fail("The reports object contains an unknown configuration.")
+          validated_reports = {}
+          for report_id, report in reports.items():
+              if not isinstance(report, dict) or set(report) != {"base", "head"}:
+                  fail(f"{report_id} has an invalid shape.")
+              validated_reports[report_id] = {
+                  "base": require_integer(report["base"], f"{report_id}.base"),
+                  "head": require_integer(report["head"], f"{report_id}.head"),
+              }
+          with open(sys.argv[3], encoding="utf-8") as source:
+              pull_pages = json.load(source)
+          if not isinstance(pull_pages, list) or any(not isinstance(page, list) for page in pull_pages):
+              fail("The pull-request API response is malformed.")
+          pulls = [pull for page in pull_pages for pull in page]
+          matches = [
+              pull for pull in pulls
+              if isinstance(pull, dict)
+              and pull.get("state") == "open"
+              and pull.get("head", {}).get("sha") == head_sha
+              and pull.get("head", {}).get("ref") == head_branch
+              and pull.get("head", {}).get("repo", {}).get("id") == head_repository_id
+              and pull.get("base", {}).get("ref") == default_branch
+              and pull.get("base", {}).get("repo", {}).get("id") == repository_id
+              and pull.get("base", {}).get("repo", {}).get("full_name") == repository_name
+          ]
+          if len(matches) != 1:
+              fail("The workflow run does not resolve to one open pull request.")
+          resolved_number = require_integer(matches[0].get("number"), "resolved pull request", 2_147_483_647)
+          if pull_number != resolved_number:
+              fail("The artifact pull request does not match the workflow run source.")
+          event_pulls = workflow_run.get("pull_requests")
+          if not isinstance(event_pulls, list):
+              fail("The workflow run pull-request list is invalid.")
+          if event_pulls:
+              event_matches = [
+                  pull for pull in event_pulls
+                  if isinstance(pull, dict)
+                  and pull.get("number") == pull_number
+                  and pull.get("head", {}).get("sha") == head_sha
+              ]
+              if len(event_matches) != 1:
+                  fail("The artifact pull request does not match workflow_run.pull_requests.")
+          lines = [
+              MARKER,
+              "## Binary size",
+              "",
+              f"Advisory results for commit `{head_sha[:12]}` from the "
+              f"[Binary Size run](https://github.com/{repository_name}/actions/runs/{run_id}).",
+              "",
+              "> [!NOTE]",
+              "> The unprivileged pull-request workflow supplied these bounded numeric results.",
+              "",
+          ]
+          if not validated_reports:
+              lines.append("No binary-size report was produced by this run.")
+          for report_id, configuration, binary_name in REPORTS:
+              report = validated_reports.get(report_id)
+              lines.extend([f"### {configuration}", ""])
+              if report is None:
+                  lines.append("No report was produced for this configuration.")
+                  lines.append("")
+                  continue
+              base_size = report["base"]
+              head_size = report["head"]
+              delta = head_size - base_size
+              percent = None if base_size == 0 else 100 * delta / base_size
+              percent_text = "new" if percent is None else f"{percent:+.2f}%"
+              lines.extend([
+                  "| Binary | Base | Head | Change | Result |",
+                  "|---|---:|---:|---:|---|",
+                  f"| {binary_name} | {format_bytes(base_size)} | {format_bytes(head_size)} | "
+                  f"{format_bytes(delta, signed=True)} ({percent_text}) | {classify(delta, percent)} |",
+                  "",
+              ])
+          body = "\n".join(lines).rstrip() + "\n"
+          if len(body.encode("utf-8")) > 16_000:
+              fail("The rendered comment exceeds the fixed output limit.")
+          with open(sys.argv[4], "w", encoding="utf-8") as output:
+              json.dump({"body": body}, output)
+          with open(sys.argv[5], "a", encoding="utf-8") as output:
               output.write(f"pull_number={pull_number}\n")
               output.write(f"head_sha={head_sha}\n")
               output.write(f"repository_id={repository_id}\n")
+              output.write(f"head_repository_id={head_repository_id}\n")
               output.write(f"default_branch={default_branch}\n")
           PY
 
@@ -210,9 +271,11 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$PULL_NUMBER" =~ ^[1-9][0-9]*$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_NUMBER" > "$RUNNER_TEMP/pull.json"
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PULL_NUMBER/comments?per_page=100" \
             > "$RUNNER_TEMP/comments.json"
+          test "$(wc -c < "$RUNNER_TEMP/comments.json")" -le 10485760
+          # Fetch live state last to narrow the stale-head window before the write.
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_NUMBER" > "$RUNNER_TEMP/pull.json"
 
       - name: Select sticky comment
         id: comment
@@ -220,6 +283,7 @@ jobs:
         env:
           EXPECTED_HEAD_SHA: ${{ steps.data.outputs.head_sha }}
           EXPECTED_REPOSITORY_ID: ${{ steps.data.outputs.repository_id }}
+          EXPECTED_HEAD_REPOSITORY_ID: ${{ steps.data.outputs.head_repository_id }}
           EXPECTED_BASE_BRANCH: ${{ steps.data.outputs.default_branch }}
         run: |
           set -euo pipefail
@@ -227,21 +291,21 @@ jobs:
           import json
           import os
           import sys
-
           MARKER = "<!-- babylonnative-binary-size -->"
           with open(sys.argv[1], encoding="utf-8") as source:
               pull = json.load(source)
           expected_sha = os.environ["EXPECTED_HEAD_SHA"]
           expected_repository_id = int(os.environ["EXPECTED_REPOSITORY_ID"])
+          expected_head_repository_id = int(os.environ["EXPECTED_HEAD_REPOSITORY_ID"])
           expected_base = os.environ["EXPECTED_BASE_BRANCH"]
           if (
               pull.get("state") != "open"
               or pull.get("head", {}).get("sha") != expected_sha
+              or pull.get("head", {}).get("repo", {}).get("id") != expected_head_repository_id
               or pull.get("base", {}).get("ref") != expected_base
               or pull.get("base", {}).get("repo", {}).get("id") != expected_repository_id
           ):
               raise SystemExit("The live pull request no longer matches the completed workflow run.")
-
           with open(sys.argv[2], encoding="utf-8") as source:
               pages = json.load(source)
           if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):

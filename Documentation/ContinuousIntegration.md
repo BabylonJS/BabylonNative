@@ -58,10 +58,11 @@ an unstripped copy outside the report for symbol attribution. Android reports th
 stripped size from the release APK; Linux reports a stripped CI build and uses GNU
 binutils, while Android uses the NDK's LLVM tools. Reports go to each job summary and
 to the `binary-size`, `binary-size-android-arm64` and `binary-size-linux-x64`
-artifacts. A final unprivileged pull-request job combines their `report.md` files with
-the pull-request number and head SHA in the data-only `binary-size-pr-comment`
-artifact. After the run completes, `.github/workflows/binary-size-comment.yml`
-validates that artifact and creates or updates one sticky pull-request comment. A
+artifacts. A final unprivileged pull-request job extracts only the base and head sizes
+for the three fixed configurations and stores those integers with the pull-request
+number and head SHA in the data-only `binary-size-pr-comment` artifact. After the run
+completes, `.github/workflows/binary-size-comment.yml` validates that structured
+artifact and creates or updates one sticky pull-request comment. A
 change of 1% or 64 KiB gets a notice; growth or shrinkage of 5% or 1 MiB gets a
 warning. The check is advisory and never fails because of a size change. The Win32 and
 Linux CI configurations turn on `BX_CONFIG_DEBUG` and `BABYLON_DEBUG_TRACE`, so read
@@ -72,12 +73,16 @@ job run only for pull requests, and manual runs do not post pull-request comment
 The comment workflow has `pull-requests: write`, but never checks out or executes pull
 request code. Its other permission is `actions: read`. It downloads only the exact
 `binary-size-pr-comment` artifact from the completed run, bounds the compressed and
-expanded sizes, accepts exactly the expected three regular files, and checks that the
-artifact's numeric pull-request number and full head SHA match both the
-`workflow_run.pull_requests` entry and the live open pull request. The summary is
-bounded UTF-8 text; it is passed through files, never interpolated into a shell script,
-and the comment API receives JSON built by a trusted inline script. The workflow
-updates only a marker comment owned by `github-actions[bot]`.
+expanded sizes, accepts one regular JSON file containing only bounded integers and
+fixed report IDs, and checks that the artifact's pull-request number and full head SHA
+match the source repository, branch and commit of a unique live open pull request.
+`workflow_run.pull_requests` is checked when GitHub supplies it; fork runs can leave
+that list empty, so the workflow queries the pull-request API using the trusted run
+source and applies the same repository, branch and SHA checks. The privileged workflow
+renders Markdown only from fixed labels and validated integers. Artifact text is never
+published or interpolated into a shell script, and the comment API receives JSON built
+by a trusted inline script. The workflow updates only a marker comment owned by
+`github-actions[bot]`.
 
 `.github/scripts/test-binary-size-elf.ps1` builds a tiny changed-symbol fixture with
 the NDK compiler and verifies that case-distinct ELF symbol labels remain separate in
