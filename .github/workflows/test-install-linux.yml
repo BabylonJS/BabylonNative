@@ -65,6 +65,6 @@ jobs:
             echo "| Build configuration | RelWithDebInfo |"
             echo "| JavaScript engine | JavaScriptCore |"
             echo "| Graphics API | OpenGL |"
-            echo "| Consumer targets built | TestInstall, TestInstallEmbedding |"
-            echo "| Consumer targets run | TestInstall, TestInstallEmbedding (TestInstall under Xvfb) |"
+            echo "| Consumer targets configured to build | TestInstall, TestInstallEmbedding |"
+            echo "| Consumer targets configured to run | TestInstall, TestInstallEmbedding (TestInstall under Xvfb) |"
           } >> "$GITHUB_STEP_SUMMARY"

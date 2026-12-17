@@ -63,6 +63,6 @@ jobs:
             '| Build configuration | RelWithDebInfo |'
             '| JavaScript engine | Chakra |'
             '| Graphics API | D3D11 |'
-            '| Consumer targets built | TestInstall, TestInstallEmbedding |'
-            '| Consumer targets run | TestInstall, TestInstallEmbedding |'
+            '| Consumer targets configured to build | TestInstall, TestInstallEmbedding |'
+            '| Consumer targets configured to run | TestInstall, TestInstallEmbedding |'
           ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY
