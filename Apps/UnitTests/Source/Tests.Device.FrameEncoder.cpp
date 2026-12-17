@@ -20,10 +20,6 @@
 #include <optional>
 #include <thread>
 
-#ifdef _WIN32
-#include <Windows.h>
-#endif
-
 extern Babylon::Graphics::Configuration g_deviceConfig;
 
 // Regression coverage for BabylonJS/BabylonNative#1767.
@@ -362,15 +358,8 @@ TEST(Device, ShutdownDrainsQueuedBackBufferClear)
 {
     auto lifecycle = std::async(std::launch::async, [] {
         auto config = g_deviceConfig;
-#ifdef _WIN32
-        // DXGI can wait for the window's owning thread during presentation.
-        config.Width = 64;
-        config.Height = 64;
-        const auto window = CreateWindowExW(0, L"STATIC", L"Shutdown test", WS_POPUP, 0, 0, 64, 64, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-        ASSERT_NE(window, nullptr) << "CreateWindowExW failed: " << GetLastError();
-        const auto destroyWindow = gsl::finally([window] { EXPECT_TRUE(DestroyWindow(window)); });
-        config.Window = window;
-#endif
+        // The shared test window belongs to the main thread, which is blocked below.
+        config.Window = {};
         Babylon::Graphics::DeviceImpl device{config};
         auto& context = device.GetContext();
         device.StartRenderingCurrentFrame();
