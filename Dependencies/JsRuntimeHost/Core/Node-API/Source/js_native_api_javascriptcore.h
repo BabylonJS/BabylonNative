@@ -29,6 +29,9 @@ struct napi_env__ {
   JSValueRef wrapper_info_symbol{};
   JSObjectRef function_prototype_call{};
   JSObjectRef to_number_function{};
+  JSValueRef arraybuffer_transfer{};
+  JSValueRef arraybuffer_detached_getter{};
+  JSValueRef arraybuffer_slice{};
 
   // Escapable scope bookkeeping: token -> whether that scope has escaped. Values
   // are rooted by the engine rather than by a scope here, so this exists only to
@@ -49,10 +52,14 @@ struct napi_env__ {
     init_symbol(wrapper_info_symbol, "BabylonNative_WrapperInfo");
     init_function_prototype_call();
     init_to_number_function();
+    init_arraybuffer_intrinsics();
   }
 
   ~napi_env__() {
     deinit_refs();
+    deinit_symbol(arraybuffer_slice);
+    deinit_symbol(arraybuffer_detached_getter);
+    deinit_symbol(arraybuffer_transfer);
     deinit_symbol(to_number_function);
     deinit_symbol(function_prototype_call);
     deinit_symbol(wrapper_info_symbol);
@@ -79,6 +86,7 @@ struct napi_env__ {
   void init_symbol(JSValueRef& symbol, const char* description);
   void init_function_prototype_call();
   void init_to_number_function();
+  void init_arraybuffer_intrinsics();
   void deinit_symbol(JSValueRef symbol);
 };
 
