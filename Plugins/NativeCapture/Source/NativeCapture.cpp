@@ -1,5 +1,6 @@
 #include <Babylon/Plugins/NativeCapture.h>
 #include <Babylon/JsRuntime.h>
+#include <Babylon/JsRuntimeScheduler.h>
 #include <Babylon/Graphics/DeviceContext.h>
 #include <Babylon/Graphics/FrameBuffer.h>
 
@@ -18,10 +19,16 @@ namespace
     using FrameProviderCleanup = std::function<void()>;
     using FrameProviderTicket = gsl::final_action<FrameProviderCleanup>;
 
-    void ReportCaptureCallbackError(Babylon::JsRuntime& runtime, std::exception_ptr exception)
+    void ReportCaptureCallbackError(const Babylon::JsRuntimeScheduler& runtimeScheduler, Napi::Env env, std::exception_ptr exception)
     {
-        runtime.Dispatch([exception{std::move(exception)}](Napi::Env env) {
-            Napi::Error::New(env, exception).ThrowAsJavaScriptException();
+        struct JavaScriptState final
+        {
+            Napi::Env Env;
+            std::exception_ptr Exception;
+        };
+        auto jsState = std::make_unique<JavaScriptState>(JavaScriptState{env, std::move(exception)});
+        runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [](JavaScriptState& state) {
+            Napi::Error::New(state.Env, state.Exception).ThrowAsJavaScriptException();
         });
     }
 
@@ -193,6 +200,7 @@ namespace Babylon::Plugins::Internal
         NativeCapture(const Napi::CallbackInfo& info)
             : Napi::ObjectWrap<NativeCapture>{info}
             , m_runtime{JsRuntime::GetFromJavaScript(info.Env())}
+            , m_runtimeScheduler{m_runtime}
             , m_jsData{Napi::Persistent(Napi::Object::New(info.Env()))}
         {
             auto& graphicsContext = Graphics::DeviceContext::GetFromJavaScript(info.Env());
@@ -271,6 +279,7 @@ namespace Babylon::Plugins::Internal
                 bytes.clear();
 
                 const auto callbacks = m_callbacks;
+                const auto runtimeScheduler = m_runtimeScheduler;
                 for (const auto& callback : callbacks)
                 {
                     if (callback->Removed)
@@ -284,7 +293,7 @@ namespace Babylon::Plugins::Internal
                     }
                     catch (...)
                     {
-                        ReportCaptureCallbackError(m_runtime, std::current_exception());
+                        ReportCaptureCallbackError(runtimeScheduler, env, std::current_exception());
                     }
                 }
             });
@@ -306,6 +315,7 @@ namespace Babylon::Plugins::Internal
         }
 
         JsRuntime& m_runtime;
+        JsRuntimeScheduler m_runtimeScheduler;
         std::vector<std::shared_ptr<Callback>> m_callbacks{};
         Napi::ObjectReference m_jsData{};
         std::optional<FrameProviderTicket> m_frameProviderTicket{};

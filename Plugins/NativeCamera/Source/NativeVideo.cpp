@@ -7,10 +7,16 @@ namespace Babylon::Plugins
 {
     namespace
     {
-        void ReportEventListenerError(JsRuntime& runtime, std::exception_ptr exception)
+        void ReportEventListenerError(const JsRuntimeScheduler& runtimeScheduler, Napi::Env env, std::exception_ptr exception)
         {
-            runtime.Dispatch([exception{std::move(exception)}](Napi::Env env) {
-                Napi::Error::New(env, exception).ThrowAsJavaScriptException();
+            struct JavaScriptState final
+            {
+                Napi::Env Env;
+                std::exception_ptr Exception;
+            };
+            auto jsState = std::make_unique<JavaScriptState>(JavaScriptState{env, std::move(exception)});
+            runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [](JavaScriptState& state) {
+                Napi::Error::New(state.Env, state.Exception).ThrowAsJavaScriptException();
             });
         }
     }
@@ -46,7 +52,7 @@ namespace Babylon::Plugins
 
     NativeVideo::NativeVideo(const Napi::CallbackInfo& info)
         : Napi::ObjectWrap<NativeVideo>{info}
-        , m_runtime{JsRuntime::GetFromJavaScript(info.Env())}
+        , m_runtimeScheduler{JsRuntime::GetFromJavaScript(info.Env())}
     {
     }
 
@@ -146,6 +152,8 @@ namespace Babylon::Plugins
         if (it != m_eventListeners.end())
         {
             const auto eventListeners = it->second;
+            const auto runtimeScheduler = m_runtimeScheduler;
+            const auto env = Env();
             for (const auto& eventListener : eventListeners)
             {
                 if (eventListener->Removed)
@@ -159,7 +167,7 @@ namespace Babylon::Plugins
                 }
                 catch (...)
                 {
-                    ReportEventListenerError(m_runtime, std::current_exception());
+                    ReportEventListenerError(runtimeScheduler, env, std::current_exception());
                 }
             }
         }

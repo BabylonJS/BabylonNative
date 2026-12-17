@@ -2,8 +2,8 @@
 #include <napi/napi.h>
 #include "CameraDevice.h"
 #include "MediaStream.h"
-#include <Babylon/JsRuntime.h>
 #include <Babylon/Graphics/DeviceContext.h>
+#include <Babylon/JsRuntimeScheduler.h>
 #include <algorithm>
 #include <memory>
 #include <unordered_map>
@@ -52,7 +52,7 @@ namespace Babylon::Plugins
         Napi::Value GetSrcObject(const Napi::CallbackInfo& info);
         void SetSrcObject(const Napi::CallbackInfo& info, const Napi::Value& value);
 
-        JsRuntime& m_runtime;
+        JsRuntimeScheduler m_runtimeScheduler;
         std::unordered_map<std::string, std::vector<std::shared_ptr<EventListener>>> m_eventListeners{};
 
         bool m_isReady{false};
