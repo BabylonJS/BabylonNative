@@ -1,5 +1,7 @@
 #include "UrlRequest_Base.h"
 
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <Unknwn.h>
@@ -151,25 +153,26 @@ namespace UrlLib
                 );
             }
 
-            const auto operation{state->client.SendRequestAsync(requestMessage)};
+            auto sendOperation = state->client.SendRequestAsync(requestMessage);
 
-            // Observe Abort(): the continuations below are guarded by m_cancellationSource, but that
-            // only skips them once the transfer has finished on its own, which can be long after the
-            // caller has gone. Cancelling the operation completes it now, as cancelled. Cancel() on a
-            // finished operation does nothing. The listener fires synchronously if the request was
-            // already aborted; the ticket is replaced on each hop and released before
-            // m_cancellationSource (a base member) is destroyed.
-            m_cancellationTicket.emplace(m_cancellationSource.add_listener([operation]() {
-                try
-                {
-                    operation.Cancel();
-                }
-                catch (const winrt::hresult_error&)
-                {
-                }
+            // The continuations below are guarded by m_cancellationSource, but that alone does not stop
+            // the in-flight WinRT operation, so Abort() would otherwise wait for the transport's own
+            // timeout. Cancelling the operation completes it with AsyncStatus::Canceled, which
+            // surfaces as an error. The listener reaches the operation through a holder that is
+            // cleared once the send finishes, so a long-lived request does not keep the completed
+            // operation (and the response it buffers) alive. emplace releases the previous hop's or
+            // send's listener.
+            auto pendingSend = std::make_shared<PendingSend>(sendOperation);
+            m_sendCancellationTicket.emplace(m_cancellationSource.add_listener([pendingSend]() {
+                pendingSend->Cancel();
             }));
 
-            return arcana::create_task<std::exception_ptr>(operation)
+            return arcana::create_task<std::exception_ptr>(sendOperation)
+                .then(arcana::inline_scheduler, arcana::cancellation::none(), [pendingSend](const arcana::expected<Web::Http::HttpResponseMessage, std::exception_ptr>& result)
+                {
+                    pendingSend->Release();
+                    return result;
+                })
                 .then(arcana::inline_scheduler, m_cancellationSource, [this, state, uri, redirectCount](Web::Http::HttpResponseMessage responseMessage) -> arcana::task<void, std::exception_ptr>
                 {
                     const int statusCode = static_cast<int>(responseMessage.StatusCode());
@@ -317,8 +320,46 @@ namespace UrlLib
         std::vector<std::byte> m_fileResponseBuffer;
 #endif
 
+        // Shared between the Abort() listener and the send's completion, which can run on different
+        // threads. Cancel() calls into WinRT outside the lock because cancelling can complete the
+        // operation (and so call Release()) synchronously.
+        class PendingSend
+        {
+        public:
+            using Operation = Foundation::IAsyncOperationWithProgress<Web::Http::HttpResponseMessage, Web::Http::HttpProgress>;
+
+            explicit PendingSend(Operation operation)
+                : m_operation{std::move(operation)}
+            {
+            }
+
+            void Cancel()
+            {
+                Operation operation{nullptr};
+                {
+                    std::lock_guard<std::mutex> lock{m_mutex};
+                    operation = m_operation;
+                }
+
+                if (operation)
+                {
+                    operation.Cancel();
+                }
+            }
+
+            void Release()
+            {
+                std::lock_guard<std::mutex> lock{m_mutex};
+                m_operation = nullptr;
+            }
+
+        private:
+            std::mutex m_mutex{};
+            Operation m_operation{nullptr};
+        };
+
         Storage::Streams::IBuffer m_responseBuffer{};
         Foundation::Uri m_uri{nullptr};
-        std::optional<arcana::cancellation::ticket> m_cancellationTicket{};
+        std::optional<arcana::cancellation::ticket> m_sendCancellationTicket{};
     };
 }

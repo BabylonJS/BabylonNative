@@ -179,6 +179,11 @@ asynchronous concepts. To sidestep this potentially needless complexity,
 order-of-operations. Calls made to `ScriptLoader::LoadScript` or 
 `ScriptLoader::Eval` are enqueued, and each enqueued work item will _fully_ 
 complete before the `ScriptLoader` allows the next work item to even begin.
+If a request reports that a script failed to load after request setup (for
+example, the file is missing), the failure is reported through the runtime's
+unhandled exception handler and the work items queued after it do not run,
+since they usually depend on that script. Request setup errors, such as an
+invalid URL, may instead be thrown synchronously by `UrlRequest::Open`.
 This has tricky nuances in edge cases and is somewhat strict within the 
 context of itself, but it allows for extremely safe and simple script 
 loading without forcing consumers to deal directly with asynchrony concerns.

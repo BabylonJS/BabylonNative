@@ -113,6 +113,11 @@ cross runners. `ci-complete` requires `AndroidTests`, `iOSTests`,
 and the ordinary build/install checks to succeed. It depends on `iOSTests`
 instead of redundantly depending on `iOS_Xcode26`, which is already required by `iOSTests`.
 Failures, cancellations and unexpected skips cannot pass the final gate.
+Temporarily, the macOS and iOS jobs (`MacOS*`, `iOS_Xcode26`, `iOSTests`,
+`iOS_NativeWebGPU`, `iOS_Installation` and `MacOS_Installation`) are skipped on pull requests
+while GitHub-hosted macOS runners are unreliable; they still run on pushes to `master`,
+and `ci-complete` accepts `skipped` for exactly those jobs on pull requests only.
+See [BabylonJS/BabylonNative#2233](https://github.com/BabylonJS/BabylonNative/issues/2233).
 
 The Babylon Native build system is founded on a lateral dependency management strategy 
 implemented using Git Submodules and CMake build targets. This system is designed to be

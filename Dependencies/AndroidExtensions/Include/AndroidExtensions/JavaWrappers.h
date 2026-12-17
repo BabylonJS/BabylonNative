@@ -258,6 +258,8 @@ namespace java::net
         int GetResponseCode() const;
 
         void SetRequestMethod(const std::string& requestMethod);
+
+        void Disconnect();
     };
 
     class URL : public lang::Object

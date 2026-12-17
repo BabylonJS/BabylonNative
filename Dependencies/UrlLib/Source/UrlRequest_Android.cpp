@@ -4,7 +4,9 @@
 #include <android/asset_manager.h>
 #include <AndroidExtensions/Globals.h>
 #include <AndroidExtensions/JavaWrappers.h>
+#include <mutex>
 #include <optional>
+#include <system_error>
 #include <unordered_map>
 
 using namespace android::global;
@@ -50,16 +52,6 @@ namespace UrlLib
             ThrowIfJniException(env);
         }
 
-        void Disconnect(const HttpURLConnection& connection)
-        {
-            JNIEnv* env{GetEnvForCurrentThread()};
-            jclass cls{env->GetObjectClass(static_cast<jobject>(connection))};
-            jmethodID method{env->GetMethodID(cls, "disconnect", "()V")};
-            env->CallVoidMethod(static_cast<jobject>(connection), method);
-            env->DeleteLocalRef(cls);
-            ThrowIfJniException(env);
-        }
-
         std::optional<std::string> GetHeaderFieldByName(const URLConnection& connection, const char* name)
         {
             JNIEnv* env{GetEnvForCurrentThread()};
@@ -101,6 +93,154 @@ namespace UrlLib
             env->DeleteLocalRef(resolvedStr);
             return result;
         }
+
+        class PendingConnection
+        {
+        public:
+            ~PendingConnection()
+            {
+                Release();
+            }
+
+            void Set(const HttpURLConnection& connection)
+            {
+                JNIEnv* env{GetEnvForCurrentThread()};
+                jobject connectionRef{env->NewGlobalRef(static_cast<jobject>(connection))};
+                jobject previousRef{};
+                bool disconnect{};
+                {
+                    std::lock_guard<std::mutex> lock{m_mutex};
+                    disconnect = m_disconnected;
+                    if (!disconnect)
+                    {
+                        previousRef = m_connection;
+                        m_connection = connectionRef;
+                        connectionRef = nullptr;
+                    }
+                }
+
+                if (previousRef != nullptr)
+                {
+                    env->DeleteGlobalRef(previousRef);
+                }
+
+                if (connectionRef != nullptr)
+                {
+                    DisconnectReference(connectionRef);
+                    env->DeleteGlobalRef(connectionRef);
+                }
+            }
+
+            void Disconnect() noexcept
+            {
+                Disconnect(true);
+            }
+
+            bool DisconnectIfRequested() noexcept
+            {
+                return Disconnect(false);
+            }
+
+            void Release() noexcept
+            {
+                JNIEnv* env{};
+                jobject connectionRef{};
+                try
+                {
+                    env = GetEnvForCurrentThread();
+                    {
+                        std::lock_guard<std::mutex> lock{m_mutex};
+                        connectionRef = m_connection;
+                        m_connection = nullptr;
+                    }
+                }
+                catch (...)
+                {
+                }
+
+                if (env != nullptr && connectionRef != nullptr)
+                {
+                    env->DeleteGlobalRef(connectionRef);
+                }
+            }
+
+        private:
+            bool Disconnect(bool request) noexcept
+            {
+                {
+                    std::lock_guard<std::mutex> lock{m_mutex};
+                    if (request)
+                    {
+                        m_disconnected = true;
+                    }
+                    if (!m_disconnected)
+                    {
+                        return false;
+                    }
+                }
+
+                JNIEnv* env{};
+                jobject connectionRef{};
+                try
+                {
+                    env = GetEnvForCurrentThread();
+                    {
+                        std::lock_guard<std::mutex> lock{m_mutex};
+                        if (m_connection != nullptr)
+                        {
+                            connectionRef = env->NewGlobalRef(m_connection);
+                        }
+                    }
+
+                    if (connectionRef != nullptr)
+                    {
+                        DisconnectReference(connectionRef);
+                    }
+                }
+                catch (...)
+                {
+                }
+
+                if (env != nullptr && connectionRef != nullptr)
+                {
+                    env->DeleteGlobalRef(connectionRef);
+                }
+
+                return true;
+            }
+
+            static void DisconnectReference(jobject connectionRef) noexcept
+            {
+                try
+                {
+                    HttpURLConnection{connectionRef}.Disconnect();
+                }
+                catch (...)
+                {
+                }
+            }
+
+            std::mutex m_mutex{};
+            jobject m_connection{};
+            bool m_disconnected{};
+        };
+
+        class ConnectionScope
+        {
+        public:
+            explicit ConnectionScope(std::shared_ptr<PendingConnection> connection)
+                : m_connection{std::move(connection)}
+            {
+            }
+
+            ~ConnectionScope()
+            {
+                m_connection->Release();
+            }
+
+        private:
+            std::shared_ptr<PendingConnection> m_connection;
+        };
     }
 
     class UrlRequest::Impl : public ImplBase
@@ -134,8 +274,20 @@ namespace UrlLib
 
         arcana::task<void, std::exception_ptr> SendAsync()
         {
-            return arcana::make_task(arcana::threadpool_scheduler, m_cancellationSource, [this]()
+            auto pendingConnection = std::make_shared<PendingConnection>();
+            m_connectionCancellationTicket.emplace(m_cancellationSource.add_listener([pendingConnection]() {
+                pendingConnection->Disconnect();
+            }));
+
+            return arcana::make_task(arcana::threadpool_scheduler, m_cancellationSource, [this, pendingConnection]()
             {
+                const ConnectionScope connectionScope{pendingConnection};
+                const auto throwIfCancelled = [this, pendingConnection]() {
+                    if (pendingConnection->DisconnectIfRequested() || m_cancellationSource.cancelled())
+                    {
+                        throw std::system_error{std::make_error_code(std::errc::operation_canceled)};
+                    }
+                };
                 try
                 {
                     if (m_schemeIsApp)
@@ -176,15 +328,24 @@ namespace UrlLib
 
                         for (;;)
                         {
+                            throwIfCancelled();
+
                             URL url{currentUrl.data()};
                             URLConnection connection{url.OpenConnection()};
                             const bool isHttp{connection.GetClass().IsAssignableFrom(HttpURLConnection::Class())};
                             if (isHttp)
                             {
+                                HttpURLConnection httpConnection{static_cast<HttpURLConnection>(connection)};
+                                pendingConnection->Set(httpConnection);
+                                throwIfCancelled();
                                 // Follow redirects explicitly so Redirected() tracks actual redirect
                                 // hops (including A -> B -> A cycles whose final URL matches the
                                 // original URL).
-                                SetInstanceFollowRedirects(static_cast<HttpURLConnection>(connection), false);
+                                SetInstanceFollowRedirects(httpConnection, false);
+                            }
+                            else
+                            {
+                                throwIfCancelled();
                             }
 
                             // set request headers
@@ -206,28 +367,37 @@ namespace UrlLib
                                 const size_t numBytes = requestBody.size();
                                 connection.SetRequestProperty("Content-Length", std::to_string(numBytes));
 
+                                throwIfCancelled();
                                 OutputStream outputStream{connection.GetOutputStream()};
+                                throwIfCancelled();
                                 OutputStreamWriter writer{outputStream};
                                 writer.Write(requestBody);
                                 writer.Close();
                             }
 
+                            throwIfCancelled();
                             connection.Connect();
+                            // disconnect() is a no-op until HttpURLConnection creates its transport.
+                            // Repeat a cancellation requested during setup now that Connect() has done so.
+                            throwIfCancelled();
 
                             int statusCode{static_cast<int>(UrlStatusCode::Ok)};
                             if (isHttp)
                             {
                                 statusCode = static_cast<HttpURLConnection>(connection).GetResponseCode();
+                                throwIfCancelled();
                                 if (Http::IsRedirectStatus(statusCode))
                                 {
                                     const std::optional<std::string> location = GetHeaderFieldByName(connection, "Location");
                                     if (location.has_value() && !location->empty())
                                     {
-                                        Disconnect(static_cast<HttpURLConnection>(connection));
+                                        pendingConnection->Release();
+                                        static_cast<HttpURLConnection>(connection).Disconnect();
+                                        throwIfCancelled();
                                         if (redirectCount >= Http::MaxRedirects)
                                         {
                                             // Exceeded redirect limit: retain status 0 (network error).
-                                            return;
+                                            break;
                                         }
 
                                         const std::string previousUrl{static_cast<std::string>(url.ToString())};
@@ -236,7 +406,7 @@ namespace UrlLib
                                         if (nextScheme != "http" && nextScheme != "https")
                                         {
                                             // Reject redirects to non-HTTP(S) schemes such as file://.
-                                            return;
+                                            break;
                                         }
 
                                         if (!Http::SameOrigin(previousUrl, nextUrl))
@@ -353,6 +523,13 @@ namespace UrlLib
                 {
                     // Catch Java exceptions, but retain the default status code of 0 to indicate a client side error.
                 }
+
+                if (pendingConnection->DisconnectIfRequested() || m_cancellationSource.cancelled())
+                {
+                    ResetForOpen();
+                    m_responseBuffer.clear();
+                    throw std::system_error{std::make_error_code(std::errc::operation_canceled)};
+                }
             });
         }
 
@@ -365,6 +542,7 @@ namespace UrlLib
         bool m_schemeIsApp{};
         std::string m_appPathOrUrl{};
         std::vector<std::byte> m_responseBuffer{};
+        std::optional<arcana::cancellation::ticket> m_connectionCancellationTicket{};
     };
 }
 
