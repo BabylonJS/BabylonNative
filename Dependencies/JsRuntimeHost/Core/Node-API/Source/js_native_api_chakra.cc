@@ -540,6 +540,12 @@ static const char* error_messages[] = {
   "Thread-safe function queue is full",
   "Thread-safe function handle is closing",
   "A bigint was expected",
+  "A date was expected",
+  "An arraybuffer was expected",
+  "A detachable arraybuffer was expected",
+  "Main thread would deadlock",
+  "External buffers are not allowed",
+  "Cannot run JavaScript",
 };
 
 napi_status napi_get_last_error_info(napi_env env,
@@ -552,9 +558,9 @@ napi_status napi_get_last_error_info(napi_env env,
   // We don't have a napi_status_last as this would result in an ABI
   // change each time a message was added.
   static_assert(
-    std::size(error_messages) == napi_bigint_expected + 1,
+    std::size(error_messages) == napi_cannot_run_js + 1,
     "Count of error messages must match count of error values");
-  assert(env->last_error.error_code <= napi_callback_scope_mismatch);
+  assert(env->last_error.error_code <= napi_cannot_run_js);
 
   // Wait until someone requests the last error information to fetch the error
   // message string
@@ -2148,6 +2154,69 @@ napi_status napi_get_arraybuffer_info(napi_env env,
     *byte_length = static_cast<size_t>(storageLength);
   }
 
+  return napi_ok;
+}
+
+// Win10's in-box Chakra exposes no way to detach an ArrayBuffer: jsrt has no
+// detach entry point, and the engine predates ES2024 ArrayBuffer.prototype.transfer().
+// Report the missing capability with a catchable ENOTSUP error and leave the
+// original buffer intact and usable.
+napi_status napi_detach_arraybuffer(napi_env env, napi_value arraybuffer) {
+  CHECK_ENV(env);
+  CHECK_ARG(env, arraybuffer);
+
+  JsValueType valueType;
+  CHECK_JSRT(env, JsGetValueType(reinterpret_cast<JsValueRef>(arraybuffer), &valueType));
+  RETURN_STATUS_IF_FALSE(env, valueType == JsArrayBuffer, napi_arraybuffer_expected);
+
+  CHECK_NAPI(napi_throw_error(
+      env, "ENOTSUP",
+      "ArrayBuffer detach is not supported by the underlying JavaScript engine (Chakra)."));
+  return napi_set_last_error(env, napi_pending_exception);
+}
+
+napi_status napi_is_detached_arraybuffer(napi_env env,
+                                         napi_value arraybuffer,
+                                         bool* result) {
+  CHECK_ENV(env);
+  CHECK_ARG(env, arraybuffer);
+  CHECK_ARG(env, result);
+
+  JsValueRef jsValue = reinterpret_cast<JsValueRef>(arraybuffer);
+  JsValueType valueType;
+  CHECK_JSRT(env, JsGetValueType(jsValue, &valueType));
+  if (valueType != JsArrayBuffer) {
+    *result = false;
+    napi_clear_last_error(env);
+    return napi_ok;
+  }
+
+  BYTE* storageData;
+  unsigned int storageLength;
+  CHECK_JSRT(env, JsGetArrayBufferStorage(jsValue, &storageData, &storageLength));
+  if (storageData != nullptr) {
+    *result = false;
+    napi_clear_last_error(env);
+    return napi_ok;
+  }
+
+  // Both a detached buffer (for example after WebAssembly.Memory.prototype.grow) and a live
+  // zero-length ArrayBuffer have a null storage pointer on Chakra. ArrayBuffer.prototype.slice
+  // throws a TypeError for a detached buffer and succeeds for a live zero-length one.
+  JsValueRef args[1] = {jsValue};
+  JsValueRef sliceResult = JS_INVALID_REFERENCE;
+  JsErrorCode err = JsCallFunction(env->arraybuffer_slice_function, args, 1, &sliceResult);
+  if (err == JsErrorScriptException) {
+    JsValueRef exception = JS_INVALID_REFERENCE;
+    CHECK_JSRT(env, JsGetAndClearException(&exception));
+    *result = true;
+    napi_clear_last_error(env);
+    return napi_ok;
+  }
+  CHECK_JSRT(env, err);
+
+  *result = false;
+  napi_clear_last_error(env);
   return napi_ok;
 }
 

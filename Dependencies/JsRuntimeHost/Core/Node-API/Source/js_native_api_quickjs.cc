@@ -2059,34 +2059,97 @@ napi_status napi_create_arraybuffer(napi_env env, size_t byte_length, void** dat
 }
 
 namespace {
-  void ArrayBufferFreeCallback(JSRuntime* rt, void* opaque, void* ptr) {
-    ExternalData* externalData = reinterpret_cast<ExternalData*>(opaque);
-    if (externalData != nullptr) {
-      // Invoke via the class finalizer which calls _cb properly
-      ExternalData::RunCallback(externalData);
-      delete externalData;
+  napi_status AttachFinalizerHolder(napi_env env,
+                                    JSValueConst jsObject,
+                                    void* finalizeData,
+                                    napi_finalize finalizeCb,
+                                    void* finalizeHint) {
+    JSRuntime* rt = JS_GetRuntime(env->context);
+    InitClassIds(rt);
+
+    JSValue holder = JS_NewObjectClass(env->context, js_external_class_id);
+    if (JS_IsException(holder)) {
+      return napi_set_last_error(env, napi_generic_failure);
     }
+
+    JSValue symbol = JS_NewSymbol(env->context, "napi.finalizer", false);
+    if (JS_IsException(symbol)) {
+      JS_FreeValue(env->context, holder);
+      return napi_set_last_error(env, napi_generic_failure);
+    }
+
+    JSAtom atom = JS_ValueToAtom(env->context, symbol);
+    JS_FreeValue(env->context, symbol);
+    if (atom == JS_ATOM_NULL) {
+      JS_FreeValue(env->context, holder);
+      return napi_set_last_error(env, napi_generic_failure);
+    }
+
+    // JS_DefinePropertyValue consumes its value regardless of success. Pass a
+    // duplicate and retain the local reference until the definition succeeds,
+    // so an attachment failure does not invoke a finalizer for memory that
+    // remains owned by the caller. Keep the property non-configurable and
+    // non-writable so script cannot delete or replace it to trigger early
+    // finalization.
+    int defineResult = JS_DefinePropertyValue(
+      env->context,
+      jsObject,
+      atom,
+      JS_DupValue(env->context, holder),
+      JS_PROP_HAS_VALUE);
+    JS_FreeAtom(env->context, atom);
+    if (defineResult < 0) {
+      JS_FreeValue(env->context, holder);
+      return napi_set_last_error(env, napi_pending_exception);
+    }
+
+    JS_SetOpaque(holder, new ExternalData(env, finalizeData, finalizeCb, finalizeHint));
+    JS_FreeValue(env->context, holder);
+    return napi_ok;
   }
 }
 
 napi_status napi_create_external_arraybuffer(napi_env env, void* external_data, size_t byte_length, napi_finalize finalize_cb, void* finalize_hint, napi_value* result) {
   CHECK_ENV(env);
   CHECK_ARG(env, result);
-  
-  ExternalData* externalDataInfo = new ExternalData(env, external_data, finalize_cb, finalize_hint);
-  
-  JSValue arrayBuffer = JS_NewArrayBuffer(env->context, 
-                                          reinterpret_cast<uint8_t*>(external_data), 
-                                          byte_length, 
-                                          ArrayBufferFreeCallback, 
-                                          externalDataInfo, 
+
+  if (external_data == nullptr && byte_length != 0) {
+    return napi_set_last_error(env, napi_invalid_arg);
+  }
+
+  // Node treats a zero-length external ArrayBuffer with a null backing store
+  // as detached. quickjs-ng otherwise creates a valid zero-length buffer.
+  const bool createDetached = external_data == nullptr && byte_length == 0;
+
+  JSValue arrayBuffer = JS_NewArrayBuffer(env->context,
+                                          reinterpret_cast<uint8_t*>(external_data),
+                                          byte_length,
+                                          nullptr,
+                                          nullptr,
                                           0);
-  
+
   if (JS_IsException(arrayBuffer)) {
-    delete externalDataInfo;
     return napi_set_last_error(env, napi_generic_failure);
   }
-  
+
+  // Let a holder owned by the ArrayBuffer run the Node-API finalizer. Using
+  // QuickJS's backing-store free callback is unsafe for detachable buffers:
+  // quickjs-ng invokes it once during detach and again during object teardown.
+  // The holder instead survives detach and finalizes exactly once with the
+  // ArrayBuffer object, while QuickJS never tries to free embedder-owned data.
+  if (finalize_cb != nullptr) {
+    napi_status status = AttachFinalizerHolder(
+      env, arrayBuffer, external_data, finalize_cb, finalize_hint);
+    if (status != napi_ok) {
+      JS_FreeValue(env->context, arrayBuffer);
+      return status;
+    }
+  }
+
+  if (createDetached) {
+    JS_DetachArrayBuffer(env->context, arrayBuffer);
+  }
+
   *result = FromJSValue(env, arrayBuffer);
   napi_clear_last_error(env);
   return napi_ok;
@@ -2095,19 +2158,39 @@ napi_status napi_create_external_arraybuffer(napi_env env, void* external_data, 
 napi_status napi_get_arraybuffer_info(napi_env env, napi_value arraybuffer, void** data, size_t* byte_length) {
   CHECK_ENV(env);
   CHECK_ARG(env, arraybuffer);
-  
+
   JSValue jsArrayBuffer = ToJSValue(arraybuffer);
-  size_t size;
+  if (!JS_IsArrayBuffer(jsArrayBuffer)) {
+    return napi_set_last_error(env, napi_invalid_arg);
+  }
+
+  // JS_GetArrayBuffer throws a TypeError into the context when the buffer is
+  // detached; check detachment first so querying a detached buffer returns
+  // (nullptr, 0) without leaving a pending exception.
+  bool detached = false;
+  CHECK_NAPI(napi_is_detached_arraybuffer(env, arraybuffer, &detached));
+  if (detached) {
+    if (data != nullptr) {
+      *data = nullptr;
+    }
+    if (byte_length != nullptr) {
+      *byte_length = 0;
+    }
+    napi_clear_last_error(env);
+    return napi_ok;
+  }
+
+  size_t size = 0;
   uint8_t* bufferData = JS_GetArrayBuffer(env->context, &size, jsArrayBuffer);
-  
+
   if (data != nullptr) {
     *data = bufferData;
   }
-  
+
   if (byte_length != nullptr) {
     *byte_length = size;
   }
-  
+
   napi_clear_last_error(env);
   return napi_ok;
 }
@@ -2881,10 +2964,16 @@ napi_status napi_get_date_value(napi_env env, napi_value value, double* result) 
 napi_status napi_detach_arraybuffer(napi_env env, napi_value arraybuffer) {
   CHECK_ENV(env);
   CHECK_ARG(env, arraybuffer);
-  
+
   JSValue jsArrayBuffer = ToJSValue(arraybuffer);
+  if (!JS_IsArrayBuffer(jsArrayBuffer)) {
+    return napi_set_last_error(env, napi_arraybuffer_expected);
+  }
+  if (JS_IsImmutableArrayBuffer(jsArrayBuffer) != 0) {
+    return napi_set_last_error(env, napi_detachable_arraybuffer_expected);
+  }
   JS_DetachArrayBuffer(env->context, jsArrayBuffer);
-  
+
   napi_clear_last_error(env);
   return napi_ok;
 }
@@ -2893,14 +2982,28 @@ napi_status napi_is_detached_arraybuffer(napi_env env, napi_value value, bool* r
   CHECK_ENV(env);
   CHECK_ARG(env, value);
   CHECK_ARG(env, result);
-  
+
   JSValue jsValue = ToJSValue(value);
-  size_t size;
-  uint8_t* data = JS_GetArrayBuffer(env->context, &size, jsValue);
-  
-  // A detached ArrayBuffer returns NULL for data
-  *result = (data == nullptr);
-  
+  if (!JS_IsArrayBuffer(jsValue)) {
+    *result = false;
+    napi_clear_last_error(env);
+    return napi_ok;
+  }
+
+  // Call the ArrayBuffer.prototype.detached getter captured at attach time so
+  // script monkey-patching cannot spoof detachment and zero-length attached
+  // buffers are distinguished from detached ones.
+  JSValue detached = JS_Call(env->context, env->arraybuffer_detached_getter, jsValue, 0, nullptr);
+  if (JS_IsException(detached)) {
+    return napi_set_last_error(env, napi_pending_exception);
+  }
+  int detachedBool = JS_ToBool(env->context, detached);
+  JS_FreeValue(env->context, detached);
+  if (detachedBool < 0) {
+    return napi_set_last_error(env, napi_pending_exception);
+  }
+  *result = detachedBool != 0;
+
   napi_clear_last_error(env);
   return napi_ok;
 }

@@ -69,7 +69,20 @@ struct napi_env__ {
                              "(function (value) { try { return +value; } catch (error) { return {error}; } })"),
                          "napi-to-number.js")
                          .asObject(rt)
-                         .asFunction(rt)} {
+                         .asFunction(rt)}
+    , arraybuffer_slice{array_buffer_ctor.getPropertyAsObject(rt, "prototype").getPropertyAsFunction(rt, "slice")} {
+    auto abProto = array_buffer_ctor.getPropertyAsObject(rt, "prototype");
+    auto transferVal = abProto.getProperty(rt, "transfer");
+    if (transferVal.isObject() && transferVal.getObject(rt).isFunction(rt)) {
+      arraybuffer_transfer.emplace(transferVal.getObject(rt).getFunction(rt));
+    }
+    auto detachedVal = rt.evaluateJavaScript(
+        std::make_shared<facebook::jsi::StringBuffer>(
+            "(function () { var d = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'detached'); return d && d.get; })()"),
+        "napi-arraybuffer-detached.js");
+    if (detachedVal.isObject() && detachedVal.getObject(rt).isFunction(rt)) {
+      arraybuffer_detached_getter.emplace(detachedVal.getObject(rt).getFunction(rt));
+    }
   }
 
   facebook::jsi::Runtime& rt;
@@ -80,6 +93,9 @@ struct napi_env__ {
   facebook::jsi::Function typed_array_ctor[9];
   facebook::jsi::Function boolean_func;
   facebook::jsi::Function to_number_func;
+  facebook::jsi::Function arraybuffer_slice;
+  std::optional<facebook::jsi::Function> arraybuffer_transfer;
+  std::optional<facebook::jsi::Function> arraybuffer_detached_getter;
 
   facebook::jsi::Value last_exception;
 };
@@ -719,6 +735,8 @@ namespace Napi {
 
     void* Data() const;        ///< Gets a pointer to the data buffer.
     size_t ByteLength() const; ///< Gets the length of the array buffer in bytes.
+    bool IsDetached() const;
+    void Detach();
 
   private:
     static jsi::ArrayBuffer FromExternal(napi_env env, void* externalData, size_t byteLength);
