@@ -1,6 +1,7 @@
 // Shared pimpl code (not an actual header)
 
 #ifdef URLLIB_TEST_HOOKS
+#include <arcana/threading/task_schedulers.h>
 #include <exception>
 #include <functional>
 #include <mutex>
