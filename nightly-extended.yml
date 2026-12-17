@@ -207,7 +207,7 @@ jobs:
     vmImage: 'macOS-26'
   timeoutInMinutes: 60
   variables:
-    UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1:symbolize=1:suppressions=$(Build.SourcesDirectory)/.github/ubsan_suppressions.txt
+    UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1:symbolize=1
     ASAN_OPTIONS: abort_on_error=1
   steps:
   - checkout: self
@@ -221,6 +221,8 @@ jobs:
         -D BABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON \
         -D BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON \
         -D ENABLE_SANITIZERS=ON \
+        -D CMAKE_CXX_FLAGS="-fsanitize-ignorelist=$(Build.SourcesDirectory)/.github/ubsan_ignorelist.txt" \
+        -D CMAKE_OBJCXX_FLAGS="-fsanitize-ignorelist=$(Build.SourcesDirectory)/.github/ubsan_ignorelist.txt" \
         -D BABYLON_NATIVE_TESTS_USE_NOOP_METAL_DEVICE=ON
     displayName: 'Generate macOS solution'
 
