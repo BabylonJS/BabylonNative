@@ -1,7 +1,40 @@
 #include "ShaderCacheImpl.h"
 
+#include <Babylon/Plugins/ShaderCacheFingerprint.h>
+
+#include <algorithm>
+#include <array>
+#include <limits>
+
 namespace
 {
+    constexpr uint32_t MAX_SERIALIZED_BYTE_COUNT{256u * 1024u * 1024u};
+    constexpr uint32_t MAX_SERIALIZED_STRING_SIZE{1024u * 1024u};
+    constexpr uint32_t MAX_SERIALIZED_COLLECTION_SIZE{1024u * 1024u};
+
+    template<typename T>
+    bool LoadValue(std::istream& stream, T& value)
+    {
+        stream.read(reinterpret_cast<char*>(&value), sizeof(T));
+        return static_cast<bool>(stream);
+    }
+
+    bool LoadData(std::istream& stream, char* data, size_t size)
+    {
+        if (size == 0)
+        {
+            return true;
+        }
+
+        if (size > static_cast<size_t>(std::numeric_limits<std::streamsize>::max()))
+        {
+            return false;
+        }
+
+        stream.read(data, static_cast<std::streamsize>(size));
+        return static_cast<bool>(stream);
+    }
+
     void SaveString(std::ostream& stream, const std::string& string)
     {
         uint32_t stringSize{static_cast<uint32_t>(string.size())};
@@ -9,12 +42,16 @@ namespace
         stream.write(reinterpret_cast<const char*>(string.data()), string.size());
     }
 
-    void LoadString(std::istream& stream, std::string& string)
+    bool LoadString(std::istream& stream, std::string& string)
     {
-        uint32_t stringSize;
-        stream.read(reinterpret_cast<char*>(&stringSize), sizeof(uint32_t));
+        uint32_t stringSize{};
+        if (!LoadValue(stream, stringSize) || stringSize > MAX_SERIALIZED_STRING_SIZE)
+        {
+            return false;
+        }
+
         string.resize(stringSize);
-        stream.read(string.data(), stringSize);
+        return LoadData(stream, string.data(), string.size());
     }
 
     void SaveBytes(std::ostream& stream, const std::vector<uint8_t>& bytes)
@@ -24,12 +61,16 @@ namespace
         stream.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
     }
 
-    void LoadBytes(std::istream& stream, std::vector<uint8_t>& bytes)
+    bool LoadBytes(std::istream& stream, std::vector<uint8_t>& bytes)
     {
         uint32_t byteCount{};
-        stream.read(reinterpret_cast<char*>(&byteCount), sizeof(uint32_t));
+        if (!LoadValue(stream, byteCount) || byteCount > MAX_SERIALIZED_BYTE_COUNT)
+        {
+            return false;
+        }
+
         bytes.resize(byteCount);
-        stream.read(reinterpret_cast<char*>(bytes.data()), bytes.size());
+        return LoadData(stream, reinterpret_cast<char*>(bytes.data()), bytes.size());
     }
 
     std::string NormalizeLineEndings(std::string_view source)
@@ -73,7 +114,8 @@ namespace Babylon::Plugins::ShaderCache
     // 15: Vulkan and OpenGL ES output drops RelaxedPrecision, and OpenGL ES defaults to highp, so
     //     version-14 entries would keep the old fp16 precision.
     // 16: Metal vertex shaders mark the position output invariant.
-    static const uint32_t CACHE_VERSION = 16;
+    // 17: include a build-derived shader compiler fingerprint in the file header.
+    static const uint32_t CACHE_VERSION = 17;
 
     void ShaderCacheImpl::Clear()
     {
@@ -85,6 +127,7 @@ namespace Babylon::Plugins::ShaderCache
     {
         uint32_t cacheVersion{CACHE_VERSION};
         stream.write(reinterpret_cast<const char*>(&cacheVersion), sizeof(uint32_t));
+        stream.write(ShaderCompilerFingerprint.data(), ShaderCompilerFingerprint.size());
         SaveEntries(stream, m_cache);
         SaveEntries(stream, m_computeCache);
         return static_cast<uint32_t>(m_cache.size() + m_computeCache.size());
@@ -92,16 +135,39 @@ namespace Babylon::Plugins::ShaderCache
 
     uint32_t ShaderCacheImpl::Load(std::istream& stream)
     {
-        uint32_t cacheVersion;
-        stream.read(reinterpret_cast<char*>(&cacheVersion), sizeof(uint32_t));
-        if (cacheVersion != CACHE_VERSION)
+        try
+        {
+            uint32_t cacheVersion{};
+            if (!LoadValue(stream, cacheVersion) || cacheVersion != CACHE_VERSION)
+            {
+                return 0;
+            }
+
+            std::array<char, ShaderCompilerFingerprint.size()> compilerFingerprint{};
+            if (!LoadData(stream, compilerFingerprint.data(), compilerFingerprint.size()) ||
+                !std::equal(compilerFingerprint.begin(), compilerFingerprint.end(), ShaderCompilerFingerprint.begin()))
+            {
+                return 0;
+            }
+
+            ShaderMap cache;
+            ShaderMap computeCache;
+            uint32_t programCount{};
+            uint32_t computeCount{};
+            if (!LoadEntries(stream, cache, programCount) ||
+                !LoadEntries(stream, computeCache, computeCount))
+            {
+                return 0;
+            }
+
+            m_cache = std::move(cache);
+            m_computeCache = std::move(computeCache);
+            return programCount + computeCount;
+        }
+        catch (...)
         {
             return 0;
         }
-
-        const uint32_t programCount = LoadEntries(stream, m_cache);
-        const uint32_t computeCount = LoadEntries(stream, m_computeCache);
-        return programCount + computeCount;
     }
 
     void ShaderCacheImpl::SaveEntries(std::ostream& stream, const ShaderMap& entries)
@@ -149,64 +215,112 @@ namespace Babylon::Plugins::ShaderCache
         }
     }
 
-    uint32_t ShaderCacheImpl::LoadEntries(std::istream& stream, ShaderMap& entries)
+    bool ShaderCacheImpl::LoadEntries(std::istream& stream, ShaderMap& entries, uint32_t& entryCount)
     {
         uint32_t cacheSize{};
-        stream.read(reinterpret_cast<char*>(&cacheSize), sizeof(uint32_t));
+        if (!LoadValue(stream, cacheSize) || cacheSize > MAX_SERIALIZED_COLLECTION_SIZE)
+        {
+            return false;
+        }
+
         for (unsigned int i = 0; i < cacheSize; i++)
         {
-            ShaderHash hash;
-            stream.read(reinterpret_cast<char*>(&hash), sizeof(ShaderHash));
+            ShaderHash hash{};
+            if (!LoadValue(stream, hash))
+            {
+                return false;
+            }
+
             std::shared_ptr<Graphics::BgfxShaderInfo> info = std::make_shared<Graphics::BgfxShaderInfo>();
-            LoadBytes(stream, info->VertexBytes);
-            LoadBytes(stream, info->FragmentBytes);
-            LoadBytes(stream, info->ComputeBytes);
-            uint32_t vertexAttributeLocationCount;
-            stream.read(reinterpret_cast<char*>(&vertexAttributeLocationCount), sizeof(uint32_t));
+            if (!LoadBytes(stream, info->VertexBytes) ||
+                !LoadBytes(stream, info->FragmentBytes) ||
+                !LoadBytes(stream, info->ComputeBytes))
+            {
+                return false;
+            }
+
+            uint32_t vertexAttributeLocationCount{};
+            if (!LoadValue(stream, vertexAttributeLocationCount) ||
+                vertexAttributeLocationCount > MAX_SERIALIZED_COLLECTION_SIZE)
+            {
+                return false;
+            }
+
             for (unsigned int vertexAttributeLocation = 0; vertexAttributeLocation < vertexAttributeLocationCount; vertexAttributeLocation++)
             {
                 std::string locationName;
-                LoadString(stream, locationName);
-                uint32_t locationIndex;
-                stream.read(reinterpret_cast<char*>(&locationIndex), sizeof(uint32_t));
+                uint32_t locationIndex{};
+                if (!LoadString(stream, locationName) || !LoadValue(stream, locationIndex))
+                {
+                    return false;
+                }
+
                 info->VertexAttributeLocations[locationName] = locationIndex;
             }
 
-            uint32_t builtInInstanceDataSlotCount;
-            stream.read(reinterpret_cast<char*>(&builtInInstanceDataSlotCount), sizeof(uint32_t));
+            uint32_t builtInInstanceDataSlotCount{};
+            if (!LoadValue(stream, builtInInstanceDataSlotCount) ||
+                builtInInstanceDataSlotCount > MAX_SERIALIZED_COLLECTION_SIZE)
+            {
+                return false;
+            }
+
             for (unsigned int index = 0; index < builtInInstanceDataSlotCount; ++index)
             {
                 std::string name;
-                LoadString(stream, name);
-                uint32_t slot;
-                stream.read(reinterpret_cast<char*>(&slot), sizeof(uint32_t));
+                uint32_t slot{};
+                if (!LoadString(stream, name) || !LoadValue(stream, slot))
+                {
+                    return false;
+                }
+
                 info->BuiltInInstanceDataSlots[name] = slot;
             }
 
-            uint32_t stageCount;
-            stream.read(reinterpret_cast<char*>(&stageCount), sizeof(uint32_t));
+            uint32_t stageCount{};
+            if (!LoadValue(stream, stageCount) || stageCount > MAX_SERIALIZED_COLLECTION_SIZE)
+            {
+                return false;
+            }
+
             for (unsigned int stage = 0; stage < stageCount; stage++)
             {
                 std::string stageName;
-                LoadString(stream, stageName);
-                uint8_t stageIndex;
-                stream.read(reinterpret_cast<char*>(&stageIndex), sizeof(uint8_t));
+                uint8_t stageIndex{};
+                if (!LoadString(stream, stageName) || !LoadValue(stream, stageIndex))
+                {
+                    return false;
+                }
+
                 info->UniformStages[stageName] = stageIndex;
             }
 
             uint32_t nameCount{};
-            stream.read(reinterpret_cast<char*>(&nameCount), sizeof(nameCount));
+            if (!LoadValue(stream, nameCount) || nameCount > MAX_SERIALIZED_COLLECTION_SIZE)
+            {
+                return false;
+            }
+
             for (uint32_t index = 0; index < nameCount; ++index)
             {
                 std::string compiledName;
                 std::string originalName;
-                LoadString(stream, compiledName);
-                LoadString(stream, originalName);
+                if (!LoadString(stream, compiledName) || !LoadString(stream, originalName))
+                {
+                    return false;
+                }
+
                 info->UniformNames.emplace(std::move(compiledName), std::move(originalName));
             }
-            entries.emplace(hash, std::move(info));
+
+            if (!entries.emplace(hash, std::move(info)).second)
+            {
+                return false;
+            }
         }
-        return cacheSize;
+
+        entryCount = cacheSize;
+        return true;
     }
 
     std::shared_ptr<Graphics::BgfxShaderInfo> ShaderCacheImpl::AddShader(std::string_view vertexSource, std::string_view fragmentSource, Graphics::BgfxShaderInfo shaderInfo, const std::map<std::string, uint32_t>& instancedAttributes)
@@ -247,7 +361,7 @@ namespace Babylon::Plugins::ShaderCache
         }
         std::string normalizeFragmentSource = NormalizeLineEndings(fragmentSource);
         return {XXH3_64bits(normalizeVertexSource.data(), normalizeVertexSource.size()),
-                XXH3_64bits(normalizeFragmentSource.data(), normalizeFragmentSource.size())};
+            XXH3_64bits(normalizeFragmentSource.data(), normalizeFragmentSource.size())};
     }
 
     ShaderCacheImpl::ShaderHash ShaderCacheImpl::Hash(std::string_view vertexSource, const std::vector<std::string>& varyings)

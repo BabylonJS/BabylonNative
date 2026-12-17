@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <Babylon/Plugins/ShaderCache.h>
+#include <Babylon/Plugins/ShaderCacheFingerprint.h>
 #include <Babylon/Plugins/ShaderCacheInternal.h>
 
 #include <gsl/util>
@@ -8,6 +9,19 @@
 #include <sstream>
 #include <string>
 #include <vector>
+
+namespace
+{
+    constexpr size_t CACHE_FINGERPRINT_OFFSET{sizeof(uint32_t)};
+
+    void AddTestShader()
+    {
+        Babylon::Graphics::BgfxShaderInfo shader{};
+        shader.VertexBytes = {1, 2, 3};
+        shader.FragmentBytes = {4, 5};
+        Babylon::Plugins::ShaderCache::AddShader("vertex", "fragment", std::move(shader));
+    }
+}
 
 TEST(ShaderCache, TransformFeedbackEntriesRoundTripSeparatelyFromGraphics)
 {
@@ -76,4 +90,51 @@ TEST(ShaderCache, TransformFeedbackEntriesRoundTripSeparatelyFromGraphics)
     std::stringstream resaved{std::ios::in | std::ios::out | std::ios::binary};
     EXPECT_EQ(Babylon::Plugins::ShaderCache::Save(resaved), 2u);
     EXPECT_EQ(resaved.str(), stream.str());
+}
+
+TEST(ShaderCache, RejectsDifferentCompilerFingerprint)
+{
+    Babylon::Plugins::ShaderCache::Enable();
+    Babylon::Plugins::ShaderCache::Clear();
+    const auto disableCache = gsl::finally([] {
+        Babylon::Plugins::ShaderCache::Clear();
+        Babylon::Plugins::ShaderCache::Disable();
+    });
+
+    AddTestShader();
+    std::ostringstream saved{std::ios::binary};
+    ASSERT_EQ(Babylon::Plugins::ShaderCache::Save(saved), 1u);
+    auto serialized = saved.str();
+    ASSERT_GE(serialized.size(), CACHE_FINGERPRINT_OFFSET + Babylon::Plugins::ShaderCache::ShaderCompilerFingerprint.size());
+    ASSERT_EQ(
+        std::string_view{serialized}.substr(CACHE_FINGERPRINT_OFFSET, Babylon::Plugins::ShaderCache::ShaderCompilerFingerprint.size()),
+        Babylon::Plugins::ShaderCache::ShaderCompilerFingerprint);
+
+    serialized[CACHE_FINGERPRINT_OFFSET] ^= 1;
+    Babylon::Plugins::ShaderCache::Clear();
+    std::istringstream changedFingerprint{serialized, std::ios::binary};
+    EXPECT_EQ(Babylon::Plugins::ShaderCache::Load(changedFingerprint), 0u);
+    EXPECT_EQ(Babylon::Plugins::ShaderCache::GetShader("vertex", "fragment"), nullptr);
+}
+
+TEST(ShaderCache, RejectsTruncatedCache)
+{
+    Babylon::Plugins::ShaderCache::Enable();
+    Babylon::Plugins::ShaderCache::Clear();
+    const auto disableCache = gsl::finally([] {
+        Babylon::Plugins::ShaderCache::Clear();
+        Babylon::Plugins::ShaderCache::Disable();
+    });
+
+    AddTestShader();
+    std::ostringstream saved{std::ios::binary};
+    ASSERT_EQ(Babylon::Plugins::ShaderCache::Save(saved), 1u);
+    auto serialized = saved.str();
+    ASSERT_FALSE(serialized.empty());
+    serialized.pop_back();
+
+    Babylon::Plugins::ShaderCache::Clear();
+    std::istringstream truncated{serialized, std::ios::binary};
+    EXPECT_EQ(Babylon::Plugins::ShaderCache::Load(truncated), 0u);
+    EXPECT_EQ(Babylon::Plugins::ShaderCache::GetShader("vertex", "fragment"), nullptr);
 }

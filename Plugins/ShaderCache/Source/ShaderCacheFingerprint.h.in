@@ -1,0 +1,8 @@
+#pragma once
+
+#include <string_view>
+
+namespace Babylon::Plugins::ShaderCache
+{
+    inline constexpr std::string_view ShaderCompilerFingerprint{"@SHADER_COMPILER_FINGERPRINT@"};
+}
