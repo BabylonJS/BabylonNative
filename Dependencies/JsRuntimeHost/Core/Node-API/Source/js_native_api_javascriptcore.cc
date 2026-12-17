@@ -857,7 +857,9 @@ void napi_env__::init_symbol(JSValueRef &symbol, const char *description) {
 }
 
 void napi_env__::deinit_symbol(JSValueRef symbol) {
-  JSValueUnprotect(context, symbol);
+  if (symbol != nullptr) {
+    JSValueUnprotect(context, symbol);
+  }
 }
 
 void napi_env__::init_function_prototype_call() {
@@ -874,6 +876,44 @@ void napi_env__::init_to_number_function() {
   JSValueRef function = JSEvaluateScript(context, JSString("(function (value) { return +value; })"), nullptr, nullptr, 0, nullptr);
   to_number_function = JSValueToObject(context, function, nullptr);
   JSValueProtect(context, to_number_function);
+}
+
+namespace {
+  JSValueRef GetIntrinsicProperty(JSGlobalContextRef context, JSValueRef holder, const char* name) {
+    if (holder == nullptr || !JSValueIsObject(context, holder)) {
+      return nullptr;
+    }
+    JSValueRef exception{};
+    JSObjectRef object{JSValueToObject(context, holder, &exception)};
+    if (exception != nullptr || object == nullptr) {
+      return nullptr;
+    }
+    JSValueRef value{JSObjectGetProperty(context, object, JSString(name), &exception)};
+    return exception == nullptr ? value : nullptr;
+  }
+
+  JSValueRef ProtectIntrinsicFunction(JSGlobalContextRef context, JSValueRef value) {
+    if (value == nullptr || !JSValueIsObject(context, value) ||
+        !JSObjectIsFunction(context, JSValueToObject(context, value, nullptr))) {
+      return nullptr;
+    }
+    JSValueProtect(context, value);
+    return value;
+  }
+}
+
+void napi_env__::init_arraybuffer_intrinsics() {
+  JSValueRef constructor{GetIntrinsicProperty(context, JSContextGetGlobalObject(context), "ArrayBuffer")};
+  JSValueRef prototype{GetIntrinsicProperty(context, constructor, "prototype")};
+  arraybuffer_transfer = ProtectIntrinsicFunction(context, GetIntrinsicProperty(context, prototype, "transfer"));
+  arraybuffer_slice = ProtectIntrinsicFunction(context, GetIntrinsicProperty(context, prototype, "slice"));
+  JSValueRef exception{};
+  JSValueRef getter{JSEvaluateScript(context, JSString(
+      "(function () { var d = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'detached');"
+      " return d && d.get; })()"), nullptr, nullptr, 0, &exception)};
+  if (exception == nullptr) {
+    arraybuffer_detached_getter = ProtectIntrinsicFunction(context, getter);
+  }
 }
 
 // Warning: Keep in-sync with napi_status enum
@@ -896,6 +936,12 @@ static const char* error_messages[] = {
   "Thread-safe function queue is full",
   "Thread-safe function handle is closing",
   "A bigint was expected",
+  "A date was expected",
+  "An arraybuffer was expected",
+  "A detachable arraybuffer was expected",
+  "Main thread would deadlock",
+  "External buffers are not allowed",
+  "Cannot run JavaScript",
 };
 
 napi_status napi_get_last_error_info(napi_env env,
@@ -908,9 +954,9 @@ napi_status napi_get_last_error_info(napi_env env,
   // We don't have a napi_status_last as this would result in an ABI
   // change each time a message was added.
   static_assert(
-    std::size(error_messages) == napi_bigint_expected + 1,
+    std::size(error_messages) == napi_cannot_run_js + 1,
     "Count of error messages must match count of error values");
-  assert(env->last_error.error_code <= napi_callback_scope_mismatch);
+  assert(env->last_error.error_code <= napi_cannot_run_js);
 
   // Wait until someone requests the last error information to fetch the error
   // message string
@@ -2404,6 +2450,26 @@ napi_status napi_get_arraybuffer_info(napi_env env,
   CHECK_ENV(env);
   CHECK_ARG(env, arraybuffer);
 
+  bool is_arraybuffer{};
+  CHECK_NAPI(napi_is_arraybuffer(env, arraybuffer, &is_arraybuffer));
+  RETURN_STATUS_IF_FALSE(env, is_arraybuffer, napi_invalid_arg);
+
+  // JSObjectGetArrayBufferBytesPtr may keep returning the former backing-store
+  // address after ArrayBuffer.prototype.transfer() detaches a buffer. Normalize
+  // the observable Node-API state before consulting those JavaScriptCore C APIs
+  // so wrappers cannot retain a dangling pointer.
+  bool detached = false;
+  CHECK_NAPI(napi_is_detached_arraybuffer(env, arraybuffer, &detached));
+  if (detached) {
+    if (data != nullptr) {
+      *data = nullptr;
+    }
+    if (byte_length != nullptr) {
+      *byte_length = 0;
+    }
+    return napi_clear_last_error(env);
+  }
+
   JSValueRef exception{};
 
   if (data != nullptr) {
@@ -2416,7 +2482,87 @@ napi_status napi_get_arraybuffer_info(napi_env env,
     CHECK_JSC(env, exception);
   }
 
-  return napi_ok;
+  return napi_clear_last_error(env);
+}
+
+napi_status napi_detach_arraybuffer(napi_env env, napi_value arraybuffer) {
+  CHECK_ENV(env);
+  CHECK_ARG(env, arraybuffer);
+
+  bool is_arraybuffer{};
+  CHECK_NAPI(napi_is_arraybuffer(env, arraybuffer, &is_arraybuffer));
+  RETURN_STATUS_IF_FALSE(env, is_arraybuffer, napi_arraybuffer_expected);
+
+  if (env->arraybuffer_transfer == nullptr) {
+    // ArrayBuffer.prototype.transfer() (ES2024) is the only public-API detach path; if the engine
+    // predates it (for example older Apple OSes or jsc-android), throw a catchable ENOTSUP and
+    // leave the original buffer intact and usable.
+    CHECK_NAPI(napi_throw_error(
+        env, "ENOTSUP",
+        "ArrayBuffer detach is not supported by the underlying JavaScript engine."));
+    return napi_set_last_error(env, napi_pending_exception);
+  }
+
+  bool detached = false;
+  CHECK_NAPI(napi_is_detached_arraybuffer(env, arraybuffer, &detached));
+  if (detached) {
+    return napi_clear_last_error(env);
+  }
+
+  JSObjectRef ab = ToJSObject(env, arraybuffer);
+  JSValueRef exception{};
+  JSObjectRef transferFn = JSValueToObject(env->context, env->arraybuffer_transfer, &exception);
+  CHECK_JSC(env, exception);
+  JSObjectCallAsFunction(env->context, transferFn, ab, 0, nullptr, &exception);
+  CHECK_JSC(env, exception);
+
+  // Some JSC C-API builds keep an ArrayBuffer attached after its backing
+  // pointer has been exposed to native code. Node-API permits engines to impose
+  // detachability conditions, but a successful status must mean the requested
+  // detach actually happened.
+  CHECK_NAPI(napi_is_detached_arraybuffer(env, arraybuffer, &detached));
+  if (!detached) {
+    return napi_set_last_error(env, napi_detachable_arraybuffer_expected);
+  }
+  return napi_clear_last_error(env);
+}
+
+napi_status napi_is_detached_arraybuffer(napi_env env, napi_value arraybuffer, bool* result) {
+  CHECK_ENV(env);
+  CHECK_ARG(env, arraybuffer);
+  CHECK_ARG(env, result);
+
+  bool is_arraybuffer{};
+  CHECK_NAPI(napi_is_arraybuffer(env, arraybuffer, &is_arraybuffer));
+  if (!is_arraybuffer) {
+    *result = false;
+    return napi_clear_last_error(env);
+  }
+
+  JSObjectRef ab = ToJSObject(env, arraybuffer);
+  JSValueRef exception{};
+  if (env->arraybuffer_detached_getter != nullptr) {
+    JSObjectRef getter = JSValueToObject(env->context, env->arraybuffer_detached_getter, &exception);
+    CHECK_JSC(env, exception);
+    JSValueRef detached = JSObjectCallAsFunction(env->context, getter, ab, 0, nullptr, &exception);
+    CHECK_JSC(env, exception);
+    *result = JSValueToBoolean(env->context, detached);
+  } else {
+    // Some JSC C-API releases expose transfer() before the standards-track
+    // `detached` getter, and may keep returning the former backing-store
+    // address after transfer. ArrayBuffer.prototype.slice performs the
+    // ECMAScript detached-buffer check before copying; a zero-argument call is
+    // non-mutating and still succeeds for a valid attached zero-length buffer.
+    JSValueRef sliceException{};
+    if (env->arraybuffer_slice == nullptr) {
+      return napi_set_last_error(env, napi_generic_failure);
+    }
+    JSObjectRef sliceFn = JSValueToObject(env->context, env->arraybuffer_slice, &sliceException);
+    CHECK_JSC(env, sliceException);
+    JSObjectCallAsFunction(env->context, sliceFn, ab, 0, nullptr, &sliceException);
+    *result = sliceException != nullptr;
+  }
+  return napi_clear_last_error(env);
 }
 
 napi_status napi_is_typedarray(napi_env env, napi_value value, bool* result) {
