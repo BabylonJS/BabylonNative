@@ -261,6 +261,11 @@ namespace Babylon::Plugins
         return reinterpret_cast<uintptr_t>(ptr);
     }
 
+    NativeTextureOwnership GetNativeTextureOwnership(Graphics::TextureT)
+    {
+        return {};
+    }
+
     class ExternalTexture::Impl final : public ImplBase
     {
     public:

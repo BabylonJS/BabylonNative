@@ -163,9 +163,98 @@ namespace
 
 namespace Babylon::Plugins
 {
+    namespace
+    {
+        class D3D12NativeTextureOwnerCompletion final : public Graphics::NativeTextureOwnerCompletion
+        {
+        public:
+            void RetireAfterGpuSubmission() override
+            {
+                if (bgfx::getRendererType() != bgfx::RendererType::Direct3D12)
+                {
+                    m_complete = true;
+                    return;
+                }
+
+                const auto* internalData = bgfx::getInternalData();
+                m_device.copy_from(static_cast<ID3D12Device*>(internalData->context));
+                m_queue.copy_from(static_cast<ID3D12CommandQueue*>(internalData->queue));
+                winrt::check_pointer(m_device.get());
+                winrt::check_pointer(m_queue.get());
+                winrt::check_hresult(m_device->CreateFence(
+                    0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(m_fence.put())));
+                m_event.attach(CreateEvent(nullptr, TRUE, FALSE, nullptr));
+                winrt::check_pointer(m_event.get());
+
+                HRESULT result = m_queue->Signal(m_fence.get(), 1);
+                if (FAILED(result) && FAILED(m_device->GetDeviceRemovedReason()))
+                {
+                    m_deviceLost = true;
+                    return;
+                }
+                winrt::check_hresult(result);
+
+                result = m_fence->SetEventOnCompletion(1, m_event.get());
+                if (FAILED(result) && FAILED(m_device->GetDeviceRemovedReason()))
+                {
+                    m_deviceLost = true;
+                    return;
+                }
+                winrt::check_hresult(result);
+                m_queue = nullptr;
+            }
+
+            bool IsComplete() const override
+            {
+                if (m_complete || m_deviceLost || FAILED(m_device->GetDeviceRemovedReason()))
+                {
+                    return true;
+                }
+
+                const DWORD result = WaitForSingleObject(m_event.get(), 0);
+                if (result == WAIT_OBJECT_0)
+                {
+                    return true;
+                }
+                if (result == WAIT_FAILED)
+                {
+                    winrt::throw_last_error();
+                }
+                return false;
+            }
+
+            void Wait() const override
+            {
+                while (!IsComplete())
+                {
+                    const DWORD result = WaitForSingleObject(m_event.get(), 100);
+                    if (result == WAIT_FAILED)
+                    {
+                        winrt::throw_last_error();
+                    }
+                }
+            }
+
+        private:
+            winrt::com_ptr<ID3D12Device> m_device;
+            winrt::com_ptr<ID3D12CommandQueue> m_queue;
+            winrt::com_ptr<ID3D12Fence> m_fence;
+            winrt::handle m_event;
+            bool m_deviceLost{};
+            bool m_complete{};
+        };
+    }
+
     uintptr_t NativeTextureHandle(Graphics::TextureT ptr)
     {
         return reinterpret_cast<uintptr_t>(ptr);
+    }
+
+    NativeTextureOwnership GetNativeTextureOwnership(Graphics::TextureT ptr)
+    {
+        auto owner = std::make_shared<winrt::com_ptr<ID3D12Resource>>();
+        owner->copy_from(ptr);
+        return {std::move(owner), std::make_shared<D3D12NativeTextureOwnerCompletion>()};
     }
 
     class ExternalTexture::Impl final : public ImplBase

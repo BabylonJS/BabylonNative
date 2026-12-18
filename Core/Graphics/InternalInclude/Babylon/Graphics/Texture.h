@@ -2,12 +2,59 @@
 
 #include <bgfx/bgfx.h>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 namespace Babylon::Graphics
 {
     class DeviceContext;
     class GeneratedDepthStencil;
+
+    class NativeTextureOwnerCompletion
+    {
+    public:
+        virtual ~NativeTextureOwnerCompletion() = default;
+        virtual void RetireAfterGpuSubmission() = 0;
+        virtual bool IsComplete() const = 0;
+        virtual void Wait() const = 0;
+    };
+
+    class NativeTextureOwnerStore
+    {
+    public:
+        using Entry = uint64_t;
+
+        virtual ~NativeTextureOwnerStore() = default;
+        virtual Entry Add(std::shared_ptr<void> owner) = 0;
+        virtual void Remove(Entry entry) = 0;
+    };
+
+    class NativeTextureOwnerState final
+    {
+    public:
+        NativeTextureOwnerState(
+            std::shared_ptr<void> owner,
+            std::shared_ptr<NativeTextureOwnerCompletion> completion,
+            bgfx::TextureHandle handle);
+
+        bgfx::TextureHandle InvalidateTextureHandle();
+        bool IsTextureHandleValid() const;
+        void TransferOwnerToStore(NativeTextureOwnerStore& store);
+        bool RetireAfterGpuSubmission();
+        bool IsComplete() const;
+        void Wait() const;
+        void Release();
+        void Abandon();
+
+    private:
+        mutable std::mutex m_mutex{};
+        std::shared_ptr<void> m_owner{};
+        std::shared_ptr<NativeTextureOwnerCompletion> m_completion{};
+        NativeTextureOwnerStore* m_store{};
+        NativeTextureOwnerStore::Entry m_storeEntry{};
+        bgfx::TextureHandle m_handle{bgfx::kInvalidHandle};
+        bool m_retired{};
+    };
 
     // This class is not thread-safe. Callers must serialize all access.
     class Texture final
@@ -30,7 +77,8 @@ namespace Babylon::Graphics
         bool IsValid() const;
         void GenerateMipMaps();
 
-        // nativeTextureOwner retains a borrowed native resource through disposal and its destruction frame.
+        // nativeTextureOwner retains a borrowed resource through disposal. An optional completion
+        // object extends that ownership until the backend reports the destruction work complete.
         void Create2D(
             uint16_t width,
             uint16_t height,
@@ -41,7 +89,8 @@ namespace Babylon::Graphics
             uintptr_t nativeTextureHandle = 0,
             std::shared_ptr<void> nativeTextureOwner = {},
             bgfx::TextureFormat::Enum blitFormat = bgfx::TextureFormat::Unknown,
-            uint64_t blitFlags = BGFX_TEXTURE_NONE);
+            uint64_t blitFlags = BGFX_TEXTURE_NONE,
+            std::shared_ptr<NativeTextureOwnerCompletion> nativeTextureOwnerCompletion = {});
         void Update2D(uint16_t layer, uint8_t mip, uint16_t x, uint16_t y, uint16_t width, uint16_t height, const bgfx::Memory* mem, uint16_t pitch = UINT16_MAX);
 
         void Create3D(uint16_t width, uint16_t height, uint16_t depth, bool hasMips, bgfx::TextureFormat::Enum format, uint64_t flags);
@@ -111,7 +160,7 @@ namespace Babylon::Graphics
 
         bgfx::TextureHandle m_handle{bgfx::kInvalidHandle};
         bool m_ownsHandle{false};
-        std::shared_ptr<void> m_nativeTextureOwner{};
+        std::shared_ptr<NativeTextureOwnerState> m_nativeTextureOwnerState{};
         std::shared_ptr<ExternalBinding> m_externalBinding{};
         uint16_t m_width{0};
         uint16_t m_height{0};

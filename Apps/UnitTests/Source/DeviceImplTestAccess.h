@@ -13,7 +13,7 @@ namespace Babylon::Graphics
     {
         static void LoseDevice(DeviceImpl& device)
         {
-            static_cast<bgfx::CallbackI&>(device.m_bgfxCallback).fatal(__FILE__, __LINE__, bgfx::Fatal::DeviceLost, "simulated device loss");
+            device.m_bgfxCallback.SimulateDeviceLost();
         }
 
         static void SubmitScreenshots(DeviceImpl& device)
@@ -51,6 +51,16 @@ namespace Babylon::Graphics
         static size_t PendingReadbacks(const DeviceImpl& device)
         {
             return device.m_readTextureRequests.size();
+        }
+
+        static size_t RetiredNativeTextureOwners(const DeviceImpl& device)
+        {
+            return device.m_retiredNativeTextureOwners.size();
+        }
+
+        static void ReleaseCompletedNativeTextureOwners(DeviceImpl& device)
+        {
+            device.ReleaseCompletedNativeTextureOwners();
         }
 
         static void SetReleasedByCallerHook(std::function<void(DeviceImpl::CallerObject)> hook)

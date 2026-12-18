@@ -33,6 +33,8 @@ namespace Babylon::Graphics
 
         bool IsDeviceLost() const;
         void ClearDeviceLost();
+        void SimulateDeviceLost();
+        void SetDeviceLostCallback(std::function<void()> callback);
 
         using ScreenShotResult = arcana::expected<std::vector<uint8_t>, std::exception_ptr>;
         using ScreenShotCallback = std::function<void(ScreenShotResult)>;
@@ -66,6 +68,7 @@ namespace Babylon::Graphics
         void output(const char* filePath, uint16_t line, const char* format, va_list argList);
 
         std::atomic<bool> m_deviceLost{false};
+        std::function<void()> m_deviceLostCallback;
         std::function<void(const char* output)> m_outputFunction;
 
         std::queue<ScreenShotCallback> m_submittedScreenShotCallbacks;
