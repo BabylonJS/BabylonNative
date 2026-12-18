@@ -32,3 +32,19 @@ jobs:
 
       - name: Install
         run: cmake --install build/macOS --prefix=build/macOS/Install --config RelWithDebInfo
+
+      - name: Summarize install coverage
+        if: always()
+        run: |
+          {
+            echo "### Install validation coverage"
+            echo
+            echo "| Setting | Coverage |"
+            echo "| --- | --- |"
+            echo "| Generator | Xcode |"
+            echo "| Build configuration | RelWithDebInfo |"
+            echo "| JavaScript engine | JavaScriptCore |"
+            echo "| Graphics API | Metal |"
+            echo "| Consumer targets built | None — Install/Test stops with Unsupported platform on Apple |"
+            echo "| Consumer targets run | None — no install consumer is built |"
+          } >> "$GITHUB_STEP_SUMMARY"

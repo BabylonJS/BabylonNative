@@ -98,14 +98,19 @@ jobs:
           Copy-Item "$dir\ccache.exe" "$env:RUNNER_TEMP\ccache-cl\cl.exe"
           $dir >> $env:GITHUB_PATH
 
+      - name: Select compiler cache generation
+        id: ccache-generation
+        uses: ./.github/actions/cache-generation
+
       # Compiler cache. PRs only restore (they can read the cache saved by master pushes);
-      # only master pushes save, so PR runs don't churn the repository cache quota.
+      # only the first master push each week saves, reducing cache writes without changing what
+      # PRs restore.
       - name: Restore ccache
         id: ccache
         uses: actions/cache/restore@v5
         with:
           path: ${{ github.workspace }}/.ccache
-          key: ccache-win32-${{ steps.vars.outputs.solution_name }}-${{ inputs.graphics-api }}${{ inputs.enable-sanitizers && '-sanitizer' || '' }}-${{ github.sha }}
+          key: ccache-win32-${{ steps.vars.outputs.solution_name }}-${{ inputs.graphics-api }}${{ inputs.enable-sanitizers && '-sanitizer' || '' }}-${{ steps.ccache-generation.outputs.value }}
           restore-keys: |
             ccache-win32-${{ steps.vars.outputs.solution_name }}-${{ inputs.graphics-api }}${{ inputs.enable-sanitizers && '-sanitizer' || '' }}-
 
@@ -172,7 +177,7 @@ jobs:
         run: ./.github/scripts/build-metrics.ps1 Stop -Phase Build
 
       - name: Save ccache
-        if: ${{ github.event_name == 'push' && success() }}
+        if: ${{ github.event_name == 'push' && success() && steps.ccache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v5
         with:
           path: ${{ github.workspace }}/.ccache
