@@ -49,7 +49,8 @@ TEST(NodeApi, TypeTagsTreatPrimitivesLikeV8)
             }
             return false;
         };
-        for (const char* script : {"1", "'s'", "true", "BigInt(1)"})
+        // UWP's V8JSI has no BigInt, so it checks a number instead.
+        for (const char* script : {"1", "'s'", "true", "typeof BigInt === 'function' ? BigInt(1) : 1"})
         {
             Napi::Object primitive{env, static_cast<facebook::jsi::Value&&>(Napi::Eval(env, script, ""))};
             EXPECT_NO_THROW(primitive.TypeTag(&tag)) << script;

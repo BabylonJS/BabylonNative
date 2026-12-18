@@ -40,9 +40,18 @@ TEST(NodeApi, TypeTags)
         )",
             "")
                 .As<Napi::Function>()};
-        auto another{Napi::Object::New(env)};
-        another.TypeTag(&tag);
-        const bool capturedMethods{another.CheckTypeTag(&tag)};
+        // If the methods were not captured, the replaced ones throw; report that as a
+        // failure rather than leaving the promise unset.
+        bool capturedMethods{};
+        try
+        {
+            auto another{Napi::Object::New(env)};
+            another.TypeTag(&tag);
+            capturedMethods = another.CheckTypeTag(&tag);
+        }
+        catch (const Napi::Error&)
+        {
+        }
         restore.Call({});
         result.set_value({object.CheckTypeTag(&tag),
             !object.CheckTypeTag(&other),
