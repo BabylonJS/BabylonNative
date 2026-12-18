@@ -898,4 +898,101 @@ TEST(NodeApi, UnwrapRejectsObjectsThatWereNeverWrapped)
 
     EXPECT_EQ(failures.get_future().get(), "");
 }
+
+// Script must not be able to move a wrapper to another object: not by copying
+// own properties, not by swapping them between wrapped objects, and not by
+// reusing the wrapped object's prototype.
+TEST(NodeApi, WrapperCannotMoveToAnotherObject)
+{
+    Babylon::AppRuntime runtime{};
+    std::promise<std::string> failures;
+
+    runtime.Dispatch([&failures](Napi::Env env) {
+        napi_env nenv{env};
+        std::string failed;
+        static int nativeA{};
+        static int nativeB{};
+        static int nativeInstanceA{};
+        static int nativeInstanceB{};
+        static int nativeArray{};
+        static int nativeTypedArray{};
+
+        napi_value wrappedClass{nullptr};
+        napi_define_class(nenv, "Wrapped", NAPI_AUTO_LENGTH, WrappedClassConstructor, nullptr, 0, nullptr, &wrappedClass);
+        Napi::Object a{Napi::Object::New(env)};
+        Napi::Object b{Napi::Object::New(env)};
+        Napi::Object instanceA{Napi::Value{env, wrappedClass}.As<Napi::Function>().New({})};
+        Napi::Object instanceB{Napi::Value{env, wrappedClass}.As<Napi::Function>().New({})};
+        // Distinct pointers, so a swapped wrapper is detected.
+        void* ignored{nullptr};
+        napi_remove_wrap(nenv, napi_value{instanceA}, &ignored);
+        napi_remove_wrap(nenv, napi_value{instanceB}, &ignored);
+        napi_wrap(nenv, napi_value{instanceA}, &nativeInstanceA, nullptr, nullptr, nullptr);
+        napi_wrap(nenv, napi_value{instanceB}, &nativeInstanceB, nullptr, nullptr, nullptr);
+        const bool plainWraps{napi_wrap(nenv, napi_value{a}, &nativeA, nullptr, nullptr, nullptr) == napi_ok &&
+                              napi_wrap(nenv, napi_value{b}, &nativeB, nullptr, nullptr, nullptr) == napi_ok};
+        env.Global().Set("a", a);
+        env.Global().Set("b", b);
+        env.Global().Set("instanceA", instanceA);
+        env.Global().Set("instanceB", instanceB);
+
+        Napi::Eval(env, R"(
+            var copyOwn = function (from, to) {
+                var keys = Object.getOwnPropertyNames(from).concat(Object.getOwnPropertySymbols(from));
+                for (var i = 0; i < keys.length; ++i) {
+                    try { Object.defineProperty(to, keys[i], Object.getOwnPropertyDescriptor(from, keys[i])); } catch (e) {}
+                }
+            };
+            var moved = function (from, onto) {
+                var fresh = {};
+                copyOwn(from, fresh);
+                try { Object.setPrototypeOf(fresh, Object.getPrototypeOf(from)); } catch (e) {}
+                copyOwn(from, onto);
+                return fresh;
+            };
+            var freshFromA = moved(a, b);
+            var freshFromInstance = moved(instanceA, instanceB);
+        )",
+            "");
+
+        const auto unwrapsTo = [nenv, &env](const char* name) -> void* {
+            void* data{nullptr};
+            return napi_unwrap(nenv, napi_value{env.Global().Get(name)}, &data) == napi_ok ? data : nullptr;
+        };
+        const auto expect = [&failed](bool condition, const char* what) {
+            if (!condition)
+            {
+                failed += what;
+                failed += "; ";
+            }
+        };
+
+        expect(unwrapsTo("freshFromInstance") == nullptr, "copy of a class instance is rejected");
+        expect(unwrapsTo("instanceA") == &nativeInstanceA, "class instance stays wrapped");
+        expect(unwrapsTo("instanceB") == &nativeInstanceB, "class instance keeps its own wrapper");
+        // V8 wraps only napi_define_class instances.
+        if (plainWraps)
+        {
+            expect(unwrapsTo("freshFromA") == nullptr, "copy of a wrapped plain object is rejected");
+            expect(unwrapsTo("b") == &nativeB, "wrapped plain object keeps its own wrapper");
+
+            // Arrays and typed arrays are objects too, whatever type the engine reports for them.
+            Napi::Value array{Napi::Eval(env, "[]", "")};
+            Napi::Value typedArray{Napi::Eval(env, "new Float32Array(2)", "")};
+            void* data{nullptr};
+            expect(napi_wrap(nenv, napi_value{array}, &nativeArray, nullptr, nullptr, nullptr) == napi_ok &&
+                       napi_unwrap(nenv, napi_value{array}, &data) == napi_ok && data == &nativeArray &&
+                       napi_remove_wrap(nenv, napi_value{array}, &data) == napi_ok,
+                "array can be wrapped, unwrapped and removed");
+            expect(napi_wrap(nenv, napi_value{typedArray}, &nativeTypedArray, nullptr, nullptr, nullptr) == napi_ok &&
+                       napi_unwrap(nenv, napi_value{typedArray}, &data) == napi_ok && data == &nativeTypedArray &&
+                       napi_remove_wrap(nenv, napi_value{typedArray}, &data) == napi_ok,
+                "typed array can be wrapped, unwrapped and removed");
+        }
+
+        failures.set_value(failed);
+    });
+
+    EXPECT_EQ(failures.get_future().get(), "");
+}
 #endif

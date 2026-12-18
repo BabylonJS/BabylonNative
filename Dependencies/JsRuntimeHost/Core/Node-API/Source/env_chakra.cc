@@ -9,12 +9,15 @@
 
 namespace
 {
-    std::array<napi_ref*, 6> CachedReferences(napi_env env)
+    std::array<napi_ref*, 10> CachedReferences(napi_env env)
     {
         auto& intrinsics{env->property_name_intrinsics};
+        auto& wrappers{env->wrapper_intrinsics};
         return {&intrinsics.object_constructor, &intrinsics.own_names,
                 &intrinsics.own_descriptor, &intrinsics.prototype,
-                &env->has_own_property_reference, &env->wrap_symbol_reference};
+                &env->has_own_property_reference, &wrappers.weak_map,
+                &wrappers.weak_map_has, &wrappers.weak_map_set,
+                &wrappers.weak_map_get, &wrappers.weak_map_delete};
     }
 
     void ThrowIfFailed(JsErrorCode errorCode)
@@ -73,20 +76,29 @@ namespace Napi
                 throw std::runtime_error{"Napi::Attach: failed to capture property-name intrinsics"};
             }
 
-            JsValueRef wrapSymbolDescription;
-            ThrowIfFailed(JsPointerToString(L"BabylonNative_External", 22, &wrapSymbolDescription));
-            JsValueRef wrapSymbol;
-            ThrowIfFailed(JsCreateSymbol(wrapSymbolDescription, &wrapSymbol));
-            if (napi_create_reference(env_ptr.get(), reinterpret_cast<napi_value>(wrapSymbol), 1, &env_ptr->wrap_symbol_reference) != napi_ok)
+            JsContextRef context;
+            JsRuntimeHandle runtime;
+            ThrowIfFailed(JsGetCurrentContext(&context));
+            ThrowIfFailed(JsGetRuntime(context, &runtime));
+            ThrowIfFailed(JsCreateContext(runtime, &env_ptr->intrinsic_context));
+            ThrowIfFailed(JsAddRef(env_ptr->intrinsic_context, nullptr));
+            ThrowIfFailed(JsSetCurrentContext(env_ptr->intrinsic_context));
+            const napi_status wrapperStatus{
+                napi_shared::CaptureWeakMapIntrinsics(env_ptr.get(), env_ptr->wrapper_intrinsics)};
+            ThrowIfFailed(JsSetCurrentContext(context));
+            if (wrapperStatus != napi_ok)
             {
-                throw std::runtime_error{"Napi::Attach: failed to retain wrap symbol"};
+                throw std::runtime_error{"Napi::Attach: failed to capture wrapper intrinsics"};
             }
-            ThrowIfFailed(JsGetPropertyIdFromSymbol(wrapSymbol, &env_ptr->wrap_property_id));
 
             return {env_ptr.release()};
         }
         catch (...)
         {
+            if (env_ptr->intrinsic_context != JS_INVALID_REFERENCE)
+            {
+                JsRelease(env_ptr->intrinsic_context, nullptr);
+            }
             if (ReleaseCachedReferences(env_ptr.get()) != napi_ok)
             {
                 std::throw_with_nested(std::runtime_error{"Napi::Attach: failed to release cached references"});

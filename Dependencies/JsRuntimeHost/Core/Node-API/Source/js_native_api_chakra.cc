@@ -254,43 +254,55 @@ JsErrorCode JsNameValueFromPropertyDescriptor(const napi_property_descriptor* p,
   }
 }
 
+// Wrappers live in an environment-private WeakMap rather than in a property on
+// the object, so script can neither copy a wrapper onto another object nor
+// replace one. napi_call_function invokes the captured methods directly, without
+// consulting anything script can replace.
+inline napi_status CallWrapperMap(napi_env env, napi_ref method, size_t argc,
+                                  const napi_value* argv, napi_value* result) {
+  napi_value map{};
+  napi_value function{};
+  CHECK_NAPI(napi_get_reference_value(env, env->wrapper_intrinsics.weak_map, &map));
+  CHECK_NAPI(napi_get_reference_value(env, method, &function));
+  return napi_call_function(env, map, function, argc, argv, result);
+}
+
+// Chakra reports arrays, errors, ArrayBuffers, typed arrays and DataViews as
+// their own value types; all of them are objects that can be wrapped.
+inline bool IsObjectValueType(JsValueType valueType) {
+  switch (valueType) {
+    case JsUndefined:
+    case JsNull:
+    case JsNumber:
+    case JsString:
+    case JsBoolean:
+    case JsSymbol:
+      return false;
+    default:
+      return true;
+  }
+}
+
 inline napi_status FindWrapper(napi_env env, JsValueRef obj, JsValueRef* wrapper) {
   *wrapper = JS_INVALID_REFERENCE;
 
   JsValueType valueType;
   CHECK_JSRT(env, JsGetValueType(obj, &valueType));
-  if (valueType != JsObject && valueType != JsFunction) {
+  if (!IsObjectValueType(valueType)) {
     return napi_ok;
   }
 
-  // Use GetOwnPropertyDescriptor rather than JsGetProperty so a wrap-key
-  // property installed on Object.prototype cannot spoof an unwrap via the
-  // prototype chain.
-  JsValueRef descriptor = JS_INVALID_REFERENCE;
-  CHECK_JSRT(env, JsGetOwnPropertyDescriptor(obj, env->wrap_property_id, &descriptor));
+  napi_value key{reinterpret_cast<napi_value>(obj)};
+  napi_value candidate{};
+  CHECK_NAPI(CallWrapperMap(env, env->wrapper_intrinsics.weak_map_get, 1, &key, &candidate));
 
-  JsValueType descriptorType;
-  CHECK_JSRT(env, JsGetValueType(descriptor, &descriptorType));
-  if (descriptorType == JsUndefined) {
-    return napi_ok;
-  }
-
-  JsPropertyIdRef valuePid;
-  CHECK_JSRT(env, JsCreatePropertyId(STR_AND_LENGTH("value"), &valuePid));
-
-  JsValueRef candidate = JS_INVALID_REFERENCE;
-  CHECK_JSRT(env, JsGetProperty(descriptor, valuePid, &candidate));
-
-  // Reject anything other than a JsExternalObject so a caller that
-  // stashed a fake value under the wrap key cannot make napi_unwrap
-  // hand back bogus data.
   bool hasExternalData = false;
-  CHECK_JSRT(env, JsHasExternalData(candidate, &hasExternalData));
+  CHECK_JSRT(env, JsHasExternalData(reinterpret_cast<JsValueRef>(candidate), &hasExternalData));
   if (!hasExternalData) {
     return napi_ok;
   }
 
-  *wrapper = candidate;
+  *wrapper = reinterpret_cast<JsValueRef>(candidate);
   return napi_ok;
 }
 
@@ -1721,6 +1733,10 @@ napi_status napi_wrap(napi_env env,
 
   JsValueRef value = reinterpret_cast<JsValueRef>(js_object);
 
+  JsValueType valueType;
+  CHECK_JSRT(env, JsGetValueType(value, &valueType));
+  RETURN_STATUS_IF_FALSE(env, IsObjectValueType(valueType), napi_object_expected);
+
   JsValueRef wrapper = JS_INVALID_REFERENCE;
   CHECK_NAPI(FindWrapper(env, value, &wrapper));
   RETURN_STATUS_IF_FALSE(env, wrapper == JS_INVALID_REFERENCE, napi_invalid_arg);
@@ -1734,16 +1750,15 @@ napi_status napi_wrap(napi_env env,
   CHECK_JSRT(env, JsCreateExternalObject(
     externalData, ExternalData::Finalize, &external));
 
-  bool defined = false;
-  CHECK_NAPI(DefineProperty(env, value, env->wrap_property_id,
-    /*value*/ external,
-    /*getter*/ JS_INVALID_REFERENCE,
-    /*setter*/ JS_INVALID_REFERENCE,
-    /*writable*/ false,
-    /*enumerable*/ false,
-    /*configurable*/ true,
-    &defined));
-  RETURN_STATUS_IF_FALSE(env, defined, napi_invalid_arg);
+  napi_value setArgs[]{js_object, reinterpret_cast<napi_value>(external)};
+  napi_value ignored{};
+  const napi_status setStatus{CallWrapperMap(env, env->wrapper_intrinsics.weak_map_set, 2, setArgs, &ignored)};
+  if (setStatus != napi_ok) {
+    // Clear the external's data so its finalizer does not free externalData too.
+    JsSetExternalData(external, nullptr);
+    delete externalData;
+    return setStatus;
+  }
 
   if (result != nullptr) {
     CHECK_NAPI(napi_create_reference(env, js_object, 0, result));
@@ -1777,16 +1792,9 @@ napi_status napi_remove_wrap(napi_env env, napi_value js_object, void** result) 
   CHECK_NAPI(Unwrap(env, value, &externalData, &wrapper));
   RETURN_STATUS_IF_FALSE(env, wrapper != JS_INVALID_REFERENCE, napi_invalid_arg);
 
-  // Remove the hidden wrap property first. If deletion fails (e.g. user
-  // code redefined it as non-configurable after napi_wrap), bail before
-  // detaching the external data so a subsequent napi_unwrap still returns
-  // the original data rather than a stale property with cleared external.
-  JsValueRef deleteResult = JS_INVALID_REFERENCE;
-  CHECK_JSRT(env, JsDeleteProperty(value, env->wrap_property_id, false /* isStrictMode */, &deleteResult));
-
-  bool wasDeleted = false;
-  CHECK_JSRT(env, JsBooleanToBool(deleteResult, &wasDeleted));
-  RETURN_STATUS_IF_FALSE(env, wasDeleted, napi_generic_failure);
+  napi_value deleteArgs[]{js_object};
+  napi_value deleted{};
+  CHECK_NAPI(CallWrapperMap(env, env->wrapper_intrinsics.weak_map_delete, 1, deleteArgs, &deleted));
 
   CHECK_JSRT(env, JsSetExternalData(wrapper, nullptr));
 

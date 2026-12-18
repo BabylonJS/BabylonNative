@@ -16,8 +16,18 @@ namespace napi_shared {
     napi_ref prototype{};
   };
 
+  struct WeakMapIntrinsics {
+    napi_ref weak_map{};
+    napi_ref weak_map_has{};
+    napi_ref weak_map_set{};
+    napi_ref weak_map_get{};
+    napi_ref weak_map_delete{};
+  };
+
   napi_status CapturePropertyNameIntrinsics(napi_env env, PropertyNameIntrinsics& intrinsics);
   napi_status ReleasePropertyNameIntrinsics(napi_env env, PropertyNameIntrinsics& intrinsics);
+  napi_status CaptureWeakMapIntrinsics(napi_env env, WeakMapIntrinsics& intrinsics);
+  napi_status ReleaseWeakMapIntrinsics(napi_env env, WeakMapIntrinsics& intrinsics);
 
   // Implements `napi_get_property_names` semantics: the names of all
   // enumerable string-keyed properties of `object` and of its prototype chain,
