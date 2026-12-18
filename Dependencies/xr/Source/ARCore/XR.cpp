@@ -247,6 +247,7 @@ namespace xr
             , pauseTicket{AddPauseCallback([this]() { this->PauseSession(); }) }
             , resumeTicket{AddResumeCallback([this]() { this->ResumeSession(); }) }
         {
+            ActiveFrameViews.front().IsMonoscopic = true;
         }
 
         ~Impl()
