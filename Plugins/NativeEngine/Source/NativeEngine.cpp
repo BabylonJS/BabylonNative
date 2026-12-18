@@ -4832,7 +4832,10 @@ void main() {
         const float height{data.ReadFloat32()};
 
         m_scissor = {x, y, width, height};
-        GetBoundFrameBuffer().SetScissor(x, y, width, height);
+        if (m_boundFrameBuffer != nullptr)
+        {
+            m_boundFrameBuffer->InheritScissor(x, y, width, height);
+        }
     }
 
     void NativeEngine::BindWithScissor(Graphics::FrameBuffer& frameBuffer)

@@ -647,15 +647,19 @@ namespace {
 
     static napi_status Wrap(napi_env env, napi_value object, WrapperInfo** result) {
       WrapperInfo* info{};
-      CHECK_NAPI(Unwrap(env, object, &info));
+      CHECK_NAPI(NativeInfo::Query<WrapperInfo>(env, ToJSObject(env, object), &info));
+      // An inherited read-only sentinel would block linking our own, so an
+      // object inheriting from a wrapped object cannot be wrapped itself.
+      RETURN_STATUS_IF_FALSE(env, info == nullptr || info->_target == ToJSObject(env, object), napi_invalid_arg);
       if (info == nullptr) {
         info = new WrapperInfo(env);
         if (info == nullptr) {
           return napi_set_last_error(env, napi_generic_failure);
         }
 
+        info->_target = ToJSObject(env, object);
         JSObjectRef sentinel{JSObjectMake(env->context, info->_class, info)};
-        CHECK_NAPI(NativeInfo::Link<WrapperInfo>(env, ToJSObject(env, object), sentinel));
+        CHECK_NAPI(NativeInfo::Link<WrapperInfo>(env, info->_target, sentinel));
       }
 
       *result = info;
@@ -663,7 +667,14 @@ namespace {
     }
 
     static napi_status Unwrap(napi_env env, napi_value object, WrapperInfo** result) {
-      CHECK_NAPI(NativeInfo::Query<WrapperInfo>(env, ToJSObject(env, object), result));
+      JSObjectRef target{ToJSObject(env, object)};
+      CHECK_NAPI(NativeInfo::Query<WrapperInfo>(env, target, result));
+      // The sentinel lookup also finds a sentinel inherited through the
+      // prototype chain (e.g. Object.create(instance)); only the object the
+      // wrap was created on owns it.
+      if (*result != nullptr && (*result)->_target != target) {
+        *result = nullptr;
+      }
       return napi_ok;
     }
 
@@ -671,6 +682,9 @@ namespace {
     WrapperInfo(napi_env env)
       : BaseInfoT{env, "Native (Wrapper)"} {
     }
+
+    // The object the wrap was created on; compared by identity, never dereferenced.
+    JSObjectRef _target{};
   };
 
   class ExternalArrayBufferInfo {
