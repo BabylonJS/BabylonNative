@@ -11,6 +11,67 @@
 #include <string_view>
 #include <vector>
 
+TEST(AppRuntime, SuspendedShutdownReleasesPendingCallbackOnTheEnvironmentThread)
+{
+    struct State
+    {
+        std::promise<void> queued;
+        std::promise<void> done;
+        std::function<void()> pendingFrame;
+        std::thread::id jsThread;
+        bool invoked{};
+        bool releasedOnJsThread{};
+        bool hadPendingFrame{};
+        int releases{};
+    };
+
+    auto state = std::make_shared<State>();
+    auto done = state->done.get_future();
+    // Own the entire runtime on this thread. On timeout no callbacks refer to the test's stack.
+    std::thread testThread{[state] {
+        try
+        {
+            {
+                Babylon::AppRuntime::Options options;
+                options.BeforeEnvironmentShutdown = [state] {
+                    state->releasedOnJsThread = std::this_thread::get_id() == state->jsThread;
+                    state->hadPendingFrame = static_cast<bool>(state->pendingFrame);
+                    state->pendingFrame = {};
+                    ++state->releases;
+                };
+                Babylon::AppRuntime runtime{std::move(options)};
+                auto queued = state->queued.get_future();
+                runtime.Dispatch([state](Napi::Env env) {
+                    state->jsThread = std::this_thread::get_id();
+                    auto session = std::make_shared<Napi::ObjectReference>(Napi::Persistent(Napi::Object::New(env)));
+                    state->pendingFrame = [session, state = state.get()] { state->invoked = true; };
+                    state->queued.set_value();
+                });
+                queued.get();
+                runtime.Suspend();
+            }
+            state->done.set_value();
+        }
+        catch (...)
+        {
+            state->done.set_exception(std::current_exception());
+        }
+    }};
+
+    if (done.wait_for(std::chrono::seconds{10}) != std::future_status::ready)
+    {
+        testThread.detach();
+        FAIL() << "Timed out queueing a frame or shutting down the suspended runtime";
+    }
+    testThread.join();
+    ASSERT_NO_THROW(done.get());
+    EXPECT_EQ(state->releases, 1);
+    EXPECT_TRUE(state->releasedOnJsThread);
+    EXPECT_TRUE(state->hadPendingFrame);
+    EXPECT_FALSE(state->pendingFrame);
+    EXPECT_FALSE(state->invoked);
+}
+
 TEST(AppRuntime, DestroyDoesNotDeadlock)
 {
     // Regression test verifying AppRuntime destruction doesn't deadlock.
