@@ -30,3 +30,37 @@ TEST(NodeApi, TypeTagCannotBeCopiedWhenWeakMapWasModifiedBeforeAttach)
     }
     Napi::Detach(env);
 }
+
+// The JSI adapter's C++ wrappers follow V8 for primitives.
+TEST(NodeApi, TypeTagsTreatPrimitivesLikeV8)
+{
+    auto runtime{v8runtime::makeV8Runtime({})};
+    auto env{Napi::Attach(*runtime)};
+    {
+        const napi_type_tag tag{1, 2};
+        const auto throwsTypeError = [](auto&& action) {
+            try
+            {
+                action();
+            }
+            catch (const Napi::Error& error)
+            {
+                return error.Value().Get("name").As<Napi::String>().Utf8Value() == "TypeError";
+            }
+            return false;
+        };
+        for (const char* script : {"1", "'s'", "true", "BigInt(1)"})
+        {
+            Napi::Object primitive{env, static_cast<facebook::jsi::Value&&>(Napi::Eval(env, script, ""))};
+            EXPECT_NO_THROW(primitive.TypeTag(&tag)) << script;
+            EXPECT_FALSE(primitive.CheckTypeTag(&tag)) << script;
+        }
+        for (const char* script : {"null", "undefined"})
+        {
+            Napi::Object empty{env, static_cast<facebook::jsi::Value&&>(Napi::Eval(env, script, ""))};
+            EXPECT_TRUE(throwsTypeError([&] { empty.TypeTag(&tag); })) << script;
+            EXPECT_TRUE(throwsTypeError([&] { empty.CheckTypeTag(&tag); })) << script;
+        }
+    }
+    Napi::Detach(env);
+}

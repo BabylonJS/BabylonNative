@@ -642,29 +642,51 @@ namespace details
 {
     inline const napi_type_tag* FindTypeTag(napi_env env, const jsi::Value& object)
     {
-        for (auto it = env->type_tags.begin(); it != env->type_tags.end();)
+        auto& tags{env->type_tags};
+        for (size_t index = 0; index < tags.size();)
         {
-            auto key = it->object.lock(env->rt);
+            auto key = tags[index].object.lock(env->rt);
             if (key.isUndefined())
             {
-                it = env->type_tags.erase(it);
+                // Order does not matter, so collected entries are removed in constant time.
+                tags[index] = std::move(tags.back());
+                tags.pop_back();
             }
             else if (jsi::Value::strictEquals(env->rt, key, object))
             {
-                return &it->tag;
+                return &tags[index].tag;
             }
             else
             {
-                ++it;
+                ++index;
             }
         }
         return nullptr;
+    }
+
+    // Matches V8, which applies ToObject: null and undefined throw a TypeError,
+    // and any other primitive is a fresh wrapper that never carries a tag.
+    inline bool IsTaggableObject(napi_env env, const jsi::Value& value)
+    {
+        if (value.isNull() || value.isUndefined())
+        {
+            throw TypeError::New(env, "Cannot convert undefined or null to object");
+        }
+        return value.isObject();
     }
 }
 
 inline void TypeTaggable::TypeTag(const napi_type_tag* type_tag) const
 {
-    if (type_tag == nullptr || details::FindTypeTag(_env, _value) != nullptr)
+    if (type_tag == nullptr)
+    {
+        throw Error::New(_env, "Invalid type tag");
+    }
+    if (!details::IsTaggableObject(_env, _value))
+    {
+        return;
+    }
+    if (details::FindTypeTag(_env, _value) != nullptr)
     {
         throw Error::New(_env, "Invalid type tag");
     }
@@ -676,6 +698,10 @@ inline bool TypeTaggable::CheckTypeTag(const napi_type_tag* type_tag) const
     if (type_tag == nullptr)
     {
         throw Error::New(_env, "Invalid type tag");
+    }
+    if (!details::IsTaggableObject(_env, _value))
+    {
+        return false;
     }
     const auto* tag = details::FindTypeTag(_env, _value);
     if (tag == nullptr)

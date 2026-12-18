@@ -73,7 +73,7 @@ TEST(NodeApi, TypeTagsTreatPrimitivesLikeV8)
     }
 
     Babylon::AppRuntime runtime{};
-    std::promise<std::array<bool, 8>> result;
+    std::promise<std::array<bool, 10>> result;
     runtime.Dispatch([&result](Napi::Env env) {
         napi_env nenv{env};
         const napi_type_tag tag{1, 2};
@@ -99,9 +99,12 @@ TEST(NodeApi, TypeTagsTreatPrimitivesLikeV8)
         napi_value number{Napi::Number::New(env, 1)};
         napi_value string{Napi::String::New(env, "s")};
         napi_value boolean{Napi::Boolean::New(env, true)};
+        // Engines without BigInt (in-box Chakra, older JavaScriptCore) check a number instead.
+        napi_value bigint{Napi::Eval(env, "typeof BigInt === 'function' ? BigInt(1) : 1", "")};
         result.set_value({tagStatus(number) == napi_ok, checks(number),
             tagStatus(string) == napi_ok, checks(string),
             tagStatus(boolean) == napi_ok, checks(boolean),
+            tagStatus(bigint) == napi_ok, checks(bigint),
             rejects(env.Null()), rejects(env.Undefined())});
     });
     const auto passed{result.get_future().get()};
