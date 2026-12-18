@@ -15,7 +15,7 @@ on:
         default: false
 
 env:
-  NDK_VERSION: '28.2.13676358'
+  NDK_VERSION: '29.0.14206865'
   # Absorb transient npm registry / CDN flakes during `npm install` in Apps/CMakeLists.txt.
   # npm's default fetch-retries is 2; bump to 5 (npm's own exponential backoff handles spacing).
   npm_config_fetch_retries: '5'
@@ -47,10 +47,13 @@ jobs:
       - name: Install Ninja (Hermes host-compiler bootstrap)
         if: inputs.js-engine == 'Hermes'
         run: |
-          if [ "${{ runner.os }}" = "Linux" ]; then
+          # The runner images include Ninja; install it only if an image update drops it.
+          if command -v ninja >/dev/null 2>&1; then
+            ninja --version
+          elif [ "${{ runner.os }}" = "Linux" ]; then
             sudo apt-get update
             sudo apt-get install -y ninja-build
-          elif [ "${{ runner.os }}" = "macOS" ] && ! command -v ninja >/dev/null 2>&1; then
+          elif [ "${{ runner.os }}" = "macOS" ]; then
             brew install ninja
           fi
 
@@ -63,22 +66,11 @@ jobs:
             brew install ccache
           fi
 
-      # Compiler cache. PRs only restore (they can read the cache saved by master pushes);
-      # only master pushes save, so PR runs don't churn the repository cache quota.
-      - name: Restore ccache
-        id: ccache
-        uses: actions/cache/restore@v5
-        with:
-          path: ${{ github.workspace }}/.ccache
-          key: ccache-android-${{ runner.os }}-${{ inputs.js-engine }}-${{ github.sha }}
-          restore-keys: |
-            ccache-android-${{ runner.os }}-${{ inputs.js-engine }}-
-
       # Gradle dependency cache (Android Gradle plugin and Maven artifacts), to reduce how often
       # the build downloads from Maven Central and hits its rate limit (#2183). Dependencies don't
       # depend on the JavaScript engine, so all Android jobs share one cache. The key includes the
-      # wrapper properties, since a Gradle upgrade can change the cache's metadata format. Same
-      # policy as ccache: PRs only restore.
+      # wrapper properties, since a Gradle upgrade can change the cache's metadata format. PRs only
+      # restore; only master pushes save.
       - name: Restore Gradle dependencies
         id: gradle-cache
         uses: actions/cache/restore@v5
@@ -87,6 +79,11 @@ jobs:
           key: gradle-android-${{ runner.os }}-${{ hashFiles('Apps/Playground/Android/**/*.gradle', 'Apps/Playground/Android/**/gradle*.properties', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/**/*.gradle', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/**/gradle*.properties') }}
           restore-keys: |
             gradle-android-${{ runner.os }}-
+
+      # NDK_VERSION is preinstalled on the runner image. If an image update drops it, install it here,
+      # with retries, rather than letting Gradle download it without retrying.
+      - name: Check Android NDK
+        run: bash .github/scripts/install-android-sdk-packages.sh "ndk;${{ env.NDK_VERSION }}"
 
       - name: Reset compiler cache metrics
         shell: pwsh
@@ -196,13 +193,6 @@ jobs:
           path: build-metrics.json
           if-no-files-found: error
           retention-days: 7
-
-      - name: Save ccache
-        if: ${{ github.event_name == 'push' && success() }}
-        uses: actions/cache/save@v5
-        with:
-          path: ${{ github.workspace }}/.ccache
-          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       # The NativeWebGPU job resolves only the native plugin's dependencies, so it doesn't save.
       # Gradle's lock and GC files aren't cached, as Gradle's caching guidance recommends.

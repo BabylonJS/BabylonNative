@@ -13,11 +13,7 @@ parameters:
   type: object
   default: [JavaScriptCore, V8, QuickJS]
 
-pool:
-  vmImage: 'windows-latest'
-
 variables:
-  CMAKE_VERSION: 3.30.3
   # Absorb transient npm registry / CDN flakes during `npm install` in Apps/CMakeLists.txt.
   npm_config_fetch_retries: 5
   # Compiler cache for the from-source JS engine and Android jobs. Each job restores the newest
@@ -36,6 +32,8 @@ variables:
 jobs:
 - job: Nightly
   displayName: Nightly
+  pool:
+    vmImage: 'windows-2022'
   # Packaged VisualizationTests alone take ~40 min and grow as tests are enabled; the default
   # 60 min job limit cancels the run before the packages Babylon.js consumes are uploaded.
   timeoutInMinutes: 180
@@ -365,7 +363,7 @@ jobs:
     # TODO(#1970): return to ubuntu-latest once the glslang pin includes the <cstdint> fix.
     vmImage: 'ubuntu-24.04'
   variables:
-    NDK_VERSION: '28.2.13676358'
+    NDK_VERSION: '29.0.14206865'
   steps:
   - checkout: self
 
@@ -375,7 +373,8 @@ jobs:
   - script: |
       set -e
       sudo apt-get update
-      sudo apt-get install -y ninja-build ccache
+      # The runner image includes Ninja; install it only if an image update drops it.
+      sudo apt-get install -y ccache $(command -v ninja >/dev/null 2>&1 || echo ninja-build)
     displayName: Install Ninja (Hermes host compiler bootstrap) and ccache
 
   - task: Cache@2
@@ -453,7 +452,7 @@ jobs:
       echo "##vso[task.setvariable variable=RuntimeTestsStarted]true"
       sudo chmod 0666 /dev/kvm
       export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
-      sdkmanager --install emulator 'system-images;android-33;google_apis;x86_64'
+      bash .github/scripts/install-android-sdk-packages.sh emulator 'system-images;android-33;google_apis;x86_64'
       export ANDROID_AVD_HOME="$(Agent.TempDirectory)/runtime-tests-avd"
       mkdir -p "$ANDROID_AVD_HOME"
       echo "no" | avdmanager --verbose create avd --force --name runtime-tests \
@@ -487,7 +486,7 @@ jobs:
       vmImage: 'macOS-26'
     timeoutInMinutes: 60
     variables:
-      NDK_VERSION: '28.2.13676358'
+      NDK_VERSION: '29.0.14206865'
     steps:
     - checkout: self
 
@@ -497,7 +496,17 @@ jobs:
       - script: command -v ninja >/dev/null 2>&1 || brew install ninja
         displayName: 'Install Ninja (Hermes host-compiler bootstrap)'
 
-    - script: command -v ccache >/dev/null 2>&1 || brew install ccache
+    - script: |
+        set -euo pipefail
+        version=4.13.4
+        archive="ccache-$version-darwin.tar.gz"
+        cd "$(Agent.TempDirectory)"
+        curl --fail --silent --show-error --location --retry 3 --output "$archive" \
+          "https://github.com/ccache/ccache/releases/download/v$version/$archive"
+        echo "cd5444ce79a2ca2b75147f84cdced1707db158866d38fc76337b7c82b59ec864  $archive" | shasum -a 256 -c -
+        tar -xzf "$archive"
+        "$PWD/ccache-$version-darwin/ccache" --version
+        echo "##vso[task.prependpath]$PWD/ccache-$version-darwin"
       displayName: Install ccache
 
     - task: Cache@2

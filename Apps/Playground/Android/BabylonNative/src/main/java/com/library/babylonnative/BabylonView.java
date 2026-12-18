@@ -17,8 +17,8 @@ import com.babylonjs.embedding.BabylonNative;
  * {@code surfaceCreated}, resize in {@code surfaceChanged}, detach in
  * {@code surfaceDestroyed}.
  *
- * <p>All sizes and coordinates passed to native are physical pixels —
- * the Device queries DPR internally.
+ * <p>Sizes and coordinates passed to native are physical pixels, except for
+ * the mobile test surface's density-independent reference dimensions.
  *
  * <p>The host Activity owns process-wide {@code setContext} /
  * {@code setCurrentActivity} / {@code pause} / {@code resume} /
@@ -38,6 +38,9 @@ public class BabylonView extends FrameLayout implements SurfaceHolder.Callback2,
 
     /** Native View handle (0 if not attached). Owned by this view. */
     private long mViewHandle = 0;
+    private int mTestWidth = 0;
+    private int mTestHeight = 0;
+    private static native void resizeTestSurface(long viewHandle, int width, int height);
 
     /** Current surface-buffer size in physical pixels (0 until surfaceChanged). */
     private int mSurfaceWidth = 0;
@@ -78,6 +81,21 @@ public class BabylonView extends FrameLayout implements SurfaceHolder.Callback2,
         setWillNotDraw(false);
     }
 
+    public void setRenderSize(int width, int height) {
+        mTestWidth = width;
+        mTestHeight = height;
+        this.primarySurfaceView.getHolder().setFixedSize(width, height);
+    }
+
+    private void resizeSurface(int width, int height) {
+        if (mTestWidth > 0) {
+            // Reference dimensions are independent of Android display density.
+            resizeTestSurface(mViewHandle, mTestWidth, mTestHeight);
+        } else {
+            BabylonNative.viewResize(mViewHandle, width, height);
+        }
+    }
+
     /**
      * Fixes the render surface size in physical pixels, independent of the
      * view layout (the compositor scales it to fit). Must be called on the
@@ -93,6 +111,9 @@ public class BabylonView extends FrameLayout implements SurfaceHolder.Callback2,
      */
     public void surfaceCreated(SurfaceHolder holder) {
         mViewHandle = BabylonNative.viewAttach(mRuntimeHandle, holder.getSurface());
+        if (mTestWidth > 0) {
+            resizeSurface(mTestWidth, mTestHeight);
+        }
     }
 
     /**
@@ -114,7 +135,7 @@ public class BabylonView extends FrameLayout implements SurfaceHolder.Callback2,
         mSurfaceWidth = w;
         mSurfaceHeight = h;
         if (mViewHandle != 0) {
-            BabylonNative.viewResize(mViewHandle, w, h);
+            resizeSurface(w, h);
         }
     }
 
