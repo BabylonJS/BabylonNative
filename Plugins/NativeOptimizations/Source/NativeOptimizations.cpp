@@ -7,6 +7,8 @@
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <string>
+#include <type_traits>
 #include <vector>
 
 namespace
@@ -33,6 +35,19 @@ namespace
             }
         }
         return m;
+    }
+
+    // A strided loop reads elements [first + i * stride, first + i * stride + components) for i < count.
+    // Reading the other arguments can run script that detaches or shrinks the buffer, so the range is
+    // checked against the array's length after the array is wrapped.
+    constexpr bool RangeFits(size_t elementLength, uint64_t first, uint64_t count, uint64_t stride, uint64_t components) noexcept
+    {
+        return count == 0 || (first <= elementLength && (count - 1) * stride + components <= elementLength - first);
+    }
+
+    [[noreturn]] void ThrowRangeError(const Napi::Env& env, const char* name)
+    {
+        throw Napi::RangeError::New(env, std::string{name} + ": the requested range is outside the array");
     }
 
     void MatrixScaleAdd(const float inputMatrix[16], float scale, float outputMatrix[16])
@@ -68,62 +83,80 @@ namespace
 
     void TransformVector3Coordinates(const Napi::CallbackInfo& info)
     {
+        // Reading the matrix can run script, so wrap the typed array afterwards.
+        const auto m{ReadMatrix(info[1].As<Napi::Object>())};
         auto coordinates{info[0].As<Napi::Float32Array>()};
-        const auto transform{info[1].As<Napi::Object>()};
-        const auto m{ReadMatrix(transform)};
         // offset and length are optional in Babylon.js, defaulting to the whole array.
         const auto offset{info[2].IsUndefined() ? 0 : info[2].As<Napi::Number>().Uint32Value()};
-        const auto length{info[3].IsUndefined() ? static_cast<uint32_t>(coordinates.ElementLength()) : info[3].As<Napi::Number>().Uint32Value()};
-
-        for (size_t index = offset; index < offset + length; index += 3)
+        const auto length{info[3].IsUndefined() ? coordinates.ElementLength() : size_t{info[3].As<Napi::Number>().Uint32Value()}};
+        const auto coordinateCount{(uint64_t{length} + 3 - 1) / 3};
+        if (!RangeFits(coordinates.ElementLength(), offset, coordinateCount, 3, 3))
         {
-            const auto x{coordinates[index]}, y{coordinates[index + 1]}, z{coordinates[index + 2]};
+            ThrowRangeError(info.Env(), "transformVector3Coordinates");
+        }
+
+        auto* coordinateData{coordinates.Data()};
+        for (size_t coordinate = 0, index = offset; coordinate < coordinateCount; coordinate++, index += 3)
+        {
+            const auto x{coordinateData[index]}, y{coordinateData[index + 1]}, z{coordinateData[index + 2]};
             const auto rx{x * m[0U] + y * m[4U] + z * m[8U] + m[12U]};
             const auto ry{x * m[1U] + y * m[5U] + z * m[9U] + m[13U]};
             const auto rz{x * m[2U] + y * m[6U] + z * m[10U] + m[14U]};
             const auto rw{1 / (x * m[3U] + y * m[7U] + z * m[11U] + m[15U])};
 
-            coordinates[index + 0] = rx * rw;
-            coordinates[index + 1] = ry * rw;
-            coordinates[index + 2] = rz * rw;
+            coordinateData[index + 0] = rx * rw;
+            coordinateData[index + 1] = ry * rw;
+            coordinateData[index + 2] = rz * rw;
         }
     }
 
     void TransformVector3Normals(const Napi::CallbackInfo& info)
     {
+        // Reading the matrix can run script, so wrap the typed array afterwards.
+        const auto m{ReadMatrix(info[1].As<Napi::Object>())};
         auto normals{info[0].As<Napi::Float32Array>()};
-        const auto transform{info[1].As<Napi::Object>()};
-        const auto m{ReadMatrix(transform)};
         // offset and length are optional in Babylon.js, defaulting to the whole array.
         const auto offset{info[2].IsUndefined() ? 0 : info[2].As<Napi::Number>().Uint32Value()};
-        const auto length{info[3].IsUndefined() ? static_cast<uint32_t>(normals.ElementLength()) : info[3].As<Napi::Number>().Uint32Value()};
-
-        for (size_t index = offset; index < offset + length; index += 3)
+        const auto length{info[3].IsUndefined() ? normals.ElementLength() : size_t{info[3].As<Napi::Number>().Uint32Value()}};
+        const auto normalCount{(uint64_t{length} + 3 - 1) / 3};
+        if (!RangeFits(normals.ElementLength(), offset, normalCount, 3, 3))
         {
-            const auto x{normals[index]}, y{normals[index + 1]}, z{normals[index + 2]};
+            ThrowRangeError(info.Env(), "transformVector3Normals");
+        }
 
-            normals[index + 0] = x * m[0U] + y * m[4U] + z * m[8U];
-            normals[index + 1] = x * m[1U] + y * m[5U] + z * m[9U];
-            normals[index + 2] = x * m[2U] + y * m[6U] + z * m[10U];
+        auto* normalData{normals.Data()};
+        for (size_t normal = 0, index = offset; normal < normalCount; normal++, index += 3)
+        {
+            const auto x{normalData[index]}, y{normalData[index + 1]}, z{normalData[index + 2]};
+
+            normalData[index + 0] = x * m[0U] + y * m[4U] + z * m[8U];
+            normalData[index + 1] = x * m[1U] + y * m[5U] + z * m[9U];
+            normalData[index + 2] = x * m[2U] + y * m[6U] + z * m[10U];
         }
     }
 
     void TransformVector4Normals(const Napi::CallbackInfo& info)
     {
+        // Reading the matrix can run script, so wrap the typed array afterwards.
+        const auto m{ReadMatrix(info[1].As<Napi::Object>())};
         auto normals{info[0].As<Napi::Float32Array>()};
-        const auto transform{info[1].As<Napi::Object>()};
-        const auto m{ReadMatrix(transform)};
         // offset and length are optional in Babylon.js, defaulting to the whole array.
         const auto offset{info[2].IsUndefined() ? 0 : info[2].As<Napi::Number>().Uint32Value()};
-        const auto length{info[3].IsUndefined() ? static_cast<uint32_t>(normals.ElementLength()) : info[3].As<Napi::Number>().Uint32Value()};
-
-        for (size_t index = offset; index < offset + length; index += 4)
+        const auto length{info[3].IsUndefined() ? normals.ElementLength() : size_t{info[3].As<Napi::Number>().Uint32Value()}};
+        const auto normalCount{(uint64_t{length} + 4 - 1) / 4};
+        if (!RangeFits(normals.ElementLength(), offset, normalCount, 4, 3))
         {
-            const auto x{normals[index]}, y{normals[index + 1]}, z{normals[index + 2]};
+            ThrowRangeError(info.Env(), "transformVector4Normals");
+        }
 
-            normals[index + 0] = x * m[0U] + y * m[4U] + z * m[8U];
-            normals[index + 1] = x * m[1U] + y * m[5U] + z * m[9U];
-            normals[index + 2] = x * m[2U] + y * m[6U] + z * m[10U];
+        auto* normalData{normals.Data()};
+        for (size_t normal = 0, index = offset; normal < normalCount; normal++, index += 4)
+        {
+            const auto x{normalData[index]}, y{normalData[index + 1]}, z{normalData[index + 2]};
+
+            normalData[index + 0] = x * m[0U] + y * m[4U] + z * m[8U];
+            normalData[index + 1] = x * m[1U] + y * m[5U] + z * m[9U];
+            normalData[index + 2] = x * m[2U] + y * m[6U] + z * m[10U];
         }
     }
 
@@ -162,19 +195,61 @@ namespace
         }
     }
 
-    template<typename IndexT>
-    void ExtractMinAndMaxIndexedT(const Napi::Float32Array positions, const Napi::TypedArrayOf<IndexT> indices, uint32_t indexStart, uint32_t indexCount, Napi::Object minVector, Napi::Object maxVector)
+    struct Bounds
     {
-        auto minX{minVector.Get("_x").As<Napi::Number>().FloatValue()};
-        auto minY{minVector.Get("_y").As<Napi::Number>().FloatValue()};
-        auto minZ{minVector.Get("_z").As<Napi::Number>().FloatValue()};
-        auto maxX{maxVector.Get("_x").As<Napi::Number>().FloatValue()};
-        auto maxY{maxVector.Get("_y").As<Napi::Number>().FloatValue()};
-        auto maxZ{maxVector.Get("_z").As<Napi::Number>().FloatValue()};
+        float minX, minY, minZ;
+        float maxX, maxY, maxZ;
+    };
 
-        for (auto index = indexStart; index < indexStart + indexCount; index++)
+    // Reading the vectors can run script (accessors, proxies), so callers read
+    // the bounds before wrapping any typed array and write them back after.
+    Bounds ReadBounds(const Napi::Object& minVector, const Napi::Object& maxVector)
+    {
+        return {
+            minVector.Get("_x").As<Napi::Number>().FloatValue(),
+            minVector.Get("_y").As<Napi::Number>().FloatValue(),
+            minVector.Get("_z").As<Napi::Number>().FloatValue(),
+            maxVector.Get("_x").As<Napi::Number>().FloatValue(),
+            maxVector.Get("_y").As<Napi::Number>().FloatValue(),
+            maxVector.Get("_z").As<Napi::Number>().FloatValue(),
+        };
+    }
+
+    void WriteBounds(const Bounds& bounds, Napi::Object& minVector, Napi::Object& maxVector)
+    {
+        minVector.Set("_x", bounds.minX);
+        minVector.Set("_y", bounds.minY);
+        minVector.Set("_z", bounds.minZ);
+        maxVector.Set("_x", bounds.maxX);
+        maxVector.Set("_y", bounds.maxY);
+        maxVector.Set("_z", bounds.maxZ);
+    }
+
+    template<typename IndexT>
+    Bounds ExtractMinAndMaxIndexedT(const Napi::Env& env, const Napi::Float32Array positions, const Napi::TypedArrayOf<IndexT> indices, size_t indexStart, size_t indexEnd, size_t vertexCount, Bounds bounds)
+    {
+        auto minX{bounds.minX};
+        auto minY{bounds.minY};
+        auto minZ{bounds.minZ};
+        auto maxX{bounds.maxX};
+        auto maxY{bounds.maxY};
+        auto maxZ{bounds.maxZ};
+
+        for (size_t index = indexStart; index < indexEnd; index++)
         {
-            const auto offset{static_cast<size_t>(indices[index] * 3)};
+            const auto vertex{indices[index]};
+            if constexpr (std::is_signed_v<IndexT>)
+            {
+                if (vertex < 0)
+                {
+                    throw Napi::RangeError::New(env, "extractMinAndMaxIndexed: the requested range is outside the array");
+                }
+            }
+            if (static_cast<size_t>(vertex) >= vertexCount)
+            {
+                throw Napi::RangeError::New(env, "extractMinAndMaxIndexed: the requested range is outside the array");
+            }
+            const auto offset{static_cast<size_t>(vertex) * 3};
             const auto x{positions[offset]};
             const auto y{positions[offset + 1]};
             const auto z{positions[offset + 2]};
@@ -187,58 +262,70 @@ namespace
             maxZ = std::max(maxZ, z);
         }
 
-        minVector.Set("_x", minX);
-        minVector.Set("_y", minY);
-        minVector.Set("_z", minZ);
-        maxVector.Set("_x", maxX);
-        maxVector.Set("_y", maxY);
-        maxVector.Set("_z", maxZ);
+        return {minX, minY, minZ, maxX, maxY, maxZ};
     }
 
     void ExtractMinAndMaxIndexed(const Napi::CallbackInfo& info)
     {
-        const auto positions{info[0].As<Napi::Float32Array>()};
-        const auto indices{info[1].As<Napi::TypedArray>()};
         const auto indexStart{info[2].As<Napi::Number>().Uint32Value()};
         const auto indexCount{info[3].As<Napi::Number>().Uint32Value()};
         auto minVector{info[4].As<Napi::Object>()};
         auto maxVector{info[5].As<Napi::Object>()};
+        auto bounds{ReadBounds(minVector, maxVector)};
+
+        const auto positions{info[0].As<Napi::Float32Array>()};
+        const auto indices{info[1].As<Napi::TypedArray>()};
+        const auto indexEnd{size_t{indexStart} + indexCount};
+        const auto vertexCount{positions.ElementLength() / 3};
+        if (!RangeFits(indices.ElementLength(), indexStart, indexCount, 1, 1))
+        {
+            ThrowRangeError(info.Env(), "extractMinAndMaxIndexed");
+        }
 
         if (indices.TypedArrayType() == napi_typedarray_type::napi_int32_array)
         {
-            ExtractMinAndMaxIndexedT<int32_t>(positions, indices.As<Napi::Int32Array>(), indexStart, indexCount, minVector, maxVector);
+            bounds = ExtractMinAndMaxIndexedT<int32_t>(info.Env(), positions, indices.As<Napi::Int32Array>(), indexStart, indexEnd, vertexCount, bounds);
         }
         else if (indices.TypedArrayType() == napi_typedarray_type::napi_uint32_array)
         {
-            ExtractMinAndMaxIndexedT<uint32_t>(positions, indices.As<Napi::Uint32Array>(), indexStart, indexCount, minVector, maxVector);
+            bounds = ExtractMinAndMaxIndexedT<uint32_t>(info.Env(), positions, indices.As<Napi::Uint32Array>(), indexStart, indexEnd, vertexCount, bounds);
         }
         else if (indices.TypedArrayType() == napi_typedarray_type::napi_uint16_array)
         {
-            ExtractMinAndMaxIndexedT<uint16_t>(positions, indices.As<Napi::Uint16Array>(), indexStart, indexCount, minVector, maxVector);
+            bounds = ExtractMinAndMaxIndexedT<uint16_t>(info.Env(), positions, indices.As<Napi::Uint16Array>(), indexStart, indexEnd, vertexCount, bounds);
         }
         else
         {
             throw std::runtime_error{"Indices TypedArray element type was unexpected."};
         }
+
+        WriteBounds(bounds, minVector, maxVector);
     }
 
     void ExtractMinAndMax(const Napi::CallbackInfo& info)
     {
-        const auto positions{info[0].As<Napi::Float32Array>()};
         const auto start{info[1].As<Napi::Number>().Uint32Value()};
         const auto count{info[2].As<Napi::Number>().Uint32Value()};
         const auto stride{info[3].As<Napi::Number>().Uint32Value()};
         auto minVector{info[4].As<Napi::Object>()};
         auto maxVector{info[5].As<Napi::Object>()};
+        auto bounds{ReadBounds(minVector, maxVector)};
 
-        auto minX{minVector.Get("_x").As<Napi::Number>().FloatValue()};
-        auto minY{minVector.Get("_y").As<Napi::Number>().FloatValue()};
-        auto minZ{minVector.Get("_z").As<Napi::Number>().FloatValue()};
-        auto maxX{maxVector.Get("_x").As<Napi::Number>().FloatValue()};
-        auto maxY{maxVector.Get("_y").As<Napi::Number>().FloatValue()};
-        auto maxZ{maxVector.Get("_z").As<Napi::Number>().FloatValue()};
+        const auto positions{info[0].As<Napi::Float32Array>()};
+        const auto first{uint64_t{start} * stride};
+        const auto end{size_t{start} + count};
+        if (!RangeFits(positions.ElementLength(), first, count, stride, 3))
+        {
+            ThrowRangeError(info.Env(), "extractMinAndMax");
+        }
 
-        for (auto index = start, offset = start * stride; index < start + count; index++, offset += stride)
+        auto minX{bounds.minX};
+        auto minY{bounds.minY};
+        auto minZ{bounds.minZ};
+        auto maxX{bounds.maxX};
+        auto maxY{bounds.maxY};
+        auto maxZ{bounds.maxZ};
+        for (size_t index = start, offset = static_cast<size_t>(first); index < end; index++, offset += stride)
         {
             const auto x{positions[offset]};
             const auto y{positions[offset + 1]};
@@ -252,12 +339,7 @@ namespace
             maxZ = std::max(maxZ, z);
         }
 
-        minVector.Set("_x", minX);
-        minVector.Set("_y", minY);
-        minVector.Set("_z", minZ);
-        maxVector.Set("_x", maxX);
-        maxVector.Set("_y", maxY);
-        maxVector.Set("_z", maxZ);
+        WriteBounds({minX, minY, minZ, maxX, maxY, maxZ}, minVector, maxVector);
     }
 
     // Ported from `applySkeleton` function in abstractMesh.ts
