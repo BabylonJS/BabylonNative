@@ -6,14 +6,15 @@ if (hostPlatform !== "Unix") {
         this.timeout(10000);
 
         it("should connect correctly with one websocket connection", function (done) {
-            const ws = new WebSocket("wss://ws.postman-echo.com/raw");
+            const url = `${webSocketTestUrl}/echo`;
+            const ws = new WebSocket(url);
             const testMessage = "testMessage";
             let error: unknown;
 
             ws.onopen = () => {
                 try {
                     expect(ws).to.have.property("readyState", 1);
-                    expect(ws).to.have.property("url", "wss://ws.postman-echo.com/raw");
+                    expect(ws).to.have.property("url", url);
                     ws.send(testMessage);
                 }
                 catch (e) {
@@ -55,13 +56,14 @@ if (hostPlatform !== "Unix") {
             const testMessage2 = "testMessage2";
             let error: unknown;
 
-            const ws1 = new WebSocket("wss://ws.postman-echo.com/raw");
+            const url = `${webSocketTestUrl}/echo`;
+            const ws1 = new WebSocket(url);
             ws1.onopen = () => {
-                const ws2 = new WebSocket("wss://ws.postman-echo.com/raw");
+                const ws2 = new WebSocket(url);
                 ws2.onopen = () => {
                     try {
                         expect(ws2).to.have.property("readyState", 1);
-                        expect(ws2).to.have.property("url", "wss://ws.postman-echo.com/raw");
+                        expect(ws2).to.have.property("url", url);
                         ws2.send(testMessage2);
                     }
                     catch (e) {

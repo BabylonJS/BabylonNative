@@ -100,6 +100,10 @@ install_include(JsRuntime)
 
 install_lib(napi)
 install_include(napi)
+get_target_property(napi_runtime_library napi BABYLON_NATIVE_RUNTIME_LIBRARY)
+if(napi_runtime_library)
+    install(FILES "${napi_runtime_library}" DESTINATION lib)
+endif()
 
 if(NAPI_JAVASCRIPT_ENGINE STREQUAL "V8" AND JSRUNTIMEHOST_CORE_APPRUNTIME_V8_INSPECTOR)
     install_lib(llhttp_static v8inspector)

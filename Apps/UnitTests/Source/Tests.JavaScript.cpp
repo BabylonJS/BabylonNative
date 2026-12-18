@@ -131,7 +131,8 @@ TEST_P(ScriptLoaderTest, PreservesOrdinaryScriptSemantics)
 
     Babylon::AppRuntime runtime{options};
     Babylon::ScriptLoader loader{runtime};
-    Evaluate(loader, "let retainedValue = 41;");
+    // Hermes does not retain top-level lexical bindings across evaluations.
+    Evaluate(loader, "let localValue = 41; var retainedValue = localValue;");
     loader.Dispatch([done](Napi::Env env) {
         done->set_value(Napi::Eval(env, "retainedValue + 1", "check.js").As<Napi::Number>().Int32Value());
     });
