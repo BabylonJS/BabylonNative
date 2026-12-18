@@ -117,6 +117,9 @@ the visual validation tests then run in parallel jobs (4 by default, set by the
 rendered pictures on success or failure, and error pictures, crash dumps and
 associated binaries on failure, with the job number appended to the artifact name.
 The macOS sanitizer job retains its UnitTests core-dump upload on failure.
+It compiles only bgfx's `NS::String::utf8String` wrapper without UBSan alignment
+instrumentation because Objective-C tagged strings intentionally don't satisfy the wrapper
+type's C++ alignment; other alignment reports remain fatal.
 On Linux, `Linux_UnitTests_Sanitizers` runs UnitTests under AddressSanitizer and
 UndefinedBehaviorSanitizer with JavaScriptCore, and `Linux_UnitTests_ThreadSanitizer`
 runs them under ThreadSanitizer with QuickJS, both with OpenGL on Mesa's software
