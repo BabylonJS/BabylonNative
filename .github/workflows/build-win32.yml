@@ -34,7 +34,7 @@ env:
 
 jobs:
   build:
-    runs-on: windows-2022
+    runs-on: windows-2025-vs2026
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
@@ -131,7 +131,7 @@ jobs:
       - name: Generate solution
         shell: cmd
         run: |
-          cmake -G "Visual Studio 17 2022" ^
+          cmake -G "Visual Studio 18 2026" ^
             -B build/${{ steps.vars.outputs.solution_name }} ^
             -A ${{ inputs.platform }} ^
             -D "CMAKE_VS_GLOBALS=CLToolExe=cl.exe;CLToolPath=%RUNNER_TEMP%\ccache-cl;UseMultiToolTask=true" ^

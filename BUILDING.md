@@ -52,8 +52,10 @@ subfolders inside the `build` folder, such as `build/win32_x86` and `build/uwp_x
 house the builds for different platforms, with each subfolder treated just like the
 `build` folder in the instructions below.
 
-The reproducible desktop configurations below match CI: Win32 x64 with Visual Studio
-2022 and D3D11, and Ubuntu 24.04 x86_64 with JavaScriptCore 4.1 and OpenGL. WSL requires
+The reproducible desktop configurations below use the same graphics backends as CI:
+Win32 x64 with D3D11 and Ubuntu 24.04 x86_64 with JavaScriptCore 4.1 and OpenGL.
+The Windows examples use Visual Studio 2022; to match the CI toolchain, use
+Visual Studio 2026 and CMake 4.2 or newer with `-G "Visual Studio 18 2026"`. WSL requires
 WSL2. WSL1, other Linux distributions, and 32-bit Linux are not tested. D3D12, Vulkan,
 and NativeWebGPU are not part of this baseline; see their sections below for current
 limitations. The baseline commands enable NativeDraco and NativeMeshopt so their
