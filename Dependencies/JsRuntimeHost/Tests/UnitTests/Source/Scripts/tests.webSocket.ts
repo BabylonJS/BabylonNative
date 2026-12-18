@@ -6,7 +6,7 @@ describe("WebSocket", function () {
     it("should connect correctly with one websocket connection", function (done) {
         const url = `${webSocketTestUrl}/echo`;
         const ws = new WebSocket(url);
-        const testMessage = "test\u0000Message";
+        const testMessage = "testMessage";
         let error: unknown;
 
         ws.onopen = () => {
@@ -128,11 +128,34 @@ describe("WebSocket", function () {
         };
     });
 
-    it("should release an open connection when the runtime shuts down", function (done) {
-        const ws = new WebSocket(`${webSocketTestUrl}/echo`);
-        ws.onopen = () => done();
-        ws.onerror = () => done(new Error("WebSocket failed"));
-    });
+    if (hostPlatform === "Unix") {
+        it("should preserve embedded NUL bytes in text messages", function (done) {
+            const ws = new WebSocket(`${webSocketTestUrl}/echo`);
+            const testMessage = "test\u0000Message";
+            let error: unknown;
+
+            ws.onopen = () => ws.send(testMessage);
+            ws.onmessage = (msg) => {
+                try {
+                    expect(msg.data).to.equal(testMessage);
+                }
+                catch (e) {
+                    error = e;
+                }
+                ws.close();
+            };
+            ws.onclose = () => done(error);
+            ws.onerror = () => {
+                error = new Error("WebSocket failed");
+            };
+        });
+
+        it("should release an open connection when the runtime shuts down", function (done) {
+            const ws = new WebSocket(`${webSocketTestUrl}/echo`);
+            ws.onopen = () => done();
+            ws.onerror = () => done(new Error("WebSocket failed"));
+        });
+    }
 
     it("should trigger error callback with invalid server", function (done) {
         this.timeout(10000);

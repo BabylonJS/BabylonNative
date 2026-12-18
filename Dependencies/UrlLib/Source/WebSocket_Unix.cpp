@@ -76,6 +76,7 @@ namespace UrlLib
                 auto* self{static_cast<Impl*>(data)};
                 if (self->m_connection != nullptr)
                 {
+                    self->m_closeStarted = true;
                     soup_websocket_connection_close(self->m_connection, 1000, nullptr);
                 }
                 else
@@ -110,6 +111,7 @@ namespace UrlLib
                 return;
             }
 
+            g_signal_connect(self->m_connection, "closed", G_CALLBACK(Closed), self);
             if (self->m_stopping)
             {
                 BeginShutdown(self);
@@ -118,7 +120,6 @@ namespace UrlLib
 
             g_signal_connect(self->m_connection, "message", G_CALLBACK(MessageReceived), self);
             g_signal_connect(self->m_connection, "error", G_CALLBACK(Error), self);
-            g_signal_connect(self->m_connection, "closed", G_CALLBACK(Closed), self);
             self->m_onOpen();
         }
 
@@ -148,12 +149,10 @@ namespace UrlLib
             auto* self{static_cast<Impl*>(data)};
             if (self->m_connection != nullptr)
             {
-                if (!self->m_streamCloseStarted)
+                if (!self->m_closeStarted)
                 {
-                    self->m_streamCloseStarted = true;
-                    g_signal_handlers_disconnect_by_data(self->m_connection, self);
-                    GIOStream* stream{soup_websocket_connection_get_io_stream(self->m_connection)};
-                    g_io_stream_close_async(stream, G_PRIORITY_DEFAULT, nullptr, StreamClosed, self);
+                    self->m_closeStarted = true;
+                    soup_websocket_connection_close(self->m_connection, 1000, nullptr);
                 }
             }
             else if (!self->m_connecting)
@@ -161,19 +160,6 @@ namespace UrlLib
                 g_main_loop_quit(self->m_loop);
             }
             return G_SOURCE_REMOVE;
-        }
-
-        static void StreamClosed(GObject* source, GAsyncResult* result, void* data)
-        {
-            GError* error{};
-            g_io_stream_close_finish(G_IO_STREAM(source), result, &error);
-            if (error != nullptr)
-            {
-                g_error_free(error);
-            }
-            auto* self{static_cast<Impl*>(data)};
-            self->m_closed = true;
-            g_main_loop_quit(self->m_loop);
         }
 
         static void Closed(SoupWebsocketConnection* connection, void* data)
@@ -252,7 +238,7 @@ namespace UrlLib
         std::atomic<bool> m_closed{};
         std::atomic<bool> m_errorFired{};
         bool m_connecting{};
-        bool m_streamCloseStarted{};
+        bool m_closeStarted{};
     };
 }
 
