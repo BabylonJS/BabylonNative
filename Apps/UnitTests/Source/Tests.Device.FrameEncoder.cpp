@@ -5,7 +5,9 @@
 #include <Babylon/Graphics/DeviceContext.h>
 #include <Babylon/Graphics/FrameBuffer.h>
 #include <Babylon/Graphics/Texture.h>
+#include <Babylon/Plugins/NativeEngine.h>
 #include "DeviceImplTestAccess.h"
+#include <napi/pointer.h>
 #ifdef HAS_TEST_UTILS
 #include <Babylon/Plugins/TestUtils.h>
 #endif
@@ -341,6 +343,90 @@ TEST(Device, BgfxStatsCanBeReadBetweenFrames)
         }
     });
 #endif
+}
+
+TEST(NativeEngineScissor, EnablingBeforeRenderTargetDoesNotCreateBackBufferViews)
+{
+    Babylon::Graphics::Device device{g_deviceConfig};
+    Babylon::AppRuntime runtime{};
+    device.StartRenderingCurrentFrame();
+    bool frameActive{true};
+    const auto finishFrame = [&] {
+        if (std::exchange(frameActive, false))
+        {
+            device.FinishRenderingCurrentFrame();
+        }
+    };
+    const auto finishFrameOnExit = gsl::finally(finishFrame);
+    RunOnRuntimeThread(runtime, [&](Napi::Env env) {
+        device.AddToJavaScript(env);
+        Babylon::Plugins::NativeEngine::Initialize(env);
+        auto& context = Babylon::Graphics::DeviceContext::GetFromJavaScript(env);
+        const auto engine = env.Global().Get("_native").As<Napi::Object>().Get("Engine").As<Napi::Function>().New({});
+        const auto texture = engine.Get("createTexture").As<Napi::Function>().Call(engine, {});
+        engine.Get("initializeTexture").As<Napi::Function>().Call(engine, {
+                                                                              texture,
+                                                                              Napi::Number::New(env, 16),
+                                                                              Napi::Number::New(env, 16),
+                                                                              Napi::Boolean::New(env, false),
+                                                                              Napi::Number::New(env, bgfx::TextureFormat::RGBA8),
+                                                                              Napi::Boolean::New(env, true),
+                                                                              Napi::Boolean::New(env, false),
+                                                                              Napi::Number::New(env, 1),
+                                                                          });
+        const auto frameBuffer = engine.Get("createFrameBuffer").As<Napi::Function>().Call(engine, {
+                                                                                                       texture,
+                                                                                                       Napi::Number::New(env, 16),
+                                                                                                       Napi::Number::New(env, 16),
+                                                                                                       Napi::Boolean::New(env, false),
+                                                                                                       Napi::Boolean::New(env, false),
+                                                                                                       Napi::Number::New(env, 1),
+                                                                                                       Napi::Number::New(env, 0),
+                                                                                                   });
+        auto* nativeFrameBuffer = frameBuffer.As<Napi::Pointer<Babylon::Graphics::FrameBuffer>>().Get();
+        const auto commands = Napi::Eval(env, R"(
+            (function(engine, frameBuffer) {
+                const stream = new _native.NativeDataStream(function() {});
+                engine.setCommandDataStream({_nativeDataStream: stream});
+                return {
+                    setScissor: function() {
+                        const command = _native.Engine.COMMAND_SETSCISSOR;
+                        const values = new Float32Array([0, 0, 8, 8]);
+                        const words = new Uint32Array(command.length + values.length);
+                        words.set(command);
+                        words.set(new Uint32Array(values.buffer), command.length);
+                        stream.writeBuffer(words.buffer, words.length);
+                        engine.submitCommands();
+                    },
+                    bindFrameBuffer: function() {
+                        const command = _native.Engine.COMMAND_BINDFRAMEBUFFER;
+                        const words = new Uint32Array(command.length + frameBuffer.length);
+                        words.set(command);
+                        words.set(frameBuffer, command.length);
+                        stream.writeBuffer(words.buffer, words.length);
+                        engine.submitCommands();
+                    }
+                };
+            })
+        )",
+            "scissor-before-render-target.js")
+                                  .As<Napi::Function>()
+                                  .Call({engine, frameBuffer})
+                                  .As<Napi::Object>();
+
+        const auto firstView = context.PeekNextViewId();
+        commands.Get("setScissor").As<Napi::Function>().Call(commands, {});
+        EXPECT_EQ(context.PeekNextViewId(), firstView)
+            << "Changing global scissor state must not start a back-buffer view";
+
+        commands.Get("bindFrameBuffer").As<Napi::Function>().Call(commands, {});
+        nativeFrameBuffer->Clear(*context.GetActiveEncoder(), BGFX_CLEAR_COLOR, 0.f, 0.f, 0.f, 1.f, 1.f, 0);
+        EXPECT_EQ(context.PeekNextViewId(), firstView + 1)
+            << "Only the render-target clear view should be submitted";
+
+        engine.Get("dispose").As<Napi::Function>().Call(engine, {});
+    });
+    finishFrame();
 }
 
 TEST(Device, ClearPalettePreservesPendingColorsAndResetsAfterSubmission)
