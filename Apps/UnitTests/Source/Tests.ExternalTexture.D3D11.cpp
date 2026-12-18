@@ -348,7 +348,7 @@ TEST(ExternalTextureD3D11, RejectsUnmappedNativeFormat)
     catch (const std::runtime_error& error)
     {
         EXPECT_EQ(error.what(), "ExternalTexture: unsupported Direct3D 11 texture format " +
-            std::to_string(DXGI_FORMAT_B8G8R8X8_UNORM));
+                                    std::to_string(DXGI_FORMAT_B8G8R8X8_UNORM));
     }
     EXPECT_NO_THROW(Babylon::Plugins::ExternalTexture{mapped.get()});
 }
