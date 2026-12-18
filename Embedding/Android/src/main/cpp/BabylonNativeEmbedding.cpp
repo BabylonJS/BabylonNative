@@ -298,6 +298,11 @@ namespace Babylon::Embedding::Android
         return handle == 0 ? nullptr : AsRuntime(handle);
     }
 
+    View* ViewFromHandle(jlong handle)
+    {
+        return handle == 0 ? nullptr : AsView(handle);
+    }
+
     void SetLogCallback(std::function<void(LogLevel, std::string_view)> callback)
     {
         g_logCallback = std::move(callback);
