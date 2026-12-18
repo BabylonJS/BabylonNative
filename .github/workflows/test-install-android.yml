@@ -1,0 +1,70 @@
+name: Test Install Android
+
+on:
+  workflow_call: {}
+
+permissions:
+  contents: read
+
+env:
+  NDK_VERSION: '29.0.14206865'
+  npm_config_fetch_retries: '5'
+
+jobs:
+  test-install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Select preinstalled Android NDK
+        run: |
+          ndk="$ANDROID_HOME/ndk/$NDK_VERSION"
+          test -f "$ndk/build/cmake/android.toolchain.cmake"
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+
+      - name: Configure
+        run: |
+          cmake -B build/Android -G Ninja \
+            -D CMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -D CMAKE_BUILD_TYPE=RelWithDebInfo \
+            -D ANDROID_ABI=arm64-v8a \
+            -D ANDROID_PLATFORM=android-25 \
+            -D ANDROID_STL=c++_shared \
+            -D BABYLON_NATIVE_BUILD_APPS=OFF \
+            -D BABYLON_NATIVE_PLUGIN_NATIVEXR=OFF \
+            -D BABYLON_DEBUG_TRACE=ON \
+            -D ENABLE_PCH=OFF \
+            -D NAPI_JAVASCRIPT_ENGINE=JavaScriptCore
+
+      - name: Build
+        run: cmake --build build/Android --config RelWithDebInfo
+
+      - name: Install
+        id: install
+        run: cmake --install build/Android --prefix=build/Android/Install --config RelWithDebInfo
+
+      - name: Configure installed-package consumer
+        run: |
+          cmake Install/Test -B build/TestInstallAndroid -G Ninja \
+            -D CMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -D CMAKE_BUILD_TYPE=RelWithDebInfo \
+            -D ANDROID_ABI=arm64-v8a \
+            -D ANDROID_PLATFORM=android-25 \
+            -D ANDROID_STL=c++_shared \
+            -D INSTALL_DIR="$GITHUB_WORKSPACE/build/Android/Install"
+
+      - name: Build installed-package consumer
+        id: build-consumer
+        run: cmake --build build/TestInstallAndroid --config RelWithDebInfo
+
+      - name: Report install coverage
+        if: always()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          | Platform | Generator | Configuration | ABI | JavaScript engine | Graphics API | Install | Consumer build | Consumer run |
+          |---|---|---|---|---|---|---|---|---|
+          | Android | Ninja | RelWithDebInfo | arm64-v8a | JavaScriptCore | OpenGL ES | ${{ steps.install.outcome }} | `TestInstallEmbedding` (${{ steps.build-consumer.outcome }}) | unsupported (cross-compiled) |
+
+          The standalone install lane disables NativeXR because it does not package an ARCore runtime.
+          EOF
