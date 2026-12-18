@@ -71,8 +71,10 @@ jobs:
 
   validate:
     needs: prepare-check
+    # !cancelled() rather than always(): always() keeps this credential-bearing job
+    # queued or running after someone cancels the run.
     if: >-
-      always() &&
+      !cancelled() &&
       github.event.workflow_run.conclusion == 'success' &&
       (
         (needs.prepare-check.result == 'success' && github.event.workflow_run.event == 'pull_request') ||
