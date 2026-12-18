@@ -15,6 +15,9 @@
 ## Continuous Integration
 [Find out more about the checks used in this project for pull requests.](ContinuousIntegration.md)
 
+## Visual Validation
+[Learn how visual scenes, references, tolerances, exclusions, review evidence, and CI artifacts are governed.](VisualValidation.md)
+
 ## Android Emulator tips
 [Some tips to improve the experience of Babylon Native with the Android Emulator.](AndroidEmulator.md)
 
