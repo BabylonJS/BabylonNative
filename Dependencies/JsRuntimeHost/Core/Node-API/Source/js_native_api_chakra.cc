@@ -267,12 +267,28 @@ inline napi_status CallWrapperMap(napi_env env, napi_ref method, size_t argc,
   return napi_call_function(env, map, function, argc, argv, result);
 }
 
+// Chakra reports arrays, errors, ArrayBuffers, typed arrays and DataViews as
+// their own value types; all of them are objects that can be wrapped.
+inline bool IsObjectValueType(JsValueType valueType) {
+  switch (valueType) {
+    case JsUndefined:
+    case JsNull:
+    case JsNumber:
+    case JsString:
+    case JsBoolean:
+    case JsSymbol:
+      return false;
+    default:
+      return true;
+  }
+}
+
 inline napi_status FindWrapper(napi_env env, JsValueRef obj, JsValueRef* wrapper) {
   *wrapper = JS_INVALID_REFERENCE;
 
   JsValueType valueType;
   CHECK_JSRT(env, JsGetValueType(obj, &valueType));
-  if (valueType != JsObject && valueType != JsFunction) {
+  if (!IsObjectValueType(valueType)) {
     return napi_ok;
   }
 
@@ -1719,7 +1735,7 @@ napi_status napi_wrap(napi_env env,
 
   JsValueType valueType;
   CHECK_JSRT(env, JsGetValueType(value, &valueType));
-  RETURN_STATUS_IF_FALSE(env, valueType == JsObject || valueType == JsFunction, napi_object_expected);
+  RETURN_STATUS_IF_FALSE(env, IsObjectValueType(valueType), napi_object_expected);
 
   JsValueRef wrapper = JS_INVALID_REFERENCE;
   CHECK_NAPI(FindWrapper(env, value, &wrapper));
