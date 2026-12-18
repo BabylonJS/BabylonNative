@@ -1,0 +1,9 @@
+# UndefinedBehaviorSanitizer ignorelist for the macOS sanitizer job in nightly-extended.yml.
+
+# Objective-C tagged pointers intentionally don't satisfy the C++ wrapper type's alignment.
+# Short Metal vertex-attribute names can therefore trip Clang's alignment check when bgfx calls
+# NS::String::utf8String through this helper. Disable only this helper's alignment instrumentation
+# so all other alignment failures stay fatal.
+# https://github.com/BabylonJS/BabylonNative/issues/2264
+[alignment]
+fun:_ZN4bgfx3mtl10utf8StringE*

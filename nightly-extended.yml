@@ -221,6 +221,8 @@ jobs:
         -D BABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON \
         -D BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON \
         -D ENABLE_SANITIZERS=ON \
+        -D CMAKE_CXX_FLAGS="-fsanitize-ignorelist=$(Build.SourcesDirectory)/.github/ubsan_ignorelist.txt" \
+        -D CMAKE_OBJCXX_FLAGS="-fsanitize-ignorelist=$(Build.SourcesDirectory)/.github/ubsan_ignorelist.txt" \
         -D BABYLON_NATIVE_TESTS_USE_NOOP_METAL_DEVICE=ON
     displayName: 'Generate macOS solution'
 

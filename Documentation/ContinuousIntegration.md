@@ -1,4 +1,5 @@
 This page describes the Continuous Integration (CI) used for BabylonNative.
+[The CI coverage map](CICoverage.md) lists every job by trigger, platform, engine, graphics backend, build configuration, and tests.
 The CI helps improve the quality of code for all platforms and avoid regression by testing the engine against various test scenes. Idealy, there is one test scene for every single feature of babylonjs.
 Validation works by running the engine with a JS script that creates a scene. The rendering is captured and compared with a reference image.
 If the rendered and reference images are too different, the test fails, an error will raise in the CI (failed build) and rendered/error images are stored as an download artefact than can help debug.
@@ -6,16 +7,19 @@ This is done for various platforms when a PR is opened, for nightly build and wh
 To keep PR feedback fast, the slow or runner-scarce jobs run only in Azure nightly pipelines (at the repo root; both can also be queued manually): Hermes builds and the macOS-hosted Android builds run in `nightly.yml`, and the Win32 and macOS sanitizer builds run in `nightly-extended.yml`. Pushing a new commit to a PR cancels that PR's in-flight CI run.
 CI will also take care of code quality: Warnings are treated as error and will break the build. A PR can't be merged if the build fails.
 
-PR and master-push checks run through `.github/workflows/ci.yml`. The Linux,
-Android and Win32 builds use ccache; PR runs restore the cache saved by the latest
-master push, and only master pushes save it. Win32 builds keep the Visual Studio
+PR and master-push checks run through `.github/workflows/ci.yml`. The Linux and
+Win32 builds restore a weekly ccache generation saved by the first master push in
+that week; PR runs only restore it. Android uses ccache within each job, but does
+not persist compiler outputs because cross-run hit rates are too low to justify
+the repository cache quota. Win32 builds keep the Visual Studio
 generator and MSBuild. Following
 [ccache's MSVC guide](https://github.com/ccache/ccache/wiki/MS-Visual-Studio), MSBuild
 runs a copy of `ccache.exe` named `cl.exe` (`CLToolPath`, set through `CMAKE_VS_GLOBALS`)
 with `UseMultiToolTask=true`. Debug info uses `/Z7` (embedded in each object file),
 and precompiled headers are disabled, because ccache can't cache `/Zi` or PCH compiles.
 The Hermes and Android jobs in `nightly.yml` also use ccache, kept with the Azure
-`Cache@2` task and restored from the job's previous run.
+`Cache@2` task and restored from the job's previous run. The macOS Android jobs use a
+versioned ccache binary rather than building Homebrew dependencies on the runner.
 The Android jobs in `ci.yml` also cache Gradle's downloaded dependencies
 (`~/.gradle/caches/modules-2`) with the same policy. The cache reduces how often the jobs
 download from Maven Central and hit its rate limit, but doesn't prevent it: the first run
@@ -41,12 +45,12 @@ the Win32 x64 D3D11 (Chakra) `RelWithDebInfo` executable, the Android arm64-v8a
 Clang JavaScriptCore OpenGL `RelWithDebInfo` CI build. Each job builds the PR's merge
 base and then its head. The Win32 build is configured like `Win32_x64_D3D11` plus `/MAP`;
 the Android and Linux builds use the same arguments as `Android_Ubuntu_V8` and
-`Ubuntu_Clang_JSC`, respectively. All jobs restore their matching CI ccache, and
-Android also restores the shared Gradle dependency cache, so keep their build settings
-and cache keys in sync with the regular CI jobs. The Android job clears the native
-CMake state before each side so cached option values from the base cannot affect the
-head; the Linux job reconfigures from a fresh CMake cache. Compiler outputs remain
-available to ccache, and the head builds incrementally from the base build tree.
+`Ubuntu_Clang_JSC`, respectively. The Win32 and Linux jobs restore their matching
+CI ccache, while Android restores the shared Gradle dependency cache, so keep their
+build settings and cache keys in sync with the regular CI jobs. The Android job clears
+the native CMake state before each side so cached option values from the base cannot
+affect the head; the Linux job reconfigures from a fresh CMake cache. Compiler outputs
+remain available to ccache, and the head builds incrementally from the base build tree.
 
 `.github/scripts/binary-size.ps1` compares PE or ELF file and section sizes. Win32
 linker maps attribute changes to static libraries and symbols. Android and Linux keep
@@ -96,7 +100,8 @@ the Babylon.js preview download and publishes packaged binaries.
 
 The nightly pipeline's downloadable binaries remain the existing Win32 x64
 `RelWithDebInfo` Playground and UnitTests packages, with their existing artifact
-names and contents.
+names and contents. The packaging job pins `windows-2022` to match its Visual Studio
+2022 generator.
 The `Nightly` job doesn't wait for the other jobs in the pipeline. It publishes
 packages after its own build and packaged validation/unit tests succeed.
 Babylon.js downloads these packages only from fully succeeded runs, so a failure
@@ -116,6 +121,9 @@ the visual validation tests then run in parallel jobs (4 by default, set by the
 rendered pictures on success or failure, and error pictures, crash dumps and
 associated binaries on failure, with the job number appended to the artifact name.
 The macOS sanitizer job retains its UnitTests core-dump upload on failure.
+It compiles only bgfx's `NS::String::utf8String` wrapper without UBSan alignment
+instrumentation because Objective-C tagged strings intentionally don't satisfy the wrapper
+type's C++ alignment; other alignment reports remain fatal.
 On Linux, `Linux_UnitTests_Sanitizers` runs UnitTests under AddressSanitizer and
 UndefinedBehaviorSanitizer with JavaScriptCore, and `Linux_UnitTests_ThreadSanitizer`
 runs them under ThreadSanitizer with QuickJS, both with OpenGL on Mesa's software

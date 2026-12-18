@@ -73,14 +73,19 @@ jobs:
         if: ${{ !inputs.nativewebgpu && inputs.graphics-api == 'OpenGL' && inputs.js-engine == 'JavaScriptCore' && inputs.cc == 'clang' }}
         run: cmake -G Ninja -S Dependencies/JsRuntimeHost/Tests/NodeApiJsiConfigure -B build/NodeApiJsiConfigure
 
+      - name: Select compiler cache generation
+        id: ccache-generation
+        uses: ./.github/actions/cache-generation
+
       # Compiler cache. PRs only restore (they can read the cache saved by master pushes);
-      # only master pushes save, so PR runs don't churn the repository cache quota.
+      # only the first master push each week saves, reducing cache writes without changing what
+      # PRs restore.
       - name: Restore ccache
         id: ccache
         uses: actions/cache/restore@v5
         with:
           path: ${{ github.workspace }}/.ccache
-          key: ccache-${{ inputs.cc }}-${{ inputs.js-engine }}-${{ inputs.graphics-api }}-${{ inputs.enable-sanitizers }}-${{ github.sha }}
+          key: ccache-${{ inputs.cc }}-${{ inputs.js-engine }}-${{ inputs.graphics-api }}-${{ inputs.enable-sanitizers }}-${{ steps.ccache-generation.outputs.value }}
           restore-keys: |
             ccache-${{ inputs.cc }}-${{ inputs.js-engine }}-${{ inputs.graphics-api }}-${{ inputs.enable-sanitizers }}-
 
@@ -151,7 +156,8 @@ jobs:
         run: ./.github/scripts/build-metrics.ps1 Stop -Phase Build
 
       - name: Save ccache
-        if: ${{ github.event_name == 'push' && success() }}
+        # NativeWebGPU shares this restore key but does not fill the compiler cache.
+        if: ${{ github.event_name == 'push' && success() && !inputs.nativewebgpu && steps.ccache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v5
         with:
           path: ${{ github.workspace }}/.ccache
