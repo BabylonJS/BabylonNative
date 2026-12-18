@@ -1399,6 +1399,7 @@ namespace Babylon::Plugins::NativeWebGPU
         {
             if (g_state.currentSurfaceTexture)
             {
+                wgpuTextureDestroy(g_state.currentSurfaceTexture);
                 wgpuTextureRelease(g_state.currentSurfaceTexture);
                 g_state.currentSurfaceTexture = nullptr;
             }
@@ -1450,7 +1451,19 @@ namespace Babylon::Plugins::NativeWebGPU
         }
 
         // Remembered from the last GPUCanvasContext.configure() so the surface can
-        // be re-configured on a resize without losing the requested usage/alpha.
+        // be re-configured on a resize without losing the requested usage/alpha
+        // and so getConfiguration() returns a fresh snapshot of the active config.
+        struct SurfaceConfigurationState
+        {
+            Napi::ObjectReference device;
+            uint32_t requestedUsage = static_cast<uint32_t>(WGPUTextureUsage_RenderAttachment);
+            std::vector<std::string> viewFormatNames;
+            std::vector<WGPUTextureFormat> viewFormats;
+            std::string colorSpace = "srgb";
+            std::string alphaMode = "opaque";
+        };
+        SurfaceConfigurationState g_surfaceConfig;
+        Napi::ObjectReference g_surfaceOwnerContext;
         WGPUTextureUsage g_surfaceUsage = WGPUTextureUsage(WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc);
         WGPUCompositeAlphaMode g_surfaceAlphaMode = WGPUCompositeAlphaMode_Opaque;
 
@@ -1491,6 +1504,8 @@ namespace Babylon::Plugins::NativeWebGPU
                 .usage = g_surfaceUsage,
                 .width = g_state.width,
                 .height = g_state.height,
+                .viewFormatCount = g_surfaceConfig.viewFormats.size(),
+                .viewFormats = g_surfaceConfig.viewFormats.empty() ? nullptr : g_surfaceConfig.viewFormats.data(),
                 .alphaMode = g_surfaceAlphaMode,
                 .presentMode = WGPUPresentMode_Fifo,
             };
@@ -1544,7 +1559,7 @@ namespace Babylon::Plugins::NativeWebGPU
         Napi::Object MakeRenderBundle(Napi::Env env, WGPURenderBundle h);
         Napi::Object MakeCommandBuffer(Napi::Env env, WGPUCommandBuffer h);
         Napi::Object MakeQuerySet(Napi::Env env, WGPUQuerySet h, uint32_t count);
-        Napi::Object MakeCanvasContext(Napi::Env env);
+        Napi::Object MakeCanvasContext(Napi::Env env, Napi::Object canvas);
         Napi::Object DoCreateRenderPipeline(Napi::Env env, Napi::Value descVal);
         Napi::Object DoCreateComputePipeline(Napi::Env env, Napi::Value descVal);
 
@@ -1592,6 +1607,29 @@ namespace Babylon::Plugins::NativeWebGPU
             auto error = Napi::Error::New(env, message);
             error.Value().Set("name", "OperationError");
             return error;
+        }
+
+        Napi::Error MakeInvalidStateError(Napi::Env env, const std::string& message)
+        {
+            auto error = Napi::Error::New(env, message);
+            error.Value().Set("name", "InvalidStateError");
+            return error;
+        }
+
+        Napi::Error MakeNotSupportedError(Napi::Env env, const std::string& message)
+        {
+            auto error = Napi::Error::New(env, message);
+            error.Value().Set("name", "NotSupportedError");
+            return error;
+        }
+
+        void EnsureSurfaceOwnerContext(const Napi::CallbackInfo& info)
+        {
+            Napi::Env env = info.Env();
+            if (g_surfaceOwnerContext.IsEmpty() || !info.This().StrictEquals(g_surfaceOwnerContext.Value()))
+            {
+                throw Napi::TypeError::New(env, "Illegal invocation");
+            }
         }
 
         struct BufferMapResult
@@ -3531,31 +3569,149 @@ namespace Babylon::Plugins::NativeWebGPU
         }
 
         // ---- GPUCanvasContext ------------------------------------------------
-        Napi::Object MakeCanvasContext(Napi::Env env)
+        Napi::Object MakeCanvasContext(Napi::Env env, Napi::Object canvas)
         {
             Napi::Object o = NewGPUObject(env, "GPUCanvasContext");
+            // WebGPU GPUCanvasContext.canvas: readonly reference to owning canvas.
+            o.DefineProperty(Napi::PropertyDescriptor::Value(
+                "canvas",
+                canvas,
+                static_cast<napi_property_attributes>(napi_enumerable | napi_configurable)));
+
             SetMethod(o, "configure", [](const Napi::CallbackInfo& info) -> Napi::Value {
+                EnsureSurfaceOwnerContext(info);
                 Napi::Env env = info.Env();
-                if (info.Length() == 0 || !info[0].IsObject()) return env.Undefined();
+                if (info.Length() == 0 || !info[0].IsObject())
+                {
+                    throw Napi::TypeError::New(env, "GPUCanvasContext.configure: configuration must be an object");
+                }
                 Napi::Object desc = info[0].As<Napi::Object>();
-                std::string fmt = PropStr(desc, "format");
-                WGPUTextureFormat f = fmt.empty() ? g_state.surfaceFormat : textureFormat(fmt);
+
+                Napi::Value devVal = desc.Get("device");
+                if (TypeTag(devVal) != "GPUDevice")
+                {
+                    throw Napi::TypeError::New(env, "GPUCanvasContext.configure: configuration.device must be a GPUDevice");
+                }
+
+                Napi::Value fmtVal = desc.Get("format");
+                if (!fmtVal.IsString())
+                {
+                    throw Napi::TypeError::New(env, "GPUCanvasContext.configure: configuration.format must be a GPUTextureFormat string");
+                }
+                const std::string fmtStr = fmtVal.As<Napi::String>().Utf8Value();
+                const WGPUTextureFormat f = textureFormat(fmtStr);
+                if (f == WGPUTextureFormat_Undefined)
+                {
+                    throw Napi::TypeError::New(env, "GPUCanvasContext.configure: invalid texture format '" + fmtStr + "'");
+                }
+
+                uint32_t requestedUsage = static_cast<uint32_t>(WGPUTextureUsage_RenderAttachment);
+                Napi::Value usageVal = desc.Get("usage");
+                if (!usageVal.IsUndefined())
+                {
+                    requestedUsage = usageVal.ToNumber().Uint32Value();
+                }
+
+                std::vector<std::string> viewFormatNames;
+                std::vector<WGPUTextureFormat> viewFormats;
+                Napi::Value vfVal = desc.Get("viewFormats");
+                if (!vfVal.IsUndefined())
+                {
+                    if (!vfVal.IsObject())
+                    {
+                        throw Napi::TypeError::New(env, "GPUCanvasContext.configure: configuration.viewFormats must be an iterable");
+                    }
+                    Napi::Object vfObj = vfVal.As<Napi::Object>();
+                    Napi::Value symIter = env.Global().Get("Symbol").As<Napi::Object>().Get("iterator");
+                    if (!vfObj.Get(symIter).IsFunction())
+                    {
+                        throw Napi::TypeError::New(env, "GPUCanvasContext.configure: configuration.viewFormats is not iterable");
+                    }
+                    Napi::Object arrayObj = env.Global().Get("Array").As<Napi::Object>();
+                    Napi::Function arrayFrom = arrayObj.Get("from").As<Napi::Function>();
+                    Napi::Array vfArr = arrayFrom.Call(arrayObj, {vfObj}).As<Napi::Array>();
+                    viewFormatNames.reserve(vfArr.Length());
+                    viewFormats.reserve(vfArr.Length());
+                    for (uint32_t i = 0; i < vfArr.Length(); ++i)
+                    {
+                        Napi::Value item = vfArr.Get(i);
+                        if (!item.IsString())
+                        {
+                            throw Napi::TypeError::New(env, "GPUCanvasContext.configure: viewFormats entries must be GPUTextureFormat strings");
+                        }
+                        const std::string vfStr = item.As<Napi::String>().Utf8Value();
+                        const WGPUTextureFormat vf = textureFormat(vfStr);
+                        if (vf == WGPUTextureFormat_Undefined)
+                        {
+                            throw Napi::TypeError::New(env, "GPUCanvasContext.configure: invalid viewFormat '" + vfStr + "'");
+                        }
+                        viewFormatNames.push_back(vfStr);
+                        viewFormats.push_back(vf);
+                    }
+                }
+
+                std::string colorSpace = "srgb";
+                Napi::Value csVal = desc.Get("colorSpace");
+                if (!csVal.IsUndefined())
+                {
+                    if (!csVal.IsString())
+                    {
+                        throw Napi::TypeError::New(env, "GPUCanvasContext.configure: configuration.colorSpace must be a string");
+                    }
+                    colorSpace = csVal.As<Napi::String>().Utf8Value();
+                    if (colorSpace == "display-p3")
+                    {
+                        throw MakeNotSupportedError(env, "GPUCanvasContext.configure: colorSpace 'display-p3' is not supported");
+                    }
+                    if (colorSpace != "srgb")
+                    {
+                        throw Napi::TypeError::New(env, "GPUCanvasContext.configure: invalid colorSpace '" + colorSpace + "'");
+                    }
+                }
+
+                // Tone mapping is not supported on this surface, so per WebGPU spec the
+                // dictionary member is omitted from getConfiguration() and ignored in configure().
+
+                std::string alphaMode = "opaque";
+                Napi::Value amVal = desc.Get("alphaMode");
+                if (!amVal.IsUndefined())
+                {
+                    if (!amVal.IsString())
+                    {
+                        throw Napi::TypeError::New(env, "GPUCanvasContext.configure: configuration.alphaMode must be a string");
+                    }
+                    alphaMode = amVal.As<Napi::String>().Utf8Value();
+                    if (alphaMode != "opaque" && alphaMode != "premultiplied")
+                    {
+                        throw Napi::TypeError::New(env, "GPUCanvasContext.configure: invalid alphaMode '" + alphaMode + "'");
+                    }
+                }
+
                 ReleaseSurfaceTexture();
 #if BABYLON_NATIVE_PLUGIN_TESTUTILS
                 ReleasePresentedTexture();
 #endif
                 g_state.surfaceFormat = f;
-                uint32_t usage = PropU32(desc, "usage", static_cast<uint32_t>(WGPUTextureUsage_RenderAttachment));
-                std::string am = PropStr(desc, "alphaMode");
-                g_surfaceUsage = WGPUTextureUsage(usage | static_cast<uint32_t>(WGPUTextureUsage_CopySrc));
-                g_surfaceAlphaMode = (am == "premultiplied")
-                    ? WGPUCompositeAlphaMode_Premultiplied : WGPUCompositeAlphaMode_Opaque;
+                g_surfaceUsage = WGPUTextureUsage(requestedUsage | static_cast<uint32_t>(WGPUTextureUsage_CopySrc));
+                g_surfaceAlphaMode = (alphaMode == "premultiplied")
+                                         ? WGPUCompositeAlphaMode_Premultiplied
+                                         : WGPUCompositeAlphaMode_Opaque;
+
+                g_surfaceConfig.device = Napi::Persistent(devVal.As<Napi::Object>());
+                g_surfaceConfig.requestedUsage = requestedUsage;
+                g_surfaceConfig.viewFormatNames = std::move(viewFormatNames);
+                g_surfaceConfig.viewFormats = std::move(viewFormats);
+                g_surfaceConfig.colorSpace = std::move(colorSpace);
+                g_surfaceConfig.alphaMode = std::move(alphaMode);
+
                 WGPUSurfaceConfiguration cfg{
                     .device = g_state.device,
                     .format = f,
                     .usage = g_surfaceUsage,
                     .width = g_state.width > 1 ? g_state.width : 1,
                     .height = g_state.height > 1 ? g_state.height : 1,
+                    .viewFormatCount = g_surfaceConfig.viewFormats.size(),
+                    .viewFormats = g_surfaceConfig.viewFormats.empty() ? nullptr : g_surfaceConfig.viewFormats.data(),
                     .alphaMode = g_surfaceAlphaMode,
                     .presentMode = WGPUPresentMode_Fifo,
                 };
@@ -3563,8 +3719,54 @@ namespace Babylon::Plugins::NativeWebGPU
                 g_surfaceConfigured = true;
                 return env.Undefined();
             });
-            SetMethod(o, "getCurrentTexture", [](const Napi::CallbackInfo& info) -> Napi::Value {
+
+            SetMethod(o, "getConfiguration", [](const Napi::CallbackInfo& info) -> Napi::Value {
+                EnsureSurfaceOwnerContext(info);
                 Napi::Env env = info.Env();
+                if (!g_surfaceConfigured || g_surfaceConfig.device.IsEmpty())
+                {
+                    return env.Null();
+                }
+                Napi::Object out = Napi::Object::New(env);
+                out.Set("device", g_surfaceConfig.device.Value());
+                out.Set("format", Napi::String::New(env, textureFormatStr(g_state.surfaceFormat)));
+                out.Set("usage", Napi::Number::New(env, g_surfaceConfig.requestedUsage));
+                Napi::Array vfArr = Napi::Array::New(env, g_surfaceConfig.viewFormatNames.size());
+                for (size_t i = 0; i < g_surfaceConfig.viewFormatNames.size(); ++i)
+                {
+                    vfArr.Set(static_cast<uint32_t>(i), Napi::String::New(env, g_surfaceConfig.viewFormatNames[i]));
+                }
+                out.Set("viewFormats", vfArr);
+                out.Set("colorSpace", Napi::String::New(env, g_surfaceConfig.colorSpace));
+                out.Set("alphaMode", Napi::String::New(env, g_surfaceConfig.alphaMode));
+                return out;
+            });
+
+            SetMethod(o, "unconfigure", [](const Napi::CallbackInfo& info) -> Napi::Value {
+                EnsureSurfaceOwnerContext(info);
+                ReleaseSurfaceTexture();
+#if BABYLON_NATIVE_PLUGIN_TESTUTILS
+                ReleasePresentedTexture();
+#endif
+                g_surfaceWorkPending = false;
+                if (g_surfaceConfigured && g_state.surface)
+                {
+                    wgpuSurfaceUnconfigure(g_state.surface);
+                }
+                g_surfaceConfigured = false;
+                g_surfaceConfig.device.Reset();
+                g_surfaceConfig.viewFormatNames.clear();
+                g_surfaceConfig.viewFormats.clear();
+                return info.Env().Undefined();
+            });
+
+            SetMethod(o, "getCurrentTexture", [](const Napi::CallbackInfo& info) -> Napi::Value {
+                EnsureSurfaceOwnerContext(info);
+                Napi::Env env = info.Env();
+                if (!g_surfaceConfigured)
+                {
+                    throw MakeInvalidStateError(env, "GPUCanvasContext.getCurrentTexture: context is not configured");
+                }
                 // Safe point: no texture is outstanding yet this frame, so a
                 // resize requested mid-render-loop can be applied now.
                 ApplyPendingSurfaceResize();
@@ -3572,14 +3774,16 @@ namespace Babylon::Plugins::NativeWebGPU
                     .nextInChain = nullptr,
                 };
                 wgpuSurfaceGetCurrentTexture(g_state.surface, &st);
-                if (!st.texture) throw Napi::Error::New(env, "NativeWebGPU: getCurrentTexture returned null");
+                if (!st.texture)
+                    throw Napi::Error::New(env, "NativeWebGPU: getCurrentTexture returned null");
                 g_currentTextureAcquired = true;
-                if (g_state.currentSurfaceTexture) wgpuTextureRelease(g_state.currentSurfaceTexture);
+                if (g_state.currentSurfaceTexture)
+                    wgpuTextureRelease(g_state.currentSurfaceTexture);
                 wgpuTextureAddRef(st.texture);
                 g_state.currentSurfaceTexture = st.texture;
                 return MakeTexture(env, st.texture, g_state.width, g_state.height, 1, 1, 1,
                     textureFormatStr(g_state.surfaceFormat),
-                    static_cast<uint32_t>(WGPUTextureUsage_RenderAttachment), "2d");
+                    g_surfaceConfig.requestedUsage, "2d");
             });
             return o;
         }
@@ -3953,14 +4157,37 @@ namespace Babylon::Plugins::NativeWebGPU
             canvas.Set("height", height);
             SetMethod(canvas, "getContext", [](const Napi::CallbackInfo& info) -> Napi::Value {
                 Napi::Env env = info.Env();
+                Napi::Object self = info.This().As<Napi::Object>();
                 const std::string type = info.Length() > 0 && info[0].IsString() ? info[0].As<Napi::String>().Utf8Value() : "";
                 if (type == "webgpu")
                 {
-                    return MakeCanvasContext(env);
+                    if (self.Get("__ctx2d").IsObject())
+                    {
+                        return env.Null();
+                    }
+                    // Only the single presentation canvas is backed by the Dawn WGPUSurface.
+                    // Secondary canvases cannot render with WebGPU and return null rather than
+                    // aliasing or mutating the presentation canvas's surface state.
+                    if (g_presentationCanvas.IsEmpty() || !self.StrictEquals(g_presentationCanvas.Value()))
+                    {
+                        return env.Null();
+                    }
+                    Napi::Value existing = self.Get("__ctxWebGPU");
+                    if (existing.IsObject())
+                    {
+                        return existing;
+                    }
+                    Napi::Object ctx = MakeCanvasContext(env, self);
+                    g_surfaceOwnerContext = Napi::Persistent(ctx);
+                    self.Set("__ctxWebGPU", ctx);
+                    return ctx;
                 }
                 if (type == "2d")
                 {
-                    Napi::Object self = info.This().As<Napi::Object>();
+                    if (self.Get("__ctxWebGPU").IsObject())
+                    {
+                        return env.Null();
+                    }
                     Napi::Value existing = self.Get("__ctx2d");
                     if (existing.IsObject())
                     {
@@ -4837,6 +5064,13 @@ namespace Babylon::Plugins::NativeWebGPU
         g_rafQueue.clear();
         g_rafRunning.clear();
         g_presentationCanvas.Reset();
+        g_surfaceOwnerContext.Reset();
+        g_surfaceConfig.device.Reset();
+        g_surfaceConfig.viewFormatNames.clear();
+        g_surfaceConfig.viewFormats.clear();
+        g_surfaceConfig.requestedUsage = static_cast<uint32_t>(WGPUTextureUsage_RenderAttachment);
+        g_surfaceConfig.colorSpace = "srgb";
+        g_surfaceConfig.alphaMode = "opaque";
         Babylon::Plugins::Internal::NativeCanvasDawn::Deinitialize();
 
         // Deferred destroy callbacks own an extra resource reference. Run them
@@ -5019,6 +5253,8 @@ namespace Babylon::Plugins::NativeWebGPU
                 .usage = g_surfaceUsage,
                 .width = width,
                 .height = height,
+                .viewFormatCount = g_surfaceConfig.viewFormats.size(),
+                .viewFormats = g_surfaceConfig.viewFormats.empty() ? nullptr : g_surfaceConfig.viewFormats.data(),
                 .alphaMode = g_surfaceAlphaMode,
                 .presentMode = WGPUPresentMode_Fifo,
             };

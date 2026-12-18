@@ -191,3 +191,211 @@ TEST(NativeWebGPU, UncapturedGpuErrorsAreCounted)
         }
     )JS");
 }
+
+// HTML Standard (canvas context mode) / WPT html/canvas/element/context-creation/
+// WebGPU GPUCanvasContext.canvas / WebGPU CTS webgpu:api,validation,canvas,context
+TEST(NativeWebGPU, CanvasContextIdentityExclusivityAndBackReference)
+{
+    RunWebGPUTest(R"JS(
+        "use strict";
+        const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+        const format = navigator.gpu.getPreferredCanvasFormat();
+        const wgpuCanvas = document.getElementById("renderCanvas");
+        const ctx1 = wgpuCanvas.getContext("webgpu");
+        const ctx2 = wgpuCanvas.getContext("webgpu");
+        if (!ctx1 || ctx1 !== ctx2) {
+            throw new Error("Expected repeat getContext('webgpu') calls to return the same instance");
+        }
+        if (ctx1.canvas !== wgpuCanvas) {
+            throw new Error("Expected GPUCanvasContext.canvas to reference the owning canvas");
+        }
+        let threwOnCanvasWrite = false;
+        try {
+            ctx1.canvas = null;
+        } catch (e) {
+            threwOnCanvasWrite = e instanceof TypeError;
+        }
+        if (!threwOnCanvasWrite) {
+            throw new Error("Expected GPUCanvasContext.canvas to be read-only in strict mode");
+        }
+        if (wgpuCanvas.getContext("2d") !== null) {
+            throw new Error("Expected getContext('2d') to return null after 'webgpu' mode was bound");
+        }
+
+        // Configure the presentation context, then confirm a secondary canvas cannot acquire
+        // or disturb the presentation WebGPU surface while still supporting Canvas 2D.
+        ctx1.configure({ device, format });
+        const secondaryCanvas = document.createElement("canvas");
+        if (secondaryCanvas.getContext("webgpu") !== null) {
+            throw new Error("Expected secondary canvas getContext('webgpu') to return null");
+        }
+        const c2d = secondaryCanvas.getContext("2d");
+        if (!c2d) {
+            throw new Error("Expected getContext('2d') on secondary canvas to succeed");
+        }
+        if (secondaryCanvas.getContext("webgpu") !== null) {
+            throw new Error("Expected getContext('webgpu') to remain null after '2d' mode was bound");
+        }
+        if (secondaryCanvas.getContext("2d") !== c2d) {
+            throw new Error("Expected repeat getContext('2d') calls to return the same instance");
+        }
+        if (!ctx1.getConfiguration() || !ctx1.getCurrentTexture()) {
+            throw new Error("Secondary canvas context calls must leave the presentation WebGPU context configured and usable");
+        }
+        ctx1.unconfigure();
+    )JS");
+}
+
+// WebGPU GPUCanvasContext configure/getConfiguration/unconfigure/getCurrentTexture
+// WebGPU CTS webgpu:api,operation,canvas,configure & webgpu:api,validation,canvas,configure
+TEST(NativeWebGPU, CanvasContextConfigureGetConfigurationAndUnconfigure)
+{
+    RunWebGPUTest(R"JS(
+        "use strict";
+        const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+        const canvas = document.getElementById("renderCanvas");
+        const ctx = canvas.getContext("webgpu");
+        const format = navigator.gpu.getPreferredCanvasFormat();
+
+        if (ctx.getConfiguration() !== null) {
+            throw new Error("Expected getConfiguration() === null before configure()");
+        }
+        let threwUnconfigured = false;
+        try {
+            ctx.getCurrentTexture();
+        } catch (e) {
+            threwUnconfigured = e && e.name === "InvalidStateError";
+        }
+        if (!threwUnconfigured) {
+            throw new Error("Expected getCurrentTexture() before configure() to throw InvalidStateError");
+        }
+
+        // Validation failures must throw TypeError and leave context unconfigured.
+        for (const bad of [
+            {},
+            { device: {}, format },
+            { device },
+            { device, format: "not-a-format" },
+            { device, format, alphaMode: "invalid" },
+            { device, format, colorSpace: "rec2020" },
+            { device, format, viewFormats: "bgra8unorm" },
+            { device, format, viewFormats: {} },
+            { device, format, viewFormats: new Set(["not-a-format"]) },
+        ]) {
+            let threwTypeError = false;
+            try {
+                ctx.configure(bad);
+            } catch (e) {
+                threwTypeError = e instanceof TypeError;
+            }
+            if (!threwTypeError) {
+                throw new Error("Expected TypeError for invalid configuration: " + JSON.stringify(bad));
+            }
+        }
+        // Unsupported colorSpace must fail rather than advertise unimplemented support.
+        let threwNotSupported = false;
+        try {
+            ctx.configure({ device, format, colorSpace: "display-p3" });
+        } catch (e) {
+            threwNotSupported = e && e.name === "NotSupportedError";
+        }
+        if (!threwNotSupported) {
+            throw new Error("Expected NotSupportedError for unsupported colorSpace 'display-p3'");
+        }
+        if (ctx.getConfiguration() !== null) {
+            throw new Error("Failed configure() calls must not leave context configured");
+        }
+
+        // viewFormats accepts any iterable (such as Set), not only Array.
+        // Unsupported toneMapping options (e.g. { mode: "extended" }) are ignored per WebGPU spec
+        // and omitted from getConfiguration().
+        ctx.configure({
+            device,
+            format,
+            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+            viewFormats: new Set(),
+            alphaMode: "opaque",
+            colorSpace: "srgb",
+            toneMapping: { mode: "extended" },
+        });
+
+        const cfg = ctx.getConfiguration();
+        if (!cfg || cfg.device !== device || cfg.format !== format ||
+            cfg.usage !== (GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC) ||
+            cfg.alphaMode !== "opaque" || cfg.colorSpace !== "srgb" ||
+            "toneMapping" in cfg ||
+            !Array.isArray(cfg.viewFormats) || cfg.viewFormats.length !== 0) {
+            throw new Error("Unexpected getConfiguration() result: " + JSON.stringify(cfg));
+        }
+
+        // Mutating the returned dictionary must not affect subsequent getConfiguration() snapshots.
+        cfg.alphaMode = "premultiplied";
+        cfg.viewFormats.push("rgba8unorm");
+        const cfg2 = ctx.getConfiguration();
+        if (cfg2.alphaMode !== "opaque" || cfg2.viewFormats.length !== 0) {
+            throw new Error("getConfiguration() must return a fresh snapshot dictionary");
+        }
+
+        // A failing configure() with a throwing iterable must preserve the existing active configuration.
+        const throwingIterable = {
+            [Symbol.iterator]() {
+                return {
+                    next() {
+                        throw new RangeError("viewFormats iterator failed");
+                    }
+                };
+            }
+        };
+        let threwIter = false;
+        try {
+            ctx.configure({ device, format, viewFormats: throwingIterable });
+        } catch (e) {
+            threwIter = e instanceof RangeError;
+        }
+        if (!threwIter || !ctx.getConfiguration()) {
+            throw new Error("Throwing viewFormats iterable must fail before mutating surface configuration");
+        }
+
+        const tex = ctx.getCurrentTexture();
+        if (!tex || tex.format !== format || tex.usage !== cfg2.usage) {
+            throw new Error("Unexpected texture from getCurrentTexture() after configure()");
+        }
+
+        ctx.unconfigure();
+        if (ctx.getConfiguration() !== null) {
+            throw new Error("Expected getConfiguration() === null after unconfigure()");
+        }
+        let threwAfterUnconfigure = false;
+        try {
+            ctx.getCurrentTexture();
+        } catch (e) {
+            threwAfterUnconfigure = e && e.name === "InvalidStateError";
+        }
+        if (!threwAfterUnconfigure) {
+            throw new Error("Expected getCurrentTexture() after unconfigure() to throw InvalidStateError");
+        }
+        // Repeated unconfigure() is a no-op.
+        ctx.unconfigure();
+        if (TestUtils.getUncapturedErrorCount()) {
+            throw new Error("Unexpected uncaptured GPU error during canvas context configuration test");
+        }
+
+        // The previous canvas texture must be invalidated by unconfigure(); submitting work to it
+        // must produce a WebGPU validation error.
+        const errorsBeforeStale = TestUtils.getUncapturedErrorCount();
+        const enc = device.createCommandEncoder();
+        enc.beginRenderPass({
+            colorAttachments: [{
+                view: tex.createView(),
+                loadOp: "clear",
+                storeOp: "store",
+                clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            }],
+        }).end();
+        device.queue.submit([enc.finish()]);
+        await device.queue.onSubmittedWorkDone();
+        if (TestUtils.getUncapturedErrorCount() <= errorsBeforeStale) {
+            throw new Error("Expected submitting work with a pre-unconfigure canvas texture to produce a validation error");
+        }
+    )JS");
+}
