@@ -2,6 +2,7 @@
 #include <Babylon/DebugTrace.h>
 
 #import <Foundation/Foundation.h>
+#import <QuartzCore/QuartzCore.h>
 
 #include <mach-o/dyld.h>
 
@@ -25,15 +26,23 @@ void RestoreUnitTestDebugTrace()
 
 Babylon::Graphics::WindowT CreateEmbeddingTestWindow()
 {
-    return nullptr;
+    CAMetalLayer* layer = [[CAMetalLayer alloc] init];
+#if __has_feature(objc_arc)
+    return static_cast<CA::MetalLayer*>((__bridge_retained void*)layer);
+#else
+    return reinterpret_cast<CA::MetalLayer*>(layer);
+#endif
 }
 
-void DestroyEmbeddingTestWindow(Babylon::Graphics::WindowT)
+void DestroyEmbeddingTestWindow(Babylon::Graphics::WindowT window)
 {
+    window->release();
+    [CATransaction flush];
 }
 
-bool ResizeEmbeddingTestWindow(Babylon::Graphics::WindowT, size_t, size_t)
+bool ResizeEmbeddingTestWindow(Babylon::Graphics::WindowT window, size_t width, size_t height)
 {
+    window->setDrawableSize(CGSizeMake(static_cast<CGFloat>(width), static_cast<CGFloat>(height)));
     return true;
 }
 

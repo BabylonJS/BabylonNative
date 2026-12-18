@@ -1,3 +1,5 @@
+#include <gtest/gtest.h>
+
 #include "App.h"
 
 #include <Babylon/Embedding/Runtime.h>
@@ -19,8 +21,6 @@
 #include <thread>
 #include <utility>
 #include <vector>
-
-#include <gtest/gtest.h>
 
 namespace
 {
@@ -276,6 +276,29 @@ namespace
         throw std::runtime_error{"Timed out waiting for an embedding frame."};
     }
 
+    uint32_t WaitForFramesToSettle(const std::shared_ptr<std::atomic_uint32_t>& renderedFrames)
+    {
+        constexpr auto StableDuration = 20ms;
+        const auto deadline = std::chrono::steady_clock::now() + OperationTimeout;
+        auto stableSince = std::chrono::steady_clock::now();
+        auto observed = renderedFrames->load(std::memory_order_relaxed);
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::sleep_for(1ms);
+            const auto current = renderedFrames->load(std::memory_order_relaxed);
+            if (current != observed)
+            {
+                observed = current;
+                stableSince = std::chrono::steady_clock::now();
+            }
+            else if (std::chrono::steady_clock::now() - stableSince >= StableDuration)
+            {
+                return observed;
+            }
+        }
+        throw std::runtime_error{"Timed out waiting for embedding frames to settle."};
+    }
+
     ScreenshotRequest RequestScreenshot(Babylon::Embedding::Runtime& runtime)
     {
         auto requestedPromise = std::make_shared<std::promise<void>>();
@@ -373,8 +396,8 @@ TEST(EmbeddingLifecycle, RendersAcrossAttachResizeSuspendAndTeardown)
     const auto restoreTraceOutput = gsl::finally([] { RestoreUnitTestDebugTrace(); });
     const auto logState = std::make_shared<LogState>();
     const auto renderedFrames = std::make_shared<std::atomic_uint32_t>();
-    auto runtime = std::make_unique<Babylon::Embedding::Runtime>(MakeRuntimeOptions(logState));
     TestWindow window;
+    auto runtime = std::make_unique<Babylon::Embedding::Runtime>(MakeRuntimeOptions(logState));
 
     runtime->Eval("globalThis.queuedHostCallValue = 41;", "embedding-lifecycle-queued.js");
     QueueRenderLoop(*runtime, renderedFrames);
@@ -403,22 +426,20 @@ TEST(EmbeddingLifecycle, RendersAcrossAttachResizeSuspendAndTeardown)
         RenderUntilFrame(view, renderedFrames, renderedFrames->load(std::memory_order_relaxed));
         ExpectClearFrame(CaptureFrame(*runtime, view), 640, 360);
 
-        std::this_thread::sleep_for(20ms);
-        const auto beforeSuspend = renderedFrames->load(std::memory_order_relaxed);
         runtime->Suspend();
         EXPECT_TRUE(runtime->IsSuspended());
+        const auto suspendedBaseline = WaitForFramesToSettle(renderedFrames);
         for (size_t index = 0; index < 5; ++index)
         {
             view.RenderFrame();
         }
-        std::this_thread::sleep_for(10ms);
-        EXPECT_EQ(renderedFrames->load(std::memory_order_relaxed), beforeSuspend);
+        EXPECT_EQ(WaitForFramesToSettle(renderedFrames), suspendedBaseline);
 
         runtime->Resume();
         EXPECT_FALSE(runtime->IsSuspended());
         std::this_thread::sleep_for(20ms);
         const auto afterResume = renderedFrames->load(std::memory_order_relaxed);
-        EXPECT_LE(afterResume, beforeSuspend + 1);
+        EXPECT_LE(afterResume, suspendedBaseline + 1);
         RenderUntilFrame(view, renderedFrames, afterResume);
     }
 

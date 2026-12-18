@@ -11,11 +11,10 @@
 namespace
 {
     constexpr const char* applicationName = "Babylon Native Unit Tests";
-    constexpr const  int width = 640;
+    constexpr const int width = 640;
     constexpr const int height = 480;
     constexpr const char* wmDeleteWindowName = "WM_DELETE_WINDOW";
     Display* g_display{};
-    Window g_window{};
 }
 
 std::filesystem::path GetExecutableDirectory()
@@ -31,11 +30,33 @@ void RestoreUnitTestDebugTrace()
 
 Babylon::Graphics::WindowT CreateEmbeddingTestWindow()
 {
-    return g_window;
+    if (g_display == nullptr)
+    {
+        throw std::runtime_error{"X11 display is unavailable."};
+    }
+
+    const auto window = XCreateSimpleWindow(
+        g_display,
+        DefaultRootWindow(g_display),
+        0,
+        0,
+        1,
+        1,
+        0,
+        0,
+        0);
+    XMapWindow(g_display, window);
+    XSync(g_display, False);
+    return window;
 }
 
-void DestroyEmbeddingTestWindow(Babylon::Graphics::WindowT)
+void DestroyEmbeddingTestWindow(Babylon::Graphics::WindowT window)
 {
+    if (g_display != nullptr && window != 0)
+    {
+        XDestroyWindow(g_display, window);
+        XSync(g_display, False);
+    }
 }
 
 bool ResizeEmbeddingTestWindow(Babylon::Graphics::WindowT window, size_t clientWidth, size_t clientHeight)
@@ -67,8 +88,6 @@ int main(int argc, char* argv[])
     windowAttrs.event_mask = 0;
 
     Window window = XCreateWindow(display, root, 0, 0, width, height, 0, depth, InputOutput, visual, CWBorderPixel | CWEventMask, &windowAttrs);
-    g_window = window;
-
     // Clear window to black.
     XSetWindowAttributes attr;
     memset(&attr, 0, sizeof(attr));
@@ -91,6 +110,5 @@ int main(int argc, char* argv[])
     int ret = RunTests(config, argc, argv);
     XCloseDisplay(display);
     g_display = nullptr;
-    g_window = {};
     return ret;
 }
