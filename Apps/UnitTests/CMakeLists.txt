@@ -91,6 +91,10 @@ set(SOURCES
     "Source/DeviceImplTestAccess.h"
     "Source/Helpers.${GRAPHICS_API}.${BABYLON_NATIVE_PLATFORM_IMPL_EXT}")
 
+if(TARGET Embedding)
+    list(APPEND SOURCES "Source/Tests.Embedding.cpp")
+endif()
+
 if(GRAPHICS_API STREQUAL "D3D11" OR GRAPHICS_API STREQUAL "D3D12")
     set(SOURCES ${SOURCES}
         "Source/Tests.Device.cpp")
@@ -174,6 +178,10 @@ target_link_libraries(UnitTests
     PRIVATE bimg_encode
     PRIVATE bimg
     ${ADDITIONAL_LIBRARIES})
+
+if(TARGET Embedding)
+    target_link_libraries(UnitTests PRIVATE Embedding)
+endif()
 
 if(WIN32)
     target_link_libraries(UnitTests PRIVATE psapi)
