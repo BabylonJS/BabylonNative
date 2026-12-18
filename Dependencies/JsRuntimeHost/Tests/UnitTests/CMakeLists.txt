@@ -31,7 +31,8 @@ set(SOURCES
     "Source/Tests.Scheduling.cpp"
     "Source/Tests.Shutdown.cpp"
     "Source/Tests.StandardStreamLogger.cpp"
-    "Source/Tests.TimeoutDispatcher.cpp")
+    "Source/Tests.TimeoutDispatcher.cpp"
+    "Source/Tests.XMLHttpRequest.cpp")
 list(APPEND SOURCES
     "Source/TestWebSocketServer.cpp"
     "Source/TestWebSocketServer.h")
@@ -109,6 +110,7 @@ target_link_libraries(${_jsruntimehost_unit_tests_target}
     PRIVATE ScriptLoader
     PRIVATE URL
     PRIVATE UrlLib
+    PRIVATE UrlLibTestSupport
     PRIVATE XMLHttpRequest
     PRIVATE Fetch
     PRIVATE WebSocket

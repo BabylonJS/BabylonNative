@@ -1,7 +1,11 @@
 import "./tests.setup";
 import "./tests.abortController";
 import "./tests.xmlHttpRequest";
+import "./tests.xmlHttpRequest.native";
+import "./tests.xmlHttpRequest.wpt";
 import "./tests.fetch";
+import "./tests.fetch.native";
+import "./tests.fetch.wpt";
 import "./tests.scheduling";
 import "./tests.webSocket";
 import "./tests.url";
