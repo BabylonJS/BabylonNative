@@ -240,8 +240,9 @@ namespace {
 
   class NativeClass {
    public:
-    NativeClass(const char* name, JSObjectFinalizeCallback finalize) {
+    NativeClass(const char* name, JSObjectFinalizeCallback finalize, JSClassAttributes attributes = kJSClassAttributeNone) {
       JSClassDefinition definition{kJSClassDefinitionEmpty};
+      definition.attributes = attributes;
       definition.className = name;
       definition.finalize = finalize;
       _class = JSClassCreate(&definition);
@@ -460,6 +461,13 @@ namespace {
       return env->function_info_symbol;
     }
 
+    static JSClassRef SharedClass() {
+      // JSC retains per-class context metadata even after the instances are collected.
+      // Callback state is per sentinel, so only the immutable class needs sharing.
+      static const NativeClass type{"Native", Finalize};
+      return type.Retain();
+    }
+
     static napi_status Create(napi_env env,
                               const char* utf8name,
                               size_t length,
@@ -472,7 +480,7 @@ namespace {
       }
 
       JSObjectRef function{JSObjectMakeFunctionWithCallback(env->context, JSString(utf8name), CallAsFunction)};
-      JSObjectRef sentinel{JSObjectMake(env->context, info->_class, info)};
+      JSObjectRef sentinel{JSObjectMake(env->context, env->function_class, info)};
       CHECK_NAPI(NativeInfo::Link<FunctionInfo>(env, function, sentinel));
 
       *result = ToNapi(function);
@@ -485,14 +493,6 @@ namespace {
       , _env{env}
       , _cb{cb}
       , _data{data} {
-      // JSC retains per-class context metadata even after the instances are collected.
-      // Callback state is per sentinel, so only the immutable class needs sharing.
-      static const NativeClass type{"Native", Finalize};
-      _class = type.Retain();
-    }
-
-    ~FunctionInfo() {
-      JSClassRelease(_class);
     }
 
     // JSObjectCallAsFunctionCallback
@@ -539,17 +539,12 @@ namespace {
     napi_env _env;
     napi_callback _cb;
     void* _data;
-    JSClassRef _class;
   };
 
   template<typename T, NativeType TType>
   class BaseInfoT : public NativeInfo {
    public:
     static const NativeType StaticType = TType;
-
-    ~BaseInfoT() {
-      JSClassRelease(_class);
-    }
 
     napi_env Env() const {
       return _env;
@@ -573,11 +568,9 @@ namespace {
     }
 
    protected:
-    BaseInfoT(napi_env env, const char* className)
+    BaseInfoT(napi_env env)
       : NativeInfo{TType}
       , _env{env} {
-      static const NativeClass type{className, Finalize};
-      _class = type.Retain();
     }
 
     // JSObjectFinalizeCallback
@@ -593,11 +586,18 @@ namespace {
     napi_env _env;
     void* _data{};
     std::vector<FinalizerT> _finalizers{};
-    JSClassRef _class{};
   };
 
   class ExternalInfo: public BaseInfoT<ExternalInfo, NativeType::External> {
    public:
+    static JSClassRef SharedClass() {
+      // External objects are returned directly to JavaScript and receive a
+      // fresh per-instance prototype in Create, so suppress JSC's automatic
+      // shared class prototype.
+      static const NativeClass type{"Native (External)", Finalize, kJSClassAttributeNoAutomaticPrototype};
+      return type.Retain();
+    }
+
     static napi_status Create(napi_env env,
                               void* data,
                               napi_finalize finalize_cb,
@@ -616,18 +616,27 @@ namespace {
         });
       }
 
-      *result = ToNapi(JSObjectMake(env->context, info->_class, info));
+      JSObjectRef external{JSObjectMake(env->context, env->external_class, info)};
+      // Preserve distinct per-external prototypes inheriting from Object.prototype
+      // while reusing the shared JSClassRef.
+      JSObjectSetPrototype(env->context, external, JSObjectMake(env->context, nullptr, nullptr));
+      *result = ToNapi(external);
       return napi_ok;
     }
 
    private:
     ExternalInfo(napi_env env)
-      : BaseInfoT{env, "Native (External)"} {
+      : BaseInfoT{env} {
     }
   };
 
   class ReferenceInfo : public BaseInfoT<ReferenceInfo, NativeType::Reference> {
    public:
+    static JSClassRef SharedClass() {
+      static const NativeClass type{"Native (Reference)", Finalize};
+      return type.Retain();
+    }
+
     static JSValueRef GetKey(napi_env env) {
       return env->reference_info_symbol;
     }
@@ -645,7 +654,7 @@ namespace {
         return napi_set_last_error(env, napi_generic_failure);
       }
 
-      JSObjectRef sentinel{JSObjectMake(env->context, info->_class, info)};
+      JSObjectRef sentinel{JSObjectMake(env->context, env->reference_class, info)};
       CHECK_NAPI(NativeInfo::Link<ReferenceInfo>(env, ToJSObject(env, object), sentinel));
       info->AddFinalizer(finalizer);
       return napi_ok;
@@ -657,12 +666,17 @@ namespace {
 
    private:
     ReferenceInfo(napi_env env)
-      : BaseInfoT{env, "Native (Reference)"} {
+      : BaseInfoT{env} {
     }
   };
 
   class WrapperInfo : public BaseInfoT<WrapperInfo, NativeType::Wrapper> {
    public:
+    static JSClassRef SharedClass() {
+      static const NativeClass type{"Native (Wrapper)", Finalize};
+      return type.Retain();
+    }
+
     static JSValueRef GetKey(napi_env env) {
       return env->wrapper_info_symbol;
     }
@@ -680,7 +694,7 @@ namespace {
         }
 
         info->_target = ToJSObject(env, object);
-        JSObjectRef sentinel{JSObjectMake(env->context, info->_class, info)};
+        JSObjectRef sentinel{JSObjectMake(env->context, env->wrapper_class, info)};
         CHECK_NAPI(NativeInfo::Link<WrapperInfo>(env, info->_target, sentinel));
       }
 
@@ -702,7 +716,7 @@ namespace {
 
    private:
     WrapperInfo(napi_env env)
-      : BaseInfoT{env, "Native (Wrapper)"} {
+      : BaseInfoT{env} {
     }
 
     // The object the wrap was created on; compared by identity, never dereferenced.
@@ -876,6 +890,20 @@ void napi_env__::deinit_refs() {
 void napi_env__::init_symbol(JSValueRef &symbol, const char *description) {
   symbol = JSValueMakeSymbol(context, JSString(description));
   JSValueProtect(context, symbol);
+}
+
+void napi_env__::init_native_classes() {
+  function_class = FunctionInfo::SharedClass();
+  external_class = ExternalInfo::SharedClass();
+  reference_class = ReferenceInfo::SharedClass();
+  wrapper_class = WrapperInfo::SharedClass();
+}
+
+void napi_env__::deinit_native_classes() {
+  JSClassRelease(wrapper_class);
+  JSClassRelease(reference_class);
+  JSClassRelease(external_class);
+  JSClassRelease(function_class);
 }
 
 void napi_env__::deinit_symbol(JSValueRef symbol) {
