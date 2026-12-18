@@ -3,6 +3,11 @@ set -euo pipefail
 
 artifact_root="${1:?Expected artifact directory}"
 shift
+require_url_lib=false
+if [[ "${1:-}" == "--require-url-lib" ]]; then
+    require_url_lib=true
+    shift
+fi
 if [[ $# -eq 0 ]]; then
     echo "Expected at least one JavaScript engine" >&2
     exit 1
@@ -28,21 +33,28 @@ if [[ "$ready" != true ]]; then
 fi
 
 shopt -s nullglob
+names=()
+for engine in "$@"; do
+    names+=("UnitTests-Android-JsRuntimeHost-$engine")
+done
+if [[ "$require_url_lib" == true ]]; then
+    names+=("UnitTests-Android-UrlLib-JavaScriptCore")
+fi
+
 artifacts=("$artifact_root"/*)
-if [[ ${#artifacts[@]} -ne $# ]]; then
-    echo "::error::Expected exactly $# Android artifacts"
+if [[ ${#artifacts[@]} -ne ${#names[@]} ]]; then
+    echo "::error::Expected exactly ${#names[@]} Android artifacts"
     exit 1
 fi
-for engine in "$@"; do
-    directory="$artifact_root/UnitTests-Android-JsRuntimeHost-$engine"
+for name in "${names[@]}"; do
+    directory="$artifact_root/$name"
     test -f "$directory/app.apk"
     test -f "$directory/tests.apk"
 done
 
 failed=()
 application=com.jsruntimehost.unittests
-for engine in "$@"; do
-    name="UnitTests-Android-JsRuntimeHost-$engine"
+for name in "${names[@]}"; do
     directory="$artifact_root/$name"
     echo "::group::Running $name"
     set +e
