@@ -1,5 +1,33 @@
 // Shared pimpl code (not an actual header)
 
+#ifdef URLLIB_TEST_HOOKS
+#include <arcana/threading/task_schedulers.h>
+#include <exception>
+#include <functional>
+#include <mutex>
+
+namespace UrlLib::Internal
+{
+    namespace
+    {
+        std::mutex g_urlRequestCompletionTestHookMutex{};
+        std::function<void()> g_urlRequestCompletionTestHook{};
+    }
+
+    void SetUrlRequestCompletionTestHook(std::function<void()> hook)
+    {
+        std::scoped_lock lock{g_urlRequestCompletionTestHookMutex};
+        g_urlRequestCompletionTestHook = std::move(hook);
+    }
+
+    std::function<void()> GetUrlRequestCompletionTestHook()
+    {
+        std::scoped_lock lock{g_urlRequestCompletionTestHookMutex};
+        return g_urlRequestCompletionTestHook;
+    }
+}
+#endif
+
 namespace UrlLib
 {
     UrlRequest::UrlRequest()
@@ -85,7 +113,23 @@ namespace UrlLib
             return arcana::task_from_result<std::exception_ptr>();
         }
 
-        return m_impl->SendAsync();
+        auto task = m_impl->SendAsync();
+#ifdef URLLIB_TEST_HOOKS
+        if (auto hook = Internal::GetUrlRequestCompletionTestHook())
+        {
+            return task.then(
+                arcana::threadpool_scheduler,
+                arcana::cancellation::none(),
+                [hook{std::move(hook)}](const arcana::expected<void, std::exception_ptr>& result) {
+                    hook();
+                    if (result.has_error())
+                    {
+                        std::rethrow_exception(result.error());
+                    }
+                });
+        }
+#endif
+        return task;
     }
 
     UrlStatusCode UrlRequest::StatusCode() const

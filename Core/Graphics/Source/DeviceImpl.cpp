@@ -468,6 +468,14 @@ namespace Babylon::Graphics
                 completionSource.complete(arcana::make_unexpected(ReadbackCanceled()));
             }
 
+            // Finish a host frame that is still open before rendering the shutdown drain frame.
+            // Starting another frame while one is active throws, which made destruction between
+            // StartRenderingCurrentFrame and FinishRenderingCurrentFrame terminate the process.
+            if (m_rendering)
+            {
+                FinishRenderingCurrentFrame();
+            }
+
             // HACK: Render one more frame to drain the before/after render work queues.
             StartRenderingCurrentFrame();
             FinishRenderingCurrentFrame();
