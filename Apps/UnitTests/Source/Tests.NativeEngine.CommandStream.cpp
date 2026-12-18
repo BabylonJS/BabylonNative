@@ -35,7 +35,7 @@ TEST(NativeEngineCommands, InlineSubmitFlushesOnlyWhenCommandsMayBePending)
                     ++flushCount;
                 });
                 const auto stream = env.Global().Get("_native").As<Napi::Object>().Get("NativeDataStream").As<Napi::Function>().New({flush});
-                const auto commandStream = Napi::Object::New(env);
+                auto commandStream = Napi::Object::New(env);
                 commandStream.Set("_position", 0);
                 commandStream.Set("_nativeDataStream", stream);
                 engine.Get("setCommandDataStream").As<Napi::Function>().Call(engine, {commandStream});
