@@ -2,11 +2,12 @@
 #include <napi/napi.h>
 #include "CameraDevice.h"
 #include "MediaStream.h"
-#include <Babylon/JsRuntime.h>
 #include <Babylon/Graphics/DeviceContext.h>
-#include <vector>
+#include <Babylon/JsRuntimeScheduler.h>
 #include <algorithm>
+#include <memory>
 #include <unordered_map>
+#include <vector>
 
 namespace Babylon::Plugins
 {
@@ -23,9 +24,23 @@ namespace Babylon::Plugins
         void UpdateTexture(Graphics::Texture& texture);
 
     private:
+        struct EventListener
+        {
+            explicit EventListener(Napi::Function listener)
+                : Callback{Napi::Persistent(listener)}
+            {
+            }
+
+            Napi::FunctionReference Callback;
+            bool Removed{};
+        };
+
         void AddEventListener(const Napi::CallbackInfo& info);
         void RemoveEventListener(const Napi::CallbackInfo& info);
         void RaiseEvent(const char* eventType);
+#ifdef BABYLON_NATIVE_NATIVECAMERA_TEST_HOOKS
+        friend void NativeVideoRaiseEventForTest(Napi::Object video, const char* eventType);
+#endif
         Napi::Value Play(const Napi::CallbackInfo& info);
         void Pause(const Napi::CallbackInfo& info);
         Napi::Value GetVideoWidth(const Napi::CallbackInfo& info);
@@ -37,7 +52,8 @@ namespace Babylon::Plugins
         Napi::Value GetSrcObject(const Napi::CallbackInfo& info);
         void SetSrcObject(const Napi::CallbackInfo& info, const Napi::Value& value);
 
-        std::unordered_map<std::string, std::vector<Napi::FunctionReference>> m_eventHandlerRefs{};
+        JsRuntimeScheduler m_runtimeScheduler;
+        std::unordered_map<std::string, std::vector<std::shared_ptr<EventListener>>> m_eventListeners{};
 
         bool m_isReady{false};
 

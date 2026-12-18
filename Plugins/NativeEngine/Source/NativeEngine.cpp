@@ -83,6 +83,19 @@ namespace Babylon
         constexpr uint16_t HALF_FLOAT_ONE_BITS = 0x3C00;
         constexpr uint32_t FLOAT_ONE_BITS = 0x3F800000;
 
+        void ReportAnimationFrameCallbackError(const JsRuntimeScheduler& runtimeScheduler, Napi::Env env, std::exception_ptr exception)
+        {
+            struct JavaScriptState final
+            {
+                Napi::Env Env;
+                std::exception_ptr Exception;
+            };
+            auto jsState = std::make_unique<JavaScriptState>(JavaScriptState{env, std::move(exception)});
+            runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [](JavaScriptState& state) {
+                Napi::Error::New(state.Env, state.Exception).ThrowAsJavaScriptException();
+            });
+        }
+
         // Texture dimensions are uint16_t, but some GPUs (e.g. Mali-G715) report 65536. Clamp to the
         // largest power of two that fits, so callers that size textures to the limit (e.g. the Gaussian
         // splatting data atlas width) get a texture as wide as they asked for.
@@ -5218,13 +5231,22 @@ void main() {
 
                     arcana::trace_region scheduleRegion{"NativeEngine::ScheduleRequestAnimationFrameCallbacks invoke JS callbacks"};
                     auto callbacks{std::move(m_requestAnimationFrameCallbacks)};
+                    const auto runtimeScheduler = m_runtimeScheduler;
+                    const auto env = Env();
                     for (auto& callback : callbacks)
                     {
-                        callback.Value().Call({});
+                        try
+                        {
+                            callback.Value().Call({});
+                        }
+                        catch (...)
+                        {
+                            ReportAnimationFrameCallbackError(runtimeScheduler, env, std::current_exception());
+                        }
                     }
 
                     // Release the last scope reference on the next dispatch cycle.
-                    m_runtime.Dispatch([prevent_frame = frameScope](auto) {});
+                    runtimeScheduler([prevent_frame = frameScope] {});
                 })
                 .then(arcana::inline_scheduler, *m_cancellationSource, [this, cancellationSource{m_cancellationSource}](const arcana::expected<void, std::exception_ptr>& result) {
                     if (!cancellationSource->cancelled() && result.has_error())
