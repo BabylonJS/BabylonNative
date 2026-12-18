@@ -29,6 +29,8 @@ struct napi_env__ {
   JSValueRef wrapper_info_symbol{};
   JSObjectRef function_prototype_call{};
   JSObjectRef to_number_function{};
+  JSGlobalContextRef date_helper_context{};
+  JSObjectRef date_prototype_get_time{};
 
   // Escapable scope bookkeeping: token -> whether that scope has escaped. Values
   // are rooted by the engine rather than by a scope here, so this exists only to
@@ -53,6 +55,14 @@ struct napi_env__ {
 
   ~napi_env__() {
     deinit_refs();
+    if (date_prototype_get_time != nullptr) {
+      JSValueUnprotect(date_helper_context, date_prototype_get_time);
+      date_prototype_get_time = nullptr;
+    }
+    if (date_helper_context != nullptr) {
+      JSGlobalContextRelease(date_helper_context);
+      date_helper_context = nullptr;
+    }
     deinit_symbol(to_number_function);
     deinit_symbol(function_prototype_call);
     deinit_symbol(wrapper_info_symbol);
@@ -62,6 +72,8 @@ struct napi_env__ {
     JSGlobalContextRelease(context);
     napi_envs.erase(context);
   }
+
+  bool ensure_date_prototype_get_time();
 
   static napi_env get(JSGlobalContextRef context) {
     auto it = napi_envs.find(context);
