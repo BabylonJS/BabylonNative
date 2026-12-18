@@ -18,10 +18,11 @@ concurrency:
 
 jobs:
   prepare-check:
-    # A fork build waiting for maintainer approval has no package to test.
+    # Only a successful build has a package to test. Every other build, including a fork
+    # build waiting for maintainer approval, skips all jobs here and so uses no runner.
     if: >-
       github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.conclusion != 'action_required'
+      github.event.workflow_run.conclusion == 'success'
     permissions:
       checks: write
       pull-requests: read
@@ -61,12 +62,8 @@ jobs:
               status: "in_progress",
               details_url: run.html_url,
               output: {
-                title: run.conclusion === "success"
-                  ? "BrowserStack device validation is starting"
-                  : "The pull request build did not succeed",
-                summary: run.conclusion === "success"
-                  ? "The build-only pull request workflow succeeded. This trusted workflow will run its nine-scene smoke check on BrowserStack devices."
-                  : `The pull request build ended with ${run.conclusion}; BrowserStack validation will not run.`
+                title: "BrowserStack device validation is starting",
+                summary: "The build-only pull request workflow succeeded. This trusted workflow will run its nine-scene smoke check on BrowserStack devices."
               }
             });
             core.setOutput("check-id", String(check.data.id));
@@ -74,8 +71,10 @@ jobs:
 
   validate:
     needs: prepare-check
+    # !cancelled() rather than always(): always() keeps this credential-bearing job
+    # queued or running after someone cancels the run.
     if: >-
-      always() &&
+      !cancelled() &&
       github.event.workflow_run.conclusion == 'success' &&
       (
         (needs.prepare-check.result == 'success' && github.event.workflow_run.event == 'pull_request') ||
@@ -191,19 +190,13 @@ jobs:
         env:
           CHECK_ID: ${{ needs.prepare-check.outputs.check-id }}
           CHECK_RESULT: ${{ needs.validate.result }}
-          BUILD_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           PR_NUMBER: ${{ needs.prepare-check.outputs.pr-number }}
           WORKFLOW_RUN_URL: ${{ github.event.workflow_run.html_url }}
         with:
           script: |
-            const buildConclusion = process.env.BUILD_CONCLUSION;
             const result = process.env.CHECK_RESULT;
-            const conclusion = buildConclusion === "cancelled" || result === "cancelled"
-              ? "cancelled"
-              : buildConclusion !== "success" || result !== "success" ? "failure" : "success";
-            const summary = buildConclusion !== "success"
-              ? `The pull request build ended with ${buildConclusion}; device validation did not run.`
-              : `Nine-scene device validation for pull request #${process.env.PR_NUMBER} finished with ${conclusion}.`;
+            const conclusion = result === "cancelled" ? "cancelled" : result === "success" ? "success" : "failure";
+            const summary = `Nine-scene device validation for pull request #${process.env.PR_NUMBER} finished with ${conclusion}.`;
             await github.rest.checks.update({
               owner: context.repo.owner,
               repo: context.repo.repo,
