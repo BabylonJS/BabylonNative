@@ -102,6 +102,7 @@ jobs:
     uses: ./.github/workflows/build-uwp.yml
     with:
       platform: x64
+      install-consumer: true
 
   UWP_x64_JSI:
     uses: ./.github/workflows/build-uwp.yml
@@ -188,6 +189,11 @@ jobs:
     uses: ./.github/workflows/test-ios.yml
 
   # ── Installation Tests ────────────────────────────────────────
+  Android_Installation:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test-install-android.yml
+
   iOS_Installation:
     # Temporarily skipped on pull requests; see BabylonJS/BabylonNative#2233.
     if: github.event_name != 'pull_request'
@@ -293,6 +299,7 @@ jobs:
       - Android_Ubuntu_V8
       - Android_Ubuntu_QuickJS
       - AndroidTests
+      - Android_Installation
       - iOSTests
       - iOS_Installation
       - Linux_Installation

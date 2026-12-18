@@ -84,6 +84,7 @@ set(SOURCES
     "Source/Tests.ShaderCache.TransformFeedback.cpp"
     "Source/Tests.ShaderCompilation.cpp"
     "Source/Tests.ShaderCompilation.FragCoord.cpp"
+    "Source/Tests.QueuedTeardown.cpp"
     "Source/Tests.Shutdown.cpp"
     "Source/Tests.UniformPadding.cpp"
     "Source/Helpers.h"
