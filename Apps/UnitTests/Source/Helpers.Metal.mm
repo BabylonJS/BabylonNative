@@ -157,18 +157,4 @@ namespace Helpers
         return pixels;
     }
 
-    Babylon::Graphics::DeviceT CreateDevice()
-    {
-        MTL::Device* device = MTL::CreateSystemDefaultDevice();
-        EXPECT_NE(device, nullptr);
-        return device;
-    }
-
-    void DestroyDevice(Babylon::Graphics::DeviceT device)
-    {
-        if (device != nullptr)
-        {
-            device->release();
-        }
-    }
 }
