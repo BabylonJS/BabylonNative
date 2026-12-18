@@ -30,6 +30,8 @@ public class PlaygroundActivity extends Activity {
      */
     private static native String[] loadBootstrapScripts(long runtimeHandle);
 
+    private static native void loadMobileTestScripts(long runtimeHandle, String endpoint);
+
     private long mRuntimeHandle = 0;
     private BabylonView mView;
 
@@ -59,11 +61,21 @@ public class PlaygroundActivity extends Activity {
         runtimeOptions.enableDebugTrace = enableDebugTrace();
         mRuntimeHandle = BabylonNative.runtimeCreate(runtimeOptions);
 
-        // Queue the bootstrap scripts + experience (or command-line) scripts.
-        // They run after the first View attach completes engine init on the
-        // JS thread, in submission order.
+        // Scripts run in submission order after the first View attach initializes the engine.
         String[] scripts = loadBootstrapScripts(mRuntimeHandle);
-        if (scripts.length == 0) {
+        String endpoint = BuildConfig.MOBILE_VISUAL_TESTS
+                ? getIntent().getStringExtra("mobileTestUrl") : null;
+        if (endpoint != null) {
+            android.net.Uri uri = android.net.Uri.parse(endpoint);
+            if (!"http".equals(uri.getScheme()) ||
+                    !("bs-local.com".equals(uri.getHost()) || "127.0.0.1".equals(uri.getHost())) ||
+                    uri.getPort() < 1 || uri.getQuery() != null || uri.getUserInfo() != null ||
+                    uri.getFragment() != null || uri.getPath() == null ||
+                    !uri.getPath().matches("/device/[a-f0-9-]{36}")) {
+                throw new IllegalArgumentException("Invalid mobile test controller endpoint");
+            }
+            loadMobileTestScripts(mRuntimeHandle, endpoint);
+        } else if (scripts.length == 0) {
             BabylonNative.runtimeLoadScript(mRuntimeHandle, "app:///Scripts/experience.js");
         } else {
             for (String script : scripts) {
@@ -73,13 +85,15 @@ public class PlaygroundActivity extends Activity {
         }
 
         mView = new BabylonView(getApplication(), mRuntimeHandle);
-
+        if (endpoint != null) {
+            mView.setRenderSize(600, 400);
+        }
         // Optional fixed render size in CSS pixels (e.g. --ei width 600
         // --ei height 400 for validation tests), applied before the surface
         // is created so the first frame already has the requested size.
         int width = getIntent().getIntExtra("width", 0);
         int height = getIntent().getIntExtra("height", 0);
-        if (width > 0 && height > 0) {
+        if (endpoint == null && width > 0 && height > 0) {
             applySurfaceSize(width, height);
         }
 
