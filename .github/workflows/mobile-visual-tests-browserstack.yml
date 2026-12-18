@@ -1,0 +1,219 @@
+name: Mobile visual tests (BrowserStack)
+
+# Runs pull-request packages on BrowserStack with repository secrets. A fork's
+# build can produce any package, so this relies on the repository's Actions
+# setting that requires maintainer approval for workflow runs from all outside
+# contributors: an outside pull request's build, and therefore this check, runs
+# only after a maintainer approves it.
+on:
+  workflow_run:
+    workflows: ["Mobile visual tests"]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: mobile-browserstack-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  prepare-check:
+    # A fork build waiting for maintainer approval has no package to test.
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion != 'action_required'
+    permissions:
+      checks: write
+      pull-requests: read
+    runs-on: ubuntu-latest
+    outputs:
+      check-id: ${{ steps.create.outputs.check-id }}
+      pr-number: ${{ steps.create.outputs.pr-number }}
+    steps:
+      - name: Create the pull request check
+        id: create
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const run = context.payload.workflow_run;
+            const headRepository = run.head_repository?.full_name;
+            const headOwner = run.head_repository?.owner?.login;
+            // GitHub leaves workflow_run.pull_requests empty for pull requests from forks.
+            const pulls = headOwner && run.head_branch
+              ? (await github.rest.pulls.list({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  state: "open",
+                  base: context.payload.repository.default_branch,
+                  head: `${headOwner}:${run.head_branch}`
+                })).data
+              : [];
+            const pullRequest = pulls.find(pr => pr.head?.repo?.full_name === headRepository);
+            if (!pullRequest) {
+              core.setFailed("The completed pull request build has no matching default-branch pull request.");
+              return;
+            }
+            const check = await github.rest.checks.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              name: "Mobile visual tests (BrowserStack)",
+              head_sha: run.head_sha,
+              status: "in_progress",
+              details_url: run.html_url,
+              output: {
+                title: run.conclusion === "success"
+                  ? "BrowserStack device validation is starting"
+                  : "The pull request build did not succeed",
+                summary: run.conclusion === "success"
+                  ? "The build-only pull request workflow succeeded. This trusted workflow will run its nine-scene smoke check on BrowserStack devices."
+                  : `The pull request build ended with ${run.conclusion}; BrowserStack validation will not run.`
+              }
+            });
+            core.setOutput("check-id", String(check.data.id));
+            core.setOutput("pr-number", String(pullRequest.number));
+
+  validate:
+    needs: prepare-check
+    if: >-
+      always() &&
+      github.event.workflow_run.conclusion == 'success' &&
+      (
+        (needs.prepare-check.result == 'success' && github.event.workflow_run.event == 'pull_request') ||
+        (needs.prepare-check.result == 'skipped' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_branch == github.event.repository.default_branch)
+      )
+    environment: browserstack-mobile
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        # Keep in sync with the platforms built by mobile-visual-tests.yml.
+        platform: [android]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.event == 'pull_request' && github.event.repository.default_branch || github.event.workflow_run.head_sha }}
+      - name: Read the trusted Babylon.js revision
+        id: babylonjs
+        run: |
+          pin="$(tr -d '\r\n' < Apps/Playground/Tests/Mobile/babylonjs-ref.txt)"
+          [[ "$pin" =~ ^BabylonJS/Babylon\.js@([a-fA-F0-9]{40})$ ]] || { echo "Pinned Babylon.js source must be BabylonJS/Babylon.js at a full commit SHA"; exit 1; }
+          revision="${BASH_REMATCH[1]}"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: BabylonJS/Babylon.js
+          ref: ${{ steps.babylonjs.outputs.revision }}
+          path: Build/BabylonJS
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install the shared-suite package manager
+        run: |
+          npm install --prefix "$RUNNER_TEMP/shared-npm" npm@11.18.0 --no-audit --no-fund
+          echo "$RUNNER_TEMP/shared-npm/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Prepare the shared Babylon.js suite
+        working-directory: Build/BabylonJS
+        run: npm ci --no-audit --no-fund
+      - uses: actions/download-artifact@v7
+        with:
+          name: mobile-app-${{ matrix.platform }}
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          path: Build/MobileApp
+      - name: Verify the mobile package
+        env:
+          MOBILE_PLATFORM: ${{ matrix.platform }}
+        run: |
+          if [[ "$MOBILE_PLATFORM" == "ios" ]]; then
+            package="Build/MobileApp/Playground.ipa"
+          else
+            package="Build/MobileApp/app-release.apk"
+          fi
+          test -s "$package"
+          unzip -t "$package" >/dev/null
+      - name: Install portable test runner
+        working-directory: Apps/Playground/Tests/Mobile
+        run: npm ci
+      - name: Run shared-suite controls
+        working-directory: Apps/Playground/Tests/Mobile
+        env:
+          BABYLON_JS_ROOT: ${{ github.workspace }}/Build/BabylonJS
+        run: npm run test:shared
+      - name: Install BrowserStack Local
+        run: |
+          binary="$(bash .github/scripts/install-browserstack-local.sh "$RUNNER_TEMP/browserstack-local")"
+          echo "BROWSERSTACK_LOCAL_BINARY=$binary" >> "$GITHUB_ENV"
+      - name: Read the packaged Babylon.js version
+        id: babylonjs-version
+        run: |
+          version="$(tr -d '\r\n' < Build/MobileApp/babylonjs-version.txt)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "The mobile package has no valid Babylon.js version record"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Run native framebuffer validation
+        working-directory: Apps/Playground/Tests/Mobile
+        env:
+          BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
+          BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
+          MOBILE_EXPECTED_BABYLON_VERSION: ${{ steps.babylonjs-version.outputs.version }}
+          MOBILE_PLATFORM: ${{ matrix.platform }}
+          MOBILE_DEVICE: ${{ matrix.platform == 'ios' && 'iPhone 14' || 'Samsung Galaxy S22' }}
+          MOBILE_OS_VERSION: ${{ matrix.platform == 'ios' && '26' || '12.0' }}
+          MOBILE_APP: ${{ github.workspace }}/Build/MobileApp/${{ matrix.platform == 'ios' && 'Playground.ipa' || 'app-release.apk' }}
+          MOBILE_SESSION_START_TIMEOUT_SECONDS: '960'
+          BABYLON_JS_ROOT: ${{ github.workspace }}/Build/BabylonJS
+          MOBILE_TEST_GREP: 'point light shadows|PBR rough|PBRMetallicRoughnessMaterial|PBRSpecularGlossinessMaterial|PBR refraction|Shadows and LODs|Instances with color buffer|simple-render-target-with-blue-spheres|simple-custom-shader'
+        run: npm run visual
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: mobile-results-${{ matrix.platform }}
+          path: Apps/Playground/Tests/Mobile/mobile-results
+          if-no-files-found: warn
+          retention-days: 7
+
+  complete-check:
+    if: always() && needs.prepare-check.result == 'success'
+    needs: [prepare-check, validate]
+    permissions:
+      checks: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Complete the pull request check
+        uses: actions/github-script@v8
+        env:
+          CHECK_ID: ${{ needs.prepare-check.outputs.check-id }}
+          CHECK_RESULT: ${{ needs.validate.result }}
+          BUILD_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          PR_NUMBER: ${{ needs.prepare-check.outputs.pr-number }}
+          WORKFLOW_RUN_URL: ${{ github.event.workflow_run.html_url }}
+        with:
+          script: |
+            const buildConclusion = process.env.BUILD_CONCLUSION;
+            const result = process.env.CHECK_RESULT;
+            const conclusion = buildConclusion === "cancelled" || result === "cancelled"
+              ? "cancelled"
+              : buildConclusion !== "success" || result !== "success" ? "failure" : "success";
+            const summary = buildConclusion !== "success"
+              ? `The pull request build ended with ${buildConclusion}; device validation did not run.`
+              : `Nine-scene device validation for pull request #${process.env.PR_NUMBER} finished with ${conclusion}.`;
+            await github.rest.checks.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              check_run_id: Number(process.env.CHECK_ID),
+              status: "completed",
+              conclusion,
+              completed_at: new Date().toISOString(),
+              details_url: process.env.WORKFLOW_RUN_URL,
+              output: {
+                title: `BrowserStack validation ${conclusion}`,
+                summary
+              }
+            });

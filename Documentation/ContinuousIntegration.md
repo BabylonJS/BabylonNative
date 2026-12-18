@@ -23,6 +23,17 @@ after the key changes, an evicted cache, or dependencies missing from a fallback
 download from Maven. The JavaScript engines share one cache, keyed on the Playground and
 JsRuntimeHost test Gradle files and Gradle wrapper properties; the NativeWebGPU job only
 restores it.
+Android CI pins NDK versions that the `ubuntu-24.04` runner image already includes (see the
+image's [Android section](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md#android)):
+29.0.14206865 for the Playground builds and binary size, and 27.3.13750724 for the unit tests,
+which use the image's SDK CMake. The Android jobs in `nightly.yml` use 29.0.14206865 too, which
+the `macOS-26` image also includes. Update the pins when the images change their NDKs. The jobs
+also use the images' Ninja, and install it only if an image no longer has it.
+`.github/scripts/install-android-sdk-packages.sh` checks each pinned package and downloads only
+the missing ones, which the emulator jobs always need (the emulator and its system image aren't
+on the image). Google's servers sometimes return a truncated archive, and neither `sdkmanager`
+nor Gradle retries the download, so the script retries up to three times and checks that each
+package's `source.properties` exists.
 
 `.github/workflows/binary-size.yml` reports how a PR changes three Playground binaries:
 the Win32 x64 D3D11 (Chakra) `RelWithDebInfo` executable, the Android arm64-v8a
