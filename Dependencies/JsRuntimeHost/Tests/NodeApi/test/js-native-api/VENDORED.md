@@ -10,4 +10,5 @@
 
 ## Local files
 - `**/CMakeLists.txt`
+- `test_arraybuffer_detach/**`
 - `VENDORED.md`

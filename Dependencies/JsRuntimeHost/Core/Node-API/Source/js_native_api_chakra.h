@@ -19,6 +19,8 @@ struct napi_env__ {
   napi_extended_error_info last_error{ nullptr, nullptr, 0, napi_ok };
   JsValueRef has_own_property_function = JS_INVALID_REFERENCE;
   napi_ref has_own_property_reference{};
+  JsValueRef arraybuffer_slice_function = JS_INVALID_REFERENCE;
+  napi_ref arraybuffer_slice_reference{};
   napi_shared::PropertyNameIntrinsics property_name_intrinsics{};
 
   JsPropertyIdRef wrap_property_id = JS_INVALID_REFERENCE;

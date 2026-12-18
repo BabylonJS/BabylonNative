@@ -604,14 +604,12 @@ NAPI_EXTERN napi_status NAPI_CDECL napi_get_instance_data(napi_env env,
                                                           void** data);
 #endif  // NAPI_VERSION >= 6
 
-#if NAPI_VERSION >= 7
-// ArrayBuffer detaching
+// [BABYLON-NATIVE-ADDITION] ArrayBuffer detach is available independently of NAPI_VERSION.
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_detach_arraybuffer(napi_env env, napi_value arraybuffer);
 
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_is_detached_arraybuffer(napi_env env, napi_value value, bool* result);
-#endif  // NAPI_VERSION >= 7
 
 #if NAPI_VERSION >= 8
 // Type tagging

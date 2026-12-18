@@ -48,6 +48,14 @@ if(NAPI_JAVASCRIPT_ENGINE STREQUAL "V8")
     target_link_libraries(UnitTestsJNI PRIVATE AppRuntimeInternal)
 endif()
 
+if(NAPI_JAVASCRIPT_ENGINE STREQUAL "JavaScriptCore")
+    target_sources(UnitTestsJNI PRIVATE ${UNIT_TESTS_DIR}/Source/Tests.NodeApi.JavaScriptCore.cpp)
+endif()
+
+if(NAPI_JAVASCRIPT_ENGINE STREQUAL "QuickJS")
+    target_sources(UnitTestsJNI PRIVATE ${UNIT_TESTS_DIR}/Source/Tests.NodeApi.QuickJS.cpp)
+endif()
+
 target_compile_definitions(UnitTestsJNI PRIVATE JSRUNTIMEHOST_PLATFORM="${JSRUNTIMEHOST_PLATFORM}")
 target_compile_definitions(UnitTestsJNI PRIVATE NAPI_JAVASCRIPT_ENGINE="${NAPI_JAVASCRIPT_ENGINE}")
 target_compile_definitions(UnitTestsJNI PRIVATE ARCANA_TEST_HOOKS)
