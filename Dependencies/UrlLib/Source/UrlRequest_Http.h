@@ -159,6 +159,22 @@ namespace UrlLib::Http
         return url.substr(0, url.find('#'));
     }
 
+    // Trims leading and trailing HTTP optional whitespace (SP / HTAB) per RFC 9110 section 5.5.
+    inline std::string_view TrimOws(std::string_view value)
+    {
+        size_t start = 0;
+        while (start < value.size() && (value[start] == ' ' || value[start] == '\t'))
+        {
+            ++start;
+        }
+        size_t end = value.size();
+        while (end > start && (value[end - 1] == ' ' || value[end - 1] == '\t'))
+        {
+            --end;
+        }
+        return value.substr(start, end - start);
+    }
+
     inline std::string ToLower(std::string_view text)
     {
         std::string lower{text};

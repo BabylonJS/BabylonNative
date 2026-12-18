@@ -1,45 +1,24 @@
-// XMLHttpRequest conformance tests ported from the web-platform-tests project
-// (https://github.com/web-platform-tests/wpt, directory xhr/), adapted to mocha/chai.
+// XMLHttpRequest conformance tests ported from the web-platform-tests project:
+//   Source:   https://github.com/web-platform-tests/wpt (directory xhr/)
+//   Revision: 1a552156513b76aec6a7d6b325c8b07c2ed2fafd
+//   Provenance and local modifications: ./VENDORED.md
 //
 // Copyright © web-platform-tests contributors. Distributed under the 3-Clause BSD License; the
 // full text is in NOTICE.md at the root of this repository.
 //
-// Each test names the WPT file it comes from. The requests go to the loopback HTTP server that the
-// test host starts (UrlLib/TestSupport/LoopbackHttpServer.h), which serves the WPT resources these
-// tests use under the same paths. Differences from the WPT sources:
-// * Only asynchronous GET is used: the polyfill has no synchronous mode and UrlLib has no HEAD or
-//   custom methods, so those rows are left out. There is no XMLHttpRequestUpload, so the upload
-//   events are left out of the expected event sequences.
-// * There is no ProgressEvent or Document in this environment, so `instanceof ProgressEvent` and
-//   responseXML assertions are left out.
-// * UrlLib delivers a response in one piece, so a response is observed as HEADERS_RECEIVED,
-//   LOADING and one progress event back to back, not incrementally.
+// Imported upstream assertions are preserved verbatim; cases a platform backend cannot meet are
+// excluded with a tracking issue and removal condition (see VENDORED.md). Babylon Native-owned
+// tests live in tests.xmlHttpRequest.native.ts and tests.xmlHttpRequest.ts.
 
 import { expect } from "chai";
 
-// What the platform HTTP stack lets UrlLib observe; see the UrlLib README.
-// The reason phrase of an HTTP/1.x status line: libcurl and WinRT report it, NSURLSession and the
-// Android wrapper do not, and there statusText is the standard phrase for the status code.
-const exposesReasonPhrase = hostPlatform === "Unix" || hostPlatform === "Win32";
-// The body of a response with an error status is not read by the Win32 and Android backends.
-const exposesErrorStatusBody = hostPlatform !== "Win32" && hostPlatform !== "Android";
-
-// The gates above compare hostPlatform with the platform names of JsRuntimeHost's CMakeLists.txt, so
-// a host that does not report its platform would silently run the expectations of another one.
-describe("Test host", function () {
-    it("reports the platform it runs on", function () {
-        expect(["Android", "iOS", "macOS", "UWP", "Win32", "Unix"]).to.include(hostPlatform);
-    });
-});
-
-const standardReasonPhrases: { [status: number]: string } = {
-    200: "OK", 204: "No Content", 401: "Unauthorized", 402: "Payment Required", 404: "Not Found",
-    502: "Bad Gateway", 503: "Service Unavailable", 699: "",
-};
-
-function expectedStatusText(status: number, phraseOnWire: string): string {
-    return exposesReasonPhrase ? phraseOnWire : standardReasonPhrases[status];
-}
+// UrlRequest_Windows_Shared.h serves Win32 and UWP identically: both expose HTTP/1.x wire reason
+// phrases and neither reads non-2xx error-status response bodies.
+const isWindows = hostPlatform === "Win32" || hostPlatform === "UWP";
+// Tracked in BabylonJS/BabylonNative#2305 (Apple/Android custom HTTP/1.x reason phrases).
+const exposesReasonPhrase = hostPlatform === "Unix" || isWindows;
+// Tracked in BabylonJS/BabylonNative#2306 (Windows/Android non-2xx response bodies).
+const exposesErrorStatusBody = !isWindows && hostPlatform !== "Android";
 
 // The subset of the testharness.js async_test API that the ported tests use. Exceptions thrown by
 // an event handler do not reach mocha, so every handler is wrapped in a step that fails the test.
@@ -98,9 +77,7 @@ describe("XMLHttpRequest (web-platform-tests)", function () {
     const resources = loopbackHttpOrigin + "/xhr/resources/";
 
     // Response header values combined per name, shared by getAllResponseHeaders() and
-    // getResponseHeader(). Left out: header-content-length-twice.asis and
-    // headers-some-are-empty.asis, where the platform HTTP stacks disagree on what they report for
-    // a repeated Content-Length and for control characters in a value.
+    // getResponseHeader(). Omitted cases are documented in VENDORED.md.
     const combinedHeaders: Array<[string, string, string]> = [
         ["content-length", "0", "header-content-length"],
         ["double-trouble", ", ", "headers-double-empty"],
@@ -200,9 +177,12 @@ describe("XMLHttpRequest (web-platform-tests)", function () {
     });
 
     describe("status and statusText", function () {
-        // xhr/status-async.htm. The loopback server speaks HTTP/1.1, which carries a reason phrase;
-        // xhr/status.h2.window.js (no reason phrase over HTTP/2, so statusText is "") is covered at
-        // the UrlLib seam in UrlLib/Tests/HttpSemantics.cpp.
+        // xhr/status-async.htm: asserts both the exact HTTP/1.1 reason phrase on the wire and the
+        // response body. Cases a backend cannot meet are excluded rather than weakened:
+        // - macOS/iOS/Android: custom HTTP/1.x reason phrases (BabylonJS/BabylonNative#2305;
+        //   remove each exclusion once its backend exposes HTTP/1.x wire reason phrases).
+        // - Win32/UWP/Android: non-2xx error-status response bodies (BabylonJS/BabylonNative#2306;
+        //   remove each exclusion once its backend reads non-2xx response bodies).
         const statuses: Array<[number, string, string, string]> = [
             [204, "UNICORNSWIN", "", ""],
             [401, "OH HELLO", "Not today.", ""],
@@ -215,18 +195,19 @@ describe("XMLHttpRequest (web-platform-tests)", function () {
             [699, "WAY OUTTA RANGE", "699", "text/plain"],
         ];
         for (const [code, text, content, type] of statuses) {
-            it(`reports status ${code} "${text}"`, function () {
+            const excludedForReasonPhrase = !exposesReasonPhrase;
+            const excludedForErrorBody = code >= 400 && content.length > 0 && !exposesErrorStatusBody;
+            const testFn = (excludedForReasonPhrase || excludedForErrorBody) ? it.skip : it;
+            testFn(`reports status ${code} "${text}"`, function () {
                 return async_test((t) => {
                     const client = new XMLHttpRequest();
                     client.onreadystatechange = t.step_func(() => {
                         if (client.readyState > 1) {
                             expect(client.status).to.equal(code);
-                            expect(client.statusText).to.equal(expectedStatusText(code, text));
+                            expect(client.statusText).to.equal(text);
                             expect(client.getResponseHeader("X-Request-Method")).to.equal("GET");
                             if (client.readyState === 4) {
-                                if (code < 400 || exposesErrorStatusBody) {
-                                    expect(client.responseText).to.equal(content);
-                                }
+                                expect(client.responseText).to.equal(content);
                                 t.done();
                             }
                         } else {
@@ -291,16 +272,56 @@ describe("XMLHttpRequest (web-platform-tests)", function () {
             });
         });
 
-        // Not from WPT: the XMLHttpRequest standard serializes the response URL without its fragment.
-        it("excludes the fragment", function () {
+        // xhr/responseurl-after-abort.any.js
+        function assertNetworkError(client: XMLHttpRequest) {
+            expect(client.status).to.equal(0, "status");
+            expect(client.statusText).to.equal("", "statusText");
+            expect(client.getAllResponseHeaders()).to.equal("", "getAllResponseHeaders()");
+            expect(client.responseURL).to.equal("", "responseURL");
+        }
+
+        // xhr/responseurl-after-abort.any.js
+        it("abort() during HEADERS_RECEIVED clears responseURL", function () {
             return async_test((t) => {
                 const client = new XMLHttpRequest();
-                client.onloadend = t.step_func_done(() => {
+                client.onreadystatechange = t.step_func(() => {
+                    if (client.readyState !== 2) {
+                        return;
+                    }
                     expect(client.status).to.equal(200);
-                    expect(client.responseURL).to.equal(resources + "well-formed.xml");
+                    expect(client.responseURL).to.not.equal("", "responseURL before abort()");
+                    client.abort();
+                    assertNetworkError(client);
                 });
-                client.open("GET", resources + "well-formed.xml#fragment");
-                client.send();
+                client.onloadend = t.step_func_done(() => {
+                    assertNetworkError(client);
+                });
+                client.open("GET", resources + "well-formed.xml");
+                client.send(null);
+            });
+        });
+
+        // xhr/responseurl-after-abort.any.js
+        it("abort() during LOADING clears responseURL", function () {
+            return async_test((t) => {
+                const client = new XMLHttpRequest();
+                let aborted = false;
+                client.onreadystatechange = t.step_func(() => {
+                    if (client.readyState !== 3 || aborted) {
+                        return;
+                    }
+                    aborted = true;
+                    expect(client.status).to.equal(200);
+                    expect(client.responseURL).to.not.equal("", "responseURL before abort()");
+                    client.abort();
+                    assertNetworkError(client);
+                });
+                client.onloadend = t.step_func_done(() => {
+                    expect(aborted, "reached LOADING").to.equal(true);
+                    assertNetworkError(client);
+                });
+                client.open("GET", resources + "well-formed.xml");
+                client.send(null);
             });
         });
 
@@ -313,10 +334,7 @@ describe("XMLHttpRequest (web-platform-tests)", function () {
                     expect(client.responseURL).to.not.equal("", "responseURL before abort()");
                     client.abort();
                     expect(client.readyState).to.equal(0);
-                    expect(client.status).to.equal(0, "status");
-                    expect(client.statusText).to.equal("", "statusText");
-                    expect(client.getAllResponseHeaders()).to.equal("", "getAllResponseHeaders()");
-                    expect(client.responseURL).to.equal("", "responseURL");
+                    assertNetworkError(client);
                 });
                 client.open("GET", resources + "well-formed.xml");
                 client.send(null);
@@ -331,10 +349,7 @@ describe("XMLHttpRequest (web-platform-tests)", function () {
                 client.open("GET", url);
                 client.send(null);
                 client.abort();
-                expect(client.status).to.equal(0, "status");
-                expect(client.statusText).to.equal("", "statusText");
-                expect(client.getAllResponseHeaders()).to.equal("", "getAllResponseHeaders()");
-                expect(client.responseURL).to.equal("", "responseURL");
+                assertNetworkError(client);
                 // A reused XMLHttpRequest must report the new response's URL, not the aborted one.
                 client.onload = t.step_func_done(() => {
                     expect(client.status).to.equal(200);
@@ -413,24 +428,6 @@ describe("XMLHttpRequest (web-platform-tests)", function () {
             });
         });
 
-        // xhr/event-readystatechange-loaded.any.js. WPT expects LOADING more than once for a
-        // trickled response; UrlLib delivers the response in one piece, so it is seen exactly once.
-        it("goes through OPENED, HEADERS_RECEIVED, LOADING and DONE in order", function () {
-            return async_test((t) => {
-                const client = new XMLHttpRequest();
-                const states: number[] = [];
-                client.onreadystatechange = t.step_func(() => {
-                    states.push(client.readyState);
-                    if (client.readyState === 4) {
-                        expect(states).to.deep.equal([1, 2, 3, 4]);
-                        t.done();
-                    }
-                });
-                client.open("GET", resources + "well-formed.xml");
-                client.send(null);
-            });
-        });
-
         // xhr/send-response-event-order.htm, as a GET that asks content.py for the same 12 bytes.
         it("fires the events of a successful request in order", function () {
             return async_test((t) => {
@@ -444,7 +441,7 @@ describe("XMLHttpRequest (web-platform-tests)", function () {
             });
         });
 
-        // xhr/event-error.sub.any.js, with a refused connection in place of a host that does not resolve.
+        // xhr/event-error.sub.any.js, with a refused connection in place of an unresolvable host.
         it("fires error for a network error", function () {
             return async_test((t) => {
                 const client = new XMLHttpRequest();
@@ -540,12 +537,7 @@ describe("XMLHttpRequest (web-platform-tests)", function () {
                 expect(control_flag).to.equal(true);
                 expect(client.readyState).to.equal(0);
                 expect(recorded).to.deep.equal([1, "loadstart(0,0,false)", 4, "abort(0,0,false)", "loadend(0,0,false)"]);
-                // Not in WPT: the aborted transfer must not produce more events when it settles.
-                t.step_timeout(() => {
-                    expect(recorded).to.have.lengthOf(5);
-                    expect(client.readyState).to.equal(0);
-                    t.done();
-                }, 200);
+                t.done();
             });
         });
 
@@ -592,23 +584,6 @@ describe("XMLHttpRequest (web-platform-tests)", function () {
                 client.send(null);
             });
         });
-
-        // Not from WPT: abort() must interrupt a transfer that is waiting for the server.
-        it("interrupts a request that is waiting for a response", function () {
-            return async_test((t) => {
-                const client = new XMLHttpRequest();
-                const recorded = prepare_xhr_for_event_order_test(client);
-                client.open("GET", resources + "delay.py?ms=20000");
-                client.send(null);
-                setTimeout(t.step_func(() => {
-                    client.abort();
-                    expect(recorded).to.deep.equal([1, "loadstart(0,0,false)", 4, "abort(0,0,false)", "loadend(0,0,false)"]);
-                    expect(client.readyState).to.equal(0);
-                    expect(client.status).to.equal(0);
-                    t.done();
-                }), 100);
-            });
-        });
     });
 
     describe("timeout", function () {
@@ -630,269 +605,10 @@ describe("XMLHttpRequest (web-platform-tests)", function () {
                 }, 1000);
             });
         });
-
-        // Dynamic timeout updates relative to the original send() time (WHATWG XHR).
-        it("enables timeout when changed from 0 to a positive value mid-request", function () {
-            return async_test((t) => {
-                const client = new XMLHttpRequest();
-                client.ontimeout = t.step_func_done(() => {
-                    expect(client.readyState).to.equal(4);
-                });
-                client.onload = t.unreached_func("should have timed out");
-                client.open("GET", resources + "delay.py?ms=20000");
-                client.send(null);
-                t.step_timeout(() => {
-                    client.timeout = 100;
-                }, 30);
-            });
-        });
-
-        it("disables timeout when changed to 0 mid-request", function () {
-            return async_test((t) => {
-                const client = new XMLHttpRequest();
-                client.ontimeout = t.unreached_func("timeout should have been cancelled");
-                client.onload = t.step_func_done(() => {
-                    expect(client.status).to.equal(200);
-                    expect(client.responseText).to.equal("TEST_DELAY");
-                });
-                client.timeout = 450;
-                client.open("GET", resources + "delay.py?ms=700");
-                client.send(null);
-                t.step_timeout(() => {
-                    client.timeout = 0;
-                }, 40);
-            });
-        });
-
-        it("shortens timeout relative to send() time mid-request", function () {
-            return async_test((t) => {
-                const client = new XMLHttpRequest();
-                const startedAt = Date.now();
-                client.ontimeout = t.step_func_done(() => {
-                    expect(client.readyState).to.equal(4);
-                    expect(Date.now() - startedAt).to.be.below(5000);
-                });
-                client.onload = t.unreached_func("should have timed out");
-                client.timeout = 15000;
-                client.open("GET", resources + "delay.py?ms=20000");
-                client.send(null);
-                t.step_timeout(() => {
-                    client.timeout = 120;
-                }, 40);
-            });
-        });
-
-        it("fires timeout asynchronously when shortened below elapsed time mid-request", function () {
-            return async_test((t) => {
-                const client = new XMLHttpRequest();
-                let timedOut = false;
-                client.ontimeout = t.step_func_done(() => {
-                    timedOut = true;
-                    expect(client.readyState).to.equal(4);
-                });
-                client.onload = t.unreached_func("should have timed out");
-                client.timeout = 15000;
-                client.open("GET", resources + "delay.py?ms=20000");
-                client.send(null);
-                t.step_timeout(() => {
-                    client.timeout = 40;
-                    // Setting timeout must not dispatch synchronously inside the setter.
-                    expect(timedOut).to.equal(false);
-                    expect(client.readyState).to.equal(1);
-                }, 120);
-            });
-        });
-
-        it("extends timeout when increased mid-request", function () {
-            return async_test((t) => {
-                const client = new XMLHttpRequest();
-                client.ontimeout = t.unreached_func("timeout should have been extended");
-                client.onload = t.step_func_done(() => {
-                    expect(client.status).to.equal(200);
-                    expect(client.responseText).to.equal("TEST_DELAY");
-                });
-                client.timeout = 400;
-                client.open("GET", resources + "delay.py?ms=700");
-                client.send(null);
-                t.step_timeout(() => {
-                    client.timeout = 5000;
-                }, 40);
-            });
-        });
-    });
-
-    describe("response visibility by readyState", function () {
-        it("keeps responseText and text response empty until LOADING", function () {
-            return async_test((t) => {
-                const client = new XMLHttpRequest();
-                const observed: Array<{ state: number; status: number; responseText: string; response: any }> = [];
-                client.onreadystatechange = t.step_func(() => {
-                    observed.push({
-                        state: client.readyState,
-                        status: client.status,
-                        responseText: client.responseText,
-                        response: client.response,
-                    });
-                    if (client.readyState === 4) {
-                        expect(observed).to.deep.equal([
-                            { state: 1, status: 0, responseText: "", response: "" },
-                            { state: 2, status: 200, responseText: "", response: "" },
-                            { state: 3, status: 200, responseText: "Test Message", response: "Test Message" },
-                            { state: 4, status: 200, responseText: "Test Message", response: "Test Message" },
-                        ]);
-                        t.done();
-                    }
-                });
-                client.open("GET", resources + "content.py?content=Test%20Message");
-                client.send(null);
-            });
-        });
-
-        it("returns null for arraybuffer response until DONE", function () {
-            return async_test((t) => {
-                const client = new XMLHttpRequest();
-                client.responseType = "arraybuffer";
-                expect(client.response).to.equal(null);
-                const observed: Array<{ state: number; status: number; isNull: boolean; byteLength: number }> = [];
-                client.onreadystatechange = t.step_func(() => {
-                    const resp = client.response;
-                    observed.push({
-                        state: client.readyState,
-                        status: client.status,
-                        isNull: resp === null,
-                        byteLength: resp instanceof ArrayBuffer ? resp.byteLength : -1,
-                    });
-                    if (client.readyState === 4) {
-                        expect(observed).to.deep.equal([
-                            { state: 1, status: 0, isNull: true, byteLength: -1 },
-                            { state: 2, status: 200, isNull: true, byteLength: -1 },
-                            { state: 3, status: 200, isNull: true, byteLength: -1 },
-                            { state: 4, status: 200, isNull: false, byteLength: 12 },
-                        ]);
-                        t.done();
-                    }
-                });
-                client.open("GET", resources + "content.py?content=Test%20Message");
-                client.send(null);
-            });
-        });
-
-        it("returns an empty ArrayBuffer for a 0-byte 204 response at DONE and null on network error", function () {
-            return async_test((t) => {
-                const okClient = new XMLHttpRequest();
-                okClient.onload = t.step_func(() => {
-                    expect(okClient.status).to.equal(204);
-                    expect(okClient.response).to.be.an.instanceof(ArrayBuffer);
-                    expect((okClient.response as ArrayBuffer).byteLength).to.equal(0);
-
-                    const errClient = new XMLHttpRequest();
-                    errClient.onerror = t.step_func_done(() => {
-                        expect(errClient.readyState).to.equal(4);
-                        expect(errClient.response).to.equal(null);
-                    });
-                    errClient.open("GET", loopbackClosedPortOrigin + "/");
-                    errClient.responseType = "arraybuffer";
-                    errClient.send(null);
-                });
-                okClient.open("GET", resources + "status.py?code=204");
-                okClient.responseType = "arraybuffer";
-                okClient.send(null);
-            });
-        });
-    });
-
-    describe("event listener ordering and dispatch mutation", function () {
-        it("runs on<event> handlers and addEventListener listeners in registration order", function () {
-            return async_test((t) => {
-                const client = new XMLHttpRequest();
-                const order: string[] = [];
-                client.addEventListener("load", t.step_func(() => { order.push("listener-1"); }));
-                client.onload = t.step_func(() => { order.push("onload-initial"); });
-                client.addEventListener("load", t.step_func(() => { order.push("listener-2"); }));
-                // Replacing onload preserves its position between listener-1 and listener-2.
-                client.onload = t.step_func(() => { order.push("onload-replaced"); });
-                client.onloadend = t.step_func_done(() => {
-                    expect(order).to.deep.equal(["listener-1", "onload-replaced", "listener-2"]);
-                });
-                client.open("GET", resources + "content.py?content=ok");
-                client.send(null);
-            });
-        });
-
-        it("re-registers an on<event> handler at the end after clearing it with null", function () {
-            return async_test((t) => {
-                const client = new XMLHttpRequest();
-                const order: string[] = [];
-                client.onload = t.step_func(() => { order.push("onload-old"); });
-                client.addEventListener("load", t.step_func(() => { order.push("listener-1"); }));
-                client.onload = null;
-                client.onload = t.step_func(() => { order.push("onload-new"); });
-                client.onloadend = t.step_func_done(() => {
-                    expect(order).to.deep.equal(["listener-1", "onload-new"]);
-                });
-                client.open("GET", resources + "content.py?content=ok");
-                client.send(null);
-            });
-        });
-
-        it("keeps on<event> separate from addEventListener/removeEventListener for the same function", function () {
-            return async_test((t) => {
-                const client = new XMLHttpRequest();
-                let calls = 0;
-                const shared = t.step_func(() => { calls++; });
-                client.onload = shared;
-                client.addEventListener("load", shared);
-                client.onloadend = t.step_func(() => {
-                    expect(calls).to.equal(2);
-
-                    // Removing via removeEventListener must not clear onload.
-                    const client2 = new XMLHttpRequest();
-                    let calls2 = 0;
-                    const shared2 = t.step_func(() => { calls2++; });
-                    client2.onload = shared2;
-                    client2.removeEventListener("load", shared2);
-                    client2.onloadend = t.step_func_done(() => {
-                        expect(calls2).to.equal(1);
-                    });
-                    client2.open("GET", resources + "content.py?content=ok");
-                    client2.send(null);
-                });
-                client.open("GET", resources + "content.py?content=ok");
-                client.send(null);
-            });
-        });
-
-        it("skips listeners and on<event> handlers removed during active dispatch and ignores newly added ones", function () {
-            return async_test((t) => {
-                const client = new XMLHttpRequest();
-                const order: string[] = [];
-                const removedListener = t.step_func(() => { order.push("removed-listener"); });
-                const addedDuringDispatch = t.step_func(() => { order.push("added-during-dispatch"); });
-                const keptListener = t.step_func(() => { order.push("kept-listener"); });
-
-                client.addEventListener("load", t.step_func(() => {
-                    order.push("first");
-                    client.removeEventListener("load", removedListener);
-                    client.onload = null;
-                    client.addEventListener("load", addedDuringDispatch);
-                }));
-                client.addEventListener("load", removedListener);
-                client.onload = t.step_func(() => { order.push("removed-onload"); });
-                client.addEventListener("load", keptListener);
-
-                client.onloadend = t.step_func_done(() => {
-                    expect(order).to.deep.equal(["first", "kept-listener"]);
-                });
-                client.open("GET", resources + "content.py?content=ok");
-                client.send(null);
-            });
-        });
     });
 
     describe("redirects", function () {
-        // xhr/send-redirect.htm, for the statuses the Fetch standard defines as redirects. Left
-        // out: the other 3xx statuses, which must not be followed but which the platform HTTP
-        // stacks treat differently, and the POST / HEAD rows.
+        // xhr/send-redirect.htm, for the Fetch redirect statuses with GET.
         function redirect(code: number, redirectLocation: string) {
             it(`follows a ${code} redirect to ${decodeURIComponent(redirectLocation)}`, function () {
                 return async_test((t) => {

@@ -389,7 +389,7 @@ namespace UrlLib
                                 if (Http::IsRedirectStatus(statusCode))
                                 {
                                     const std::optional<std::string> location = GetHeaderFieldByName(connection, "Location");
-                                    if (location.has_value() && !location->empty())
+                                    if (location.has_value())
                                     {
                                         pendingConnection->Release();
                                         static_cast<HttpURLConnection>(connection).Disconnect();
@@ -401,7 +401,13 @@ namespace UrlLib
                                         }
 
                                         const std::string previousUrl{static_cast<std::string>(url.ToString())};
-                                        const std::string nextUrl{ResolveUrlString(url, *location)};
+                                        const std::string_view trimmedLocation{Http::TrimOws(*location)};
+                                        // RFC 9110 section 15.4 / RFC 3986 section 5.2.2: a present-but-empty Location
+                                        // header resolves to the current request URL (without fragment),
+                                        // e.g. POST -> 303 (Location: ) -> GET.
+                                        const std::string nextUrl{trimmedLocation.empty()
+                                                                      ? std::string{Http::WithoutFragment(previousUrl)}
+                                                                      : ResolveUrlString(url, std::string{trimmedLocation})};
                                         const std::string nextScheme{Http::SchemeOf(nextUrl)};
                                         if (nextScheme != "http" && nextScheme != "https")
                                         {

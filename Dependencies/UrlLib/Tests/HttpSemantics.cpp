@@ -112,6 +112,14 @@ TEST(HttpSemantics, RemovesTheFragment)
     EXPECT_EQ(WithoutFragment(""), "");
 }
 
+TEST(HttpSemantics, TrimsHttpOptionalWhitespace)
+{
+    EXPECT_EQ(TrimOws(""), "");
+    EXPECT_EQ(TrimOws(" \t  \t"), "");
+    EXPECT_EQ(TrimOws("  /next \t"), "/next");
+    EXPECT_EQ(TrimOws("a b"), "a b");
+}
+
 // xhr/getallresponseheaders.htm and fetch/api/basic/header-value-combining.any.js: names compare
 // case-insensitively and the values of a repeated name are joined with ", " in arrival order.
 TEST(HttpSemantics, CombinesRepeatedHeaders)

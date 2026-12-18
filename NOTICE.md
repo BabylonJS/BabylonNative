@@ -2306,8 +2306,10 @@ The XMLHttpRequest and fetch tests in
 `Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Scripts/tests.xmlHttpRequest.wpt.ts` and
 `tests.fetch.wpt.ts`, and the resources that the test HTTP server in
 `Dependencies/UrlLib/Tests/Support` serves to them, are derived from
-https://github.com/web-platform-tests/wpt (`xhr/` and `fetch/api/`). They are used by the unit
-tests only.
+https://github.com/web-platform-tests/wpt (`xhr/` and `fetch/api/`, pinned revision and local
+modifications recorded in
+`Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Scripts/VENDORED.md`). They are used by the
+unit tests only.
 
 ```
 The 3-Clause BSD License

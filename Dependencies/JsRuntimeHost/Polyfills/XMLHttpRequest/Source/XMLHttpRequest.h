@@ -60,14 +60,16 @@ namespace Babylon::Polyfills::Internal
         bool IsInFlight() const;
 
         // Abandons the request of the current open(): what it still delivers is ignored.
-        void Supersede();
+        // Returns the new generation captured before invoking JavaScript clearTimeout so callers
+        // can detect reentrant JavaScript that supersedes the request again.
+        uint32_t Supersede();
 
         // The methods below that raise events take the JavaScript object of this request as
         // `self`: it is the receiver and the target of the events. (ObjectWrap::Value() is not
         // available on every Node-API backend.)
 
         // Runs when the transfer started by the open() numbered `generation` has settled.
-        void OnSettled(const Napi::Object& self, uint32_t generation, bool transportFailed);
+        void OnSettled(const Napi::Object& self, uint32_t generation, const UrlLib::UrlRequest& settledRequest, bool transportFailed);
 
         // The "request error steps" of the XMLHttpRequest standard, for a network error ("error"),
         // abort() ("abort") and an expired timeout ("timeout").
@@ -75,12 +77,19 @@ namespace Babylon::Polyfills::Internal
 
         struct EventListenerEntry
         {
+            // Populated only for addEventListener listeners. Values assigned to on<event>
+            // properties live in a per-environment WeakMap keyed by the JS XMLHttpRequest object
+            // so they persist across requests without creating a C++<->JS reference cycle.
             Napi::FunctionReference Callback{};
             // True for an on<event> IDL event handler attribute, false for addEventListener.
             bool IsEventHandler{false};
             bool Once{false};
             bool Removed{false};
         };
+
+        Napi::Value GetStoredEventHandler(const Napi::Object& self, const char* eventType) const;
+        void SetStoredEventHandler(const Napi::Object& self, const char* eventType, const Napi::Value& value);
+        void ClearStoredEventHandler(const Napi::Object& self, const char* eventType);
 
         void ScheduleTimeout(const Napi::Object& self);
         void CancelTimeout();
@@ -89,7 +98,8 @@ namespace Babylon::Polyfills::Internal
         // path without interrupting the remaining listeners or lifecycle events in this turn.
         void ReportUnhandledException(const Napi::Error& error);
 
-        // Drops the event listeners and handlers once the request numbered `generation` is over.
+        // Drops addEventListener strong refs once the request numbered `generation` is over;
+        // on<event> properties are preserved across requests on the same instance.
         void ReleaseHandlers(uint32_t generation);
 
         void SetReadyState(const Napi::Object& self, ReadyState readyState);
@@ -111,6 +121,14 @@ namespace Babylon::Polyfills::Internal
         // Counts open(), abort() and timeouts. A transfer that settles for an older count has been
         // superseded and is ignored.
         uint32_t m_generation{0};
+        // Generation whose terminal sequence (DONE/abort/loadend) was already dispatched by
+        // Abort(), so an enclosing OnSettled() end-of-body sequence does not also fire load/loadend.
+        std::optional<uint32_t> m_abortedGeneration{};
+
+        // JavaScript-thread-owned snapshot of UrlLib transport-error diagnostics, published only
+        // after settlement in OnSettled() so getters never race with transport-thread writes.
+        std::string m_errorCode{};
+        std::string m_errorDetail{};
 
         uint32_t m_timeout{0};
         // Incremented whenever the active timeout is cancelled or rescheduled, invalidating any
