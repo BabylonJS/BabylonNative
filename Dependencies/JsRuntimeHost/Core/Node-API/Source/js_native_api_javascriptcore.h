@@ -27,6 +27,10 @@ struct napi_env__ {
   JSValueRef function_info_symbol{};
   JSValueRef reference_info_symbol{};
   JSValueRef wrapper_info_symbol{};
+  JSClassRef function_class{};
+  JSClassRef external_class{};
+  JSClassRef reference_class{};
+  JSClassRef wrapper_class{};
   JSObjectRef function_prototype_call{};
   JSObjectRef to_number_function{};
 
@@ -47,6 +51,7 @@ struct napi_env__ {
     init_symbol(function_info_symbol, "BabylonNative_FunctionInfo");
     init_symbol(reference_info_symbol, "BabylonNative_ReferenceInfo");
     init_symbol(wrapper_info_symbol, "BabylonNative_WrapperInfo");
+    init_native_classes();
     init_function_prototype_call();
     init_to_number_function();
   }
@@ -55,6 +60,7 @@ struct napi_env__ {
     deinit_refs();
     deinit_symbol(to_number_function);
     deinit_symbol(function_prototype_call);
+    deinit_native_classes();
     deinit_symbol(wrapper_info_symbol);
     deinit_symbol(reference_info_symbol);
     deinit_symbol(function_info_symbol);
@@ -77,6 +83,8 @@ struct napi_env__ {
 
   void deinit_refs();
   void init_symbol(JSValueRef& symbol, const char* description);
+  void init_native_classes();
+  void deinit_native_classes();
   void init_function_prototype_call();
   void init_to_number_function();
   void deinit_symbol(JSValueRef symbol);
