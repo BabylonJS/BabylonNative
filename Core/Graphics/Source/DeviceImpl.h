@@ -153,7 +153,12 @@ namespace Babylon::Graphics
         friend void AcquireWindowReference(WindowT window);
         friend void ReleaseWindowReference(WindowT window);
 
+        using RendererTypeGetter = bgfx::RendererType::Enum (*)();
+        using InitializationHook = void (*)(DeviceImpl&);
+
         static const bgfx::RendererType::Enum s_bgfxRenderType;
+        static RendererTypeGetter s_rendererTypeGetter;
+        static InitializationHook s_afterBackBufferStateUpdateHook;
         void ConfigureBgfxSwapChain(bgfx::SwapChain& swapChain, WindowT window);
         static void ConfigureBgfxRenderType(bgfx::Init& init);
 
