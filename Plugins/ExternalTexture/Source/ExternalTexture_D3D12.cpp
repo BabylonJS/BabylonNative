@@ -168,19 +168,24 @@ namespace Babylon::Plugins
         class D3D12NativeTextureOwnerCompletion final : public Graphics::NativeTextureOwnerCompletion
         {
         public:
-            D3D12NativeTextureOwnerCompletion()
+            void RetireAfterGpuSubmission() override
             {
+                if (bgfx::getRendererType() != bgfx::RendererType::Direct3D12)
+                {
+                    m_complete = true;
+                    return;
+                }
+
                 const auto* internalData = bgfx::getInternalData();
                 m_device.copy_from(static_cast<ID3D12Device*>(internalData->context));
                 m_queue.copy_from(static_cast<ID3D12CommandQueue*>(internalData->queue));
+                winrt::check_pointer(m_device.get());
+                winrt::check_pointer(m_queue.get());
                 winrt::check_hresult(m_device->CreateFence(
                     0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(m_fence.put())));
                 m_event.attach(CreateEvent(nullptr, TRUE, FALSE, nullptr));
                 winrt::check_pointer(m_event.get());
-            }
 
-            void RetireAfterGpuSubmission() override
-            {
                 HRESULT result = m_queue->Signal(m_fence.get(), 1);
                 if (FAILED(result) && FAILED(m_device->GetDeviceRemovedReason()))
                 {
@@ -201,7 +206,7 @@ namespace Babylon::Plugins
 
             bool IsComplete() const override
             {
-                if (m_deviceLost || FAILED(m_device->GetDeviceRemovedReason()))
+                if (m_complete || m_deviceLost || FAILED(m_device->GetDeviceRemovedReason()))
                 {
                     return true;
                 }
@@ -236,6 +241,7 @@ namespace Babylon::Plugins
             winrt::com_ptr<ID3D12Fence> m_fence;
             winrt::handle m_event;
             bool m_deviceLost{};
+            bool m_complete{};
         };
     }
 

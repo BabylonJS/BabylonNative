@@ -13,7 +13,7 @@ namespace Babylon::Graphics
     {
         static void LoseDevice(DeviceImpl& device)
         {
-            static_cast<bgfx::CallbackI&>(device.m_bgfxCallback).fatal(__FILE__, __LINE__, bgfx::Fatal::DeviceLost, "simulated device loss");
+            device.m_bgfxCallback.SimulateDeviceLost();
         }
 
         static void SubmitScreenshots(DeviceImpl& device)

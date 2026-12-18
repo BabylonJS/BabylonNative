@@ -1,9 +1,15 @@
 #include <Babylon/Graphics/RendererType.h>
+#include <Babylon/Graphics/Texture.h>
 #include "DeviceImpl.h"
 
 namespace Babylon::Graphics
 {
     const bgfx::RendererType::Enum DeviceImpl::s_bgfxRenderType = bgfx::RendererType::Vulkan;
+
+    std::unique_ptr<NativeTextureOwnerStore> DeviceImpl::CreateNativeTextureOwnerStore()
+    {
+        return {};
+    }
 
     PlatformInfo DeviceImpl::GetPlatformInfo() const
     {

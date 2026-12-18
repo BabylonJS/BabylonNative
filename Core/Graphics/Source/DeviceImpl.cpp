@@ -55,6 +55,10 @@ namespace Babylon::Graphics
         , m_context{*this}
         , m_bgfxId{0}
     {
+        m_bgfxCallback.SetDeviceLostCallback([this] {
+            ReleaseNativeTextureOwnersAfterDeviceLoss();
+        });
+
         std::scoped_lock lock{m_state.Mutex};
         m_state.Bgfx.Initialized = false;
 
@@ -393,8 +397,10 @@ namespace Babylon::Graphics
                     {
                         DestroyBackBuffer();
                         ReleaseFrameVertexLayouts();
+                        InvalidateNativeTextureOwnerHandles(true);
+                        m_lastSubmittedFrameNumber.store(bgfx::frame(BGFX_FRAME_DISCARD));
+                        PrepareNativeTextureOwnersForShutdown();
                         bgfx::shutdown();
-                        m_retiredNativeTextureOwners.clear();
                         m_state.Bgfx.Initialized = false;
                         ++m_bgfxId;
                         ReleaseRetiredWindows();
@@ -421,6 +427,7 @@ namespace Babylon::Graphics
             }
 
             m_state.Bgfx.Initialized = true;
+            m_nativeTextureOwnerStore = CreateNativeTextureOwnerStore();
             ResetClearPalette();
             UpdateBackBufferState();
 
@@ -470,7 +477,10 @@ namespace Babylon::Graphics
                 completionSource.complete(arcana::make_unexpected(ReadbackCanceled()));
             }
 
-            // HACK: Render one more frame to drain the before/after render work queues.
+            InvalidateNativeTextureOwnerHandles(true);
+
+            // Render one more frame to drain the before/after render work queues and submit
+            // destruction of every imported texture handle.
             StartRenderingCurrentFrame();
             FinishRenderingCurrentFrame();
 
@@ -479,7 +489,7 @@ namespace Babylon::Graphics
             lock.lock();
             DestroyBackBuffer();
             ReleaseFrameVertexLayouts();
-            WaitForNativeTextureOwners();
+            PrepareNativeTextureOwnersForShutdown();
             bgfx::shutdown();
             m_state.Bgfx.Initialized = false;
             m_bgfxId++;
@@ -595,12 +605,31 @@ namespace Babylon::Graphics
         m_rendering = false;
     }
 
-    void DeviceImpl::RetireNativeTextureOwnerAfterGpuCompletion(
-        std::shared_ptr<void> owner,
-        std::shared_ptr<NativeTextureOwnerCompletion> completion)
+    void DeviceImpl::RegisterNativeTextureOwnerState(
+        const std::shared_ptr<NativeTextureOwnerState>& state)
     {
-        completion->RetireAfterGpuSubmission();
-        m_retiredNativeTextureOwners.push_back({std::move(owner), std::move(completion)});
+        std::scoped_lock lock{m_nativeTextureOwnerMutex};
+        m_nativeTextureOwnerStates.erase(
+            std::remove_if(
+                m_nativeTextureOwnerStates.begin(),
+                m_nativeTextureOwnerStates.end(),
+                [](const auto& candidate) { return candidate.expired(); }),
+            m_nativeTextureOwnerStates.end());
+        if (m_nativeTextureOwnerStore)
+        {
+            state->TransferOwnerToStore(*m_nativeTextureOwnerStore);
+        }
+        m_nativeTextureOwnerStates.emplace_back(state);
+    }
+
+    void DeviceImpl::RetireNativeTextureOwnerAfterGpuCompletion(
+        std::shared_ptr<NativeTextureOwnerState> state)
+    {
+        std::scoped_lock lock{m_nativeTextureOwnerMutex};
+        if (state->RetireAfterGpuSubmission())
+        {
+            m_retiredNativeTextureOwners.emplace_back(std::move(state));
+        }
     }
 
     float DeviceImpl::GetHardwareScalingLevel() const
@@ -1181,18 +1210,114 @@ namespace Babylon::Graphics
 
     void DeviceImpl::ReleaseCompletedNativeTextureOwners()
     {
+        std::scoped_lock lock{m_nativeTextureOwnerMutex};
         while (!m_retiredNativeTextureOwners.empty() &&
-               m_retiredNativeTextureOwners.front().Completion->IsComplete())
+               m_retiredNativeTextureOwners.front()->IsComplete())
         {
+            m_retiredNativeTextureOwners.front()->Release();
             m_retiredNativeTextureOwners.pop_front();
         }
     }
 
+    void DeviceImpl::InvalidateNativeTextureOwnerHandles(bool destroyHandles)
+    {
+        std::scoped_lock lock{m_nativeTextureOwnerMutex};
+        for (auto it = m_nativeTextureOwnerStates.begin(); it != m_nativeTextureOwnerStates.end();)
+        {
+            if (auto state = it->lock())
+            {
+                const auto handle = state->InvalidateTextureHandle();
+                if (destroyHandles && bgfx::isValid(handle))
+                {
+                    bgfx::destroy(handle);
+                }
+                ++it;
+            }
+            else
+            {
+                it = m_nativeTextureOwnerStates.erase(it);
+            }
+        }
+    }
+
+    void DeviceImpl::RetireRegisteredNativeTextureOwners()
+    {
+        std::scoped_lock lock{m_nativeTextureOwnerMutex};
+        for (auto it = m_nativeTextureOwnerStates.begin(); it != m_nativeTextureOwnerStates.end();)
+        {
+            if (auto state = it->lock())
+            {
+                if (state->RetireAfterGpuSubmission())
+                {
+                    m_retiredNativeTextureOwners.emplace_back(std::move(state));
+                }
+                ++it;
+            }
+            else
+            {
+                it = m_nativeTextureOwnerStates.erase(it);
+            }
+        }
+    }
+
+    void DeviceImpl::ReleaseNativeTextureOwnersAfterDeviceLoss()
+    {
+        std::scoped_lock lock{m_nativeTextureOwnerMutex};
+        if (!m_nativeTextureOwnerStore)
+        {
+            return;
+        }
+        InvalidateNativeTextureOwnerHandles(false);
+        for (auto& weakState : m_nativeTextureOwnerStates)
+        {
+            if (auto state = weakState.lock())
+            {
+                state->Abandon();
+            }
+        }
+        m_nativeTextureOwnerStates.clear();
+        for (auto& state : m_retiredNativeTextureOwners)
+        {
+            state->Abandon();
+        }
+        m_retiredNativeTextureOwners.clear();
+        m_nativeTextureOwnerStore.reset();
+    }
+
+    void DeviceImpl::PrepareNativeTextureOwnersForShutdown()
+    {
+        std::scoped_lock lock{m_nativeTextureOwnerMutex};
+        InvalidateNativeTextureOwnerHandles(true);
+        if (m_nativeTextureOwnerStore)
+        {
+            for (auto& weakState : m_nativeTextureOwnerStates)
+            {
+                if (auto state = weakState.lock())
+                {
+                    state->Abandon();
+                }
+            }
+            m_nativeTextureOwnerStates.clear();
+            for (auto& state : m_retiredNativeTextureOwners)
+            {
+                state->Abandon();
+            }
+            m_retiredNativeTextureOwners.clear();
+            m_nativeTextureOwnerStore.reset();
+            return;
+        }
+
+        RetireRegisteredNativeTextureOwners();
+        WaitForNativeTextureOwners();
+    }
+
     void DeviceImpl::WaitForNativeTextureOwners()
     {
-        for (const auto& retired : m_retiredNativeTextureOwners)
+        std::scoped_lock lock{m_nativeTextureOwnerMutex};
+        for (const auto& state : m_retiredNativeTextureOwners)
         {
-            retired.Completion->Wait();
+            state->Wait();
+            state->Release();
         }
         m_retiredNativeTextureOwners.clear();
     }

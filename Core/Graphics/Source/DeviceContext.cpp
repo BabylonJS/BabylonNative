@@ -132,12 +132,16 @@ namespace Babylon::Graphics
         return m_graphicsImpl.GetLastSubmittedFrameNumber();
     }
 
-    void DeviceContext::RetireNativeTextureOwnerAfterGpuCompletion(
-        std::shared_ptr<void> owner,
-        std::shared_ptr<NativeTextureOwnerCompletion> completion)
+    void DeviceContext::RegisterNativeTextureOwnerState(
+        const std::shared_ptr<NativeTextureOwnerState>& state)
     {
-        m_graphicsImpl.RetireNativeTextureOwnerAfterGpuCompletion(
-            std::move(owner), std::move(completion));
+        m_graphicsImpl.RegisterNativeTextureOwnerState(state);
+    }
+
+    void DeviceContext::RetireNativeTextureOwnerAfterGpuCompletion(
+        std::shared_ptr<NativeTextureOwnerState> state)
+    {
+        m_graphicsImpl.RetireNativeTextureOwnerAfterGpuCompletion(std::move(state));
     }
 
     float DeviceContext::GetDevicePixelRatio()

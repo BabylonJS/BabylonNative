@@ -1,4 +1,5 @@
 #include <Babylon/Graphics/RendererType.h>
+#include <Babylon/Graphics/Texture.h>
 #include "DeviceImpl.h"
 
 #include <Babylon/Graphics/DeviceQueries.h>
@@ -501,6 +502,11 @@ namespace Babylon::Graphics
 {
     const bgfx::RendererType::Enum DeviceImpl::s_bgfxRenderType = bgfx::RendererType::Direct3D11;
 
+    std::unique_ptr<NativeTextureOwnerStore> DeviceImpl::CreateNativeTextureOwnerStore()
+    {
+        return {};
+    }
+
     PlatformInfo DeviceImpl::GetPlatformInfo() const
     {
         return {static_cast<DeviceT>(bgfx::getInternalData()->context)};
@@ -662,8 +668,8 @@ namespace Babylon::Graphics
 
         winrt::com_ptr<ID3D11Texture2D> staging;
         if (!checkReadbackResult(
-            device->CreateTexture2D(&copyDesc, nullptr, staging.put()),
-            "Failed to create staging texture for D3D11 external back buffer capture."))
+                device->CreateTexture2D(&copyDesc, nullptr, staging.put()),
+                "Failed to create staging texture for D3D11 external back buffer capture."))
         {
             return;
         }
@@ -681,8 +687,8 @@ namespace Babylon::Graphics
 
             winrt::com_ptr<ID3D11Texture2D> resolved;
             if (!checkReadbackResult(
-                device->CreateTexture2D(&resolveDesc, nullptr, resolved.put()),
-                "Failed to create resolve texture for D3D11 external back buffer capture."))
+                    device->CreateTexture2D(&resolveDesc, nullptr, resolved.put()),
+                    "Failed to create resolve texture for D3D11 external back buffer capture."))
             {
                 return;
             }
@@ -709,8 +715,8 @@ namespace Babylon::Graphics
 
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (!checkReadbackResult(
-            context->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped),
-            "Failed to map D3D11 external back buffer capture."))
+                context->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped),
+                "Failed to map D3D11 external back buffer capture."))
         {
             return;
         }

@@ -2,6 +2,7 @@
 
 #include <Babylon/AppRuntime.h>
 #include <Babylon/Graphics/Device.h>
+#include <Babylon/Graphics/Texture.h>
 #include <Babylon/Polyfills/Console.h>
 #include <Babylon/Polyfills/Window.h>
 #include <Babylon/Plugins/ExternalTexture.h>
@@ -12,6 +13,7 @@
 
 #include <d3d12sdklayers.h>
 #include <gsl/gsl>
+#include <napi/pointer.h>
 #include <winrt/base.h>
 
 #include <atomic>
@@ -59,6 +61,45 @@ namespace
     private:
         std::promise<void> m_completed;
         std::thread m_thread;
+    };
+
+    class FrameLifecycleGuard final
+    {
+    public:
+        explicit FrameLifecycleGuard(Babylon::Graphics::Device& device)
+            : m_device{device}
+        {
+        }
+
+        ~FrameLifecycleGuard()
+        {
+            if (m_open)
+            {
+                try
+                {
+                    Finish();
+                }
+                catch (...)
+                {
+                }
+            }
+        }
+
+        void Start()
+        {
+            m_device.StartRenderingCurrentFrame();
+            m_open = true;
+        }
+
+        void Finish()
+        {
+            const auto markClosed = gsl::finally([&] { m_open = false; });
+            m_device.FinishRenderingCurrentFrame();
+        }
+
+    private:
+        Babylon::Graphics::Device& m_device;
+        bool m_open{};
     };
 
     class LifetimeTracker final : public IUnknown
@@ -134,7 +175,36 @@ TEST(ExternalTexture, D3D12UpdateRetainsInFlightResource)
     config.Width = 4;
     config.Height = 4;
     Babylon::Graphics::Device device{config};
-    device.StartRenderingCurrentFrame();
+    Babylon::AppRuntime runtime{};
+    winrt::com_ptr<ID3D12Fence> gpuBlocker;
+    bool gpuBlocked{};
+    bool frameOpen{};
+    const auto finishFrame = [&] {
+        const auto markClosed = gsl::finally([&] { frameOpen = false; });
+        device.FinishRenderingCurrentFrame();
+    };
+    const auto startFrame = [&] {
+        device.StartRenderingCurrentFrame();
+        frameOpen = true;
+    };
+    const auto cleanupFrame = gsl::finally([&] {
+        if (gpuBlocked)
+        {
+            gpuBlocker->Signal(1);
+            gpuBlocked = false;
+        }
+        if (frameOpen)
+        {
+            try
+            {
+                finishFrame();
+            }
+            catch (...)
+            {
+            }
+        }
+    });
+    startFrame();
 
     auto* d3dDevice = device.GetPlatformInfo().Device;
     winrt::com_ptr<ID3D12CommandQueue> queue;
@@ -173,7 +243,6 @@ TEST(ExternalTexture, D3D12UpdateRetainsInFlightResource)
     auto readQueuedFuture = readQueued.get_future();
     auto readFuture = readCompleted.get_future();
     Babylon::Graphics::DeviceImpl* deviceImpl{};
-    Babylon::AppRuntime runtime{};
     runtime.Dispatch([&](Napi::Env env) {
         try
         {
@@ -224,23 +293,15 @@ TEST(ExternalTexture, D3D12UpdateRetainsInFlightResource)
     {
         setupFailure = std::current_exception();
     }
-    device.FinishRenderingCurrentFrame();
+    finishFrame();
     if (setupFailure)
     {
         std::rethrow_exception(setupFailure);
     }
     ASSERT_NE(deviceImpl, nullptr);
 
-    winrt::com_ptr<ID3D12Fence> gpuBlocker;
     winrt::check_hresult(d3dDevice->CreateFence(
         0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(gpuBlocker.put())));
-    bool gpuBlocked{};
-    const auto unblockGpu = gsl::finally([&] {
-        if (gpuBlocked)
-        {
-            gpuBlocker->Signal(1);
-        }
-    });
 
     // Queue the blocker after bgfx submits this frame but before the owner's completion fence.
     // The owner's fence is therefore guaranteed to remain pending until the test unblocks it.
@@ -249,12 +310,12 @@ TEST(ExternalTexture, D3D12UpdateRetainsInFlightResource)
         gpuBlocked = true;
     });
 
-    device.StartRenderingCurrentFrame();
+    startFrame();
     auto replacement = Helpers::CreateTexture(d3dDevice, 4, 4);
     externalTexture.Update(replacement);
     Helpers::DestroyTexture(replacement);
     EXPECT_FALSE(originalDestroyed.load(std::memory_order_acquire));
-    device.FinishRenderingCurrentFrame();
+    finishFrame();
     ASSERT_TRUE(gpuBlocked);
     ASSERT_EQ(Babylon::Graphics::DeviceImplTestAccess::RetiredNativeTextureOwners(*deviceImpl), 1u);
     Babylon::Graphics::DeviceImplTestAccess::ReleaseCompletedNativeTextureOwners(*deviceImpl);
@@ -269,9 +330,8 @@ TEST(ExternalTexture, D3D12UpdateRetainsInFlightResource)
                readFuture.wait_for(std::chrono::seconds{0}) != std::future_status::ready) &&
            std::chrono::steady_clock::now() < deadline)
     {
-        Babylon::Graphics::DeviceImplTestAccess::ReleaseCompletedNativeTextureOwners(*deviceImpl);
-        device.StartRenderingCurrentFrame();
-        device.FinishRenderingCurrentFrame();
+        startFrame();
+        finishFrame();
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
     }
 
@@ -284,4 +344,163 @@ TEST(ExternalTexture, D3D12UpdateRetainsInFlightResource)
     runtime.Dispatch([](Napi::Env env) {
         env.Global().Set("__lifetimeTexture", env.Undefined());
     });
+}
+
+TEST(ExternalTexture, D3D12ImportedTextureWorksWithNoopDevice)
+{
+    TestWatchdog watchdog{30s};
+    winrt::com_ptr<ID3D12Device> d3dDevice;
+    ASSERT_HRESULT_SUCCEEDED(D3D12CreateDevice(
+        nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(d3dDevice.put())));
+    auto texture = Helpers::CreateTexture(d3dDevice.get(), 4, 4);
+    Babylon::Plugins::ExternalTexture externalTexture{texture};
+    Helpers::DestroyTexture(texture);
+
+    auto config = g_deviceConfig;
+    config.Window = {};
+    config.Width = 0;
+    config.Height = 0;
+    Babylon::Graphics::Device device{config};
+    Babylon::AppRuntime runtime{};
+    FrameLifecycleGuard frame{device};
+    frame.Start();
+
+    std::promise<void> created;
+    runtime.Dispatch([&](Napi::Env env) {
+        try
+        {
+            device.AddToJavaScript(env);
+            env.Global().Set("__noopExternalTexture", externalTexture.CreateForJavaScript(env));
+            created.set_value();
+        }
+        catch (...)
+        {
+            created.set_exception(std::current_exception());
+        }
+    });
+    ASSERT_NO_THROW(created.get_future().get());
+    frame.Finish();
+    device.DisableRendering();
+
+    runtime.Dispatch([](Napi::Env env) {
+        env.Global().Set("__noopExternalTexture", env.Undefined());
+    });
+}
+
+TEST(ExternalTexture, D3D12ShutdownInvalidatesLiveImportedTexture)
+{
+    TestWatchdog watchdog{30s};
+    std::atomic_bool destroyed{};
+    auto config = g_deviceConfig;
+    config.Window = {};
+    config.Width = 4;
+    config.Height = 4;
+    Babylon::Graphics::Device device{config};
+    Babylon::AppRuntime runtime{};
+    FrameLifecycleGuard frame{device};
+    frame.Start();
+
+    auto* d3dDevice = device.GetPlatformInfo().Device;
+    auto texture = Helpers::CreateTexture(d3dDevice, 4, 4);
+    auto tracker = winrt::com_ptr<LifetimeTracker>{};
+    tracker.attach(new LifetimeTracker{destroyed});
+    ASSERT_HRESULT_SUCCEEDED(texture->SetPrivateDataInterface(LifetimeTrackerGuid, tracker.get()));
+    tracker = nullptr;
+
+    std::promise<void> created;
+    {
+        Babylon::Plugins::ExternalTexture externalTexture{texture};
+        Helpers::DestroyTexture(texture);
+        runtime.Dispatch([&](Napi::Env env) {
+            try
+            {
+                device.AddToJavaScript(env);
+                env.Global().Set("__liveExternalTexture", externalTexture.CreateForJavaScript(env));
+                created.set_value();
+            }
+            catch (...)
+            {
+                created.set_exception(std::current_exception());
+            }
+        });
+        ASSERT_NO_THROW(created.get_future().get());
+    }
+
+    frame.Finish();
+    EXPECT_FALSE(destroyed.load(std::memory_order_acquire));
+    device.DisableRendering();
+    EXPECT_TRUE(destroyed.load(std::memory_order_acquire));
+
+    std::promise<void> invalidated;
+    runtime.Dispatch([&](Napi::Env env) {
+        auto* graphicsTexture =
+            env.Global().Get("__liveExternalTexture").As<Napi::Pointer<Babylon::Graphics::Texture>>().Get();
+        EXPECT_FALSE(graphicsTexture->IsValid());
+        env.Global().Set("__liveExternalTexture", env.Undefined());
+        invalidated.set_value();
+    });
+    ASSERT_NO_THROW(invalidated.get_future().get());
+}
+
+TEST(ExternalTexture, D3D12DeviceLossInvalidatesLiveImportedTexture)
+{
+    TestWatchdog watchdog{30s};
+    std::atomic_bool destroyed{};
+    auto config = g_deviceConfig;
+    config.Window = {};
+    config.Width = 4;
+    config.Height = 4;
+    Babylon::Graphics::Device device{config};
+    Babylon::AppRuntime runtime{};
+    FrameLifecycleGuard frame{device};
+    frame.Start();
+
+    auto* d3dDevice = device.GetPlatformInfo().Device;
+    auto texture = Helpers::CreateTexture(d3dDevice, 4, 4);
+    auto tracker = winrt::com_ptr<LifetimeTracker>{};
+    tracker.attach(new LifetimeTracker{destroyed});
+    ASSERT_HRESULT_SUCCEEDED(texture->SetPrivateDataInterface(LifetimeTrackerGuid, tracker.get()));
+    tracker = nullptr;
+
+    std::promise<void> created;
+    {
+        Babylon::Plugins::ExternalTexture externalTexture{texture};
+        Helpers::DestroyTexture(texture);
+        runtime.Dispatch([&](Napi::Env env) {
+            try
+            {
+                device.AddToJavaScript(env);
+                env.Global().Set("__lostExternalTexture", externalTexture.CreateForJavaScript(env));
+                created.set_value();
+            }
+            catch (...)
+            {
+                created.set_exception(std::current_exception());
+            }
+        });
+        ASSERT_NO_THROW(created.get_future().get());
+    }
+
+    winrt::com_ptr<ID3D12Device5> device5;
+    if (FAILED(d3dDevice->QueryInterface(IID_PPV_ARGS(device5.put()))))
+    {
+        frame.Finish();
+        GTEST_SKIP() << "ID3D12Device5 is unavailable.";
+    }
+    device5->RemoveDevice();
+    device5 = nullptr;
+
+    frame.Finish();
+    EXPECT_TRUE(device.IsDeviceLost());
+    EXPECT_TRUE(destroyed.load(std::memory_order_acquire));
+
+    std::promise<void> invalidated;
+    runtime.Dispatch([&](Napi::Env env) {
+        auto* graphicsTexture =
+            env.Global().Get("__lostExternalTexture").As<Napi::Pointer<Babylon::Graphics::Texture>>().Get();
+        EXPECT_FALSE(graphicsTexture->IsValid());
+        env.Global().Set("__lostExternalTexture", env.Undefined());
+        invalidated.set_value();
+    });
+    ASSERT_NO_THROW(invalidated.get_future().get());
 }

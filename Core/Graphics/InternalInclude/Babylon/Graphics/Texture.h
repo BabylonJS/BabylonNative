@@ -2,6 +2,7 @@
 
 #include <bgfx/bgfx.h>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 namespace Babylon::Graphics
@@ -16,6 +17,43 @@ namespace Babylon::Graphics
         virtual void RetireAfterGpuSubmission() = 0;
         virtual bool IsComplete() const = 0;
         virtual void Wait() const = 0;
+    };
+
+    class NativeTextureOwnerStore
+    {
+    public:
+        using Entry = uint64_t;
+
+        virtual ~NativeTextureOwnerStore() = default;
+        virtual Entry Add(std::shared_ptr<void> owner) = 0;
+        virtual void Remove(Entry entry) = 0;
+    };
+
+    class NativeTextureOwnerState final
+    {
+    public:
+        NativeTextureOwnerState(
+            std::shared_ptr<void> owner,
+            std::shared_ptr<NativeTextureOwnerCompletion> completion,
+            bgfx::TextureHandle handle);
+
+        bgfx::TextureHandle InvalidateTextureHandle();
+        bool IsTextureHandleValid() const;
+        void TransferOwnerToStore(NativeTextureOwnerStore& store);
+        bool RetireAfterGpuSubmission();
+        bool IsComplete() const;
+        void Wait() const;
+        void Release();
+        void Abandon();
+
+    private:
+        mutable std::mutex m_mutex{};
+        std::shared_ptr<void> m_owner{};
+        std::shared_ptr<NativeTextureOwnerCompletion> m_completion{};
+        NativeTextureOwnerStore* m_store{};
+        NativeTextureOwnerStore::Entry m_storeEntry{};
+        bgfx::TextureHandle m_handle{bgfx::kInvalidHandle};
+        bool m_retired{};
     };
 
     // This class is not thread-safe. Callers must serialize all access.
@@ -122,8 +160,7 @@ namespace Babylon::Graphics
 
         bgfx::TextureHandle m_handle{bgfx::kInvalidHandle};
         bool m_ownsHandle{false};
-        std::shared_ptr<void> m_nativeTextureOwner{};
-        std::shared_ptr<NativeTextureOwnerCompletion> m_nativeTextureOwnerCompletion{};
+        std::shared_ptr<NativeTextureOwnerState> m_nativeTextureOwnerState{};
         std::shared_ptr<ExternalBinding> m_externalBinding{};
         uint16_t m_width{0};
         uint16_t m_height{0};
