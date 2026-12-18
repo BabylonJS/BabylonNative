@@ -1,46 +1,360 @@
 name: Binary Size PR Comment
 
-# This privileged workflow consumes only bounded, validated data from the unprivileged Binary Size
-# run. It does not check out pull-request code, and its executable script is loaded from the same
-# trusted default-branch commit as this workflow file.
+# This privileged workflow consumes one bounded numeric data artifact from the unprivileged Binary
+# Size run. It never checks out or executes pull-request code. The trusted inline scripts bind the
+# run and artifact to one live pull request and render the comment from fixed labels plus integers.
 on:
   workflow_run:
     workflows: [Binary Size]
     types: [completed]
 
-# The only write permission is for the sticky pull-request comment.
 permissions:
   actions: read
-  contents: read
   pull-requests: write
 
 concurrency:
-  # A source repository and branch identify one open PR to master. Serialize its completed runs
-  # without cancelling the running writer; the script also rejects a stale head before writing.
   group: binary-size-comment-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: false
 
 jobs:
   comment:
-    if: github.event.workflow_run.event == 'pull_request'
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
-      - name: Load trusted comment renderer
+      - name: Find comment artifact
+        id: artifact
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TRUSTED_SHA: ${{ github.workflow_sha }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           set -euo pipefail
-          [[ "$TRUSTED_SHA" =~ ^[0-9a-f]{40}$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/contents/.github/scripts/binary-size-comment.mjs?ref=$TRUSTED_SHA" \
-            --jq .content | base64 --decode > "$RUNNER_TEMP/binary-size-comment.mjs"
-          test -s "$RUNNER_TEMP/binary-size-comment.mjs"
-          test "$(wc -c < "$RUNNER_TEMP/binary-size-comment.mjs")" -le 100000
-
-      - name: Create or update size comment
+          [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/artifacts?name=binary-size-pr-comment&per_page=100" \
+            > "$RUNNER_TEMP/artifacts.json"
+          artifact_id="$(jq -er '
+            if .total_count == 1
+              and (.artifacts | type == "array" and length == 1)
+              and .artifacts[0].name == "binary-size-pr-comment"
+              and .artifacts[0].expired == false
+              and (.artifacts[0].id | type == "number" and . > 0 and floor == .)
+              and (.artifacts[0].size_in_bytes | type == "number" and . > 0 and . <= 32768 and floor == .)
+            then .artifacts[0].id else error("Invalid binary-size-pr-comment artifact.") end
+          ' "$RUNNER_TEMP/artifacts.json")"
+          echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
+      - name: Download comment artifact
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: node "$RUNNER_TEMP/binary-size-comment.mjs"
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact_id }}
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" \
+            > "$RUNNER_TEMP/binary-size-pr-comment.zip"
+          test -s "$RUNNER_TEMP/binary-size-pr-comment.zip"
+          test "$(wc -c < "$RUNNER_TEMP/binary-size-pr-comment.zip")" -le 32768
+
+      - name: Find matching open pull request
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" \
+            > "$RUNNER_TEMP/pulls.json"
+          test "$(wc -c < "$RUNNER_TEMP/pulls.json")" -le 10485760
+
+      - name: Validate data and render comment
+        id: data
+        shell: bash
+        env:
+          EVENT_PATH: ${{ github.event_path }}
+          ARTIFACT_ZIP: ${{ runner.temp }}/binary-size-pr-comment.zip
+        run: |
+          set -euo pipefail
+          python3 - "$EVENT_PATH" "$ARTIFACT_ZIP" "$RUNNER_TEMP/pulls.json" "$RUNNER_TEMP/comment.json" "$GITHUB_OUTPUT" <<'PY'
+          import json
+          import os
+          import re
+          import stat
+          import sys
+          import zipfile
+          MARKER = "<!-- babylonnative-binary-size -->"
+          MAX_BINARY_BYTES = 1_000_000_000_000
+          REPORTS = (
+              ("win32", "Win32 x64 D3D11 Chakra RelWithDebInfo", "Playground.exe"),
+              ("android", "Android arm64-v8a V8 release APK", "libBabylonNativeEmbedding.so"),
+              ("linux", "Linux x64 Clang JavaScriptCore OpenGL RelWithDebInfo", "Playground"),
+          )
+          def fail(message):
+              raise SystemExit(message)
+          def reject_duplicate_keys(pairs):
+              result = {}
+              for key, value in pairs:
+                  if key in result:
+                      fail(f"comment-data.json contains duplicate key {key!r}.")
+                  result[key] = value
+              return result
+          def require_integer(value, label, maximum=MAX_BINARY_BYTES):
+              if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > maximum:
+                  fail(f"{label} is not a bounded non-negative integer.")
+              return value
+          def format_bytes(value, signed=False):
+              sign = "-" if value < 0 else "+" if signed and value > 0 else ""
+              absolute = abs(value)
+              if absolute >= 1024 * 1024:
+                  return f"{sign}{absolute / (1024 * 1024):.2f} MiB"
+              if absolute >= 1024:
+                  return f"{sign}{absolute / 1024:.1f} KiB"
+              return f"{sign}{absolute} B"
+          def classify(delta, percent):
+              absolute_percent = 0 if percent is None else abs(percent)
+              absolute_bytes = abs(delta)
+              if absolute_percent >= 5 or absolute_bytes >= 1024 * 1024:
+                  return "scrutiny" if delta > 0 else "large shrink"
+              if absolute_percent >= 1 or absolute_bytes >= 64 * 1024:
+                  return "notice"
+              return "ok"
+          with open(sys.argv[1], encoding="utf-8") as source:
+              event = json.load(source)
+          workflow_run = event.get("workflow_run")
+          repository = event.get("repository")
+          if not isinstance(workflow_run, dict) or not isinstance(repository, dict):
+              fail("The workflow_run event is malformed.")
+          if workflow_run.get("name") != "Binary Size" or workflow_run.get("event") != "pull_request":
+              fail("Only pull-request runs of Binary Size are accepted.")
+          repository_name = repository.get("full_name")
+          repository_id = repository.get("id")
+          default_branch = repository.get("default_branch")
+          head_sha = workflow_run.get("head_sha")
+          head_branch = workflow_run.get("head_branch")
+          head_repository = workflow_run.get("head_repository")
+          run_id = workflow_run.get("id")
+          if repository_name != os.environ.get("GITHUB_REPOSITORY"):
+              fail("The event repository does not match GITHUB_REPOSITORY.")
+          if not isinstance(repository_id, int) or repository_id <= 0:
+              fail("The event repository ID is invalid.")
+          if workflow_run.get("repository", {}).get("id") != repository_id:
+              fail("The workflow run belongs to a different repository.")
+          if not isinstance(head_repository, dict):
+              fail("The workflow head repository is unavailable.")
+          head_repository_id = head_repository.get("id")
+          if not isinstance(head_repository_id, int) or head_repository_id <= 0:
+              fail("The workflow head repository ID is invalid.")
+          if not isinstance(head_sha, str) or re.fullmatch(r"[0-9a-f]{40}", head_sha) is None:
+              fail("The workflow head SHA is invalid.")
+          if not isinstance(head_branch, str) or not head_branch:
+              fail("The workflow head branch is invalid.")
+          if not isinstance(default_branch, str) or not default_branch:
+              fail("The default branch is invalid.")
+          if not isinstance(run_id, int) or run_id <= 0:
+              fail("The workflow run ID is invalid.")
+          with zipfile.ZipFile(sys.argv[2]) as archive:
+              entries = archive.infolist()
+              if len(entries) != 1 or entries[0].filename != "comment-data.json":
+                  fail("The comment artifact must contain only comment-data.json.")
+              entry = entries[0]
+              mode = entry.external_attr >> 16
+              file_type = stat.S_IFMT(mode)
+              if entry.is_dir() or file_type not in (0, stat.S_IFREG) or entry.flag_bits & 1:
+                  fail("The comment artifact entry is not a supported regular file.")
+              if entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                  fail("The comment artifact uses unsupported compression.")
+              if entry.file_size <= 0 or entry.file_size > 8_192 or entry.compress_size > 32_768:
+                  fail("comment-data.json exceeds its size limit.")
+              contents = archive.read(entry)
+              if len(contents) != entry.file_size:
+                  fail("comment-data.json has an invalid expanded size.")
+          try:
+              data = json.loads(contents.decode("utf-8"), object_pairs_hook=reject_duplicate_keys)
+          except (UnicodeDecodeError, json.JSONDecodeError):
+              fail("comment-data.json is not valid UTF-8 JSON.")
+          if not isinstance(data, dict) or set(data) != {"version", "pullRequest", "headSha", "reports"}:
+              fail("comment-data.json has an invalid top-level shape.")
+          if isinstance(data["version"], bool) or data["version"] != 1:
+              fail("comment-data.json uses an unsupported version.")
+          pull_number = require_integer(data["pullRequest"], "pullRequest", 2_147_483_647)
+          if pull_number == 0:
+              fail("pullRequest must be positive.")
+          if data["headSha"] != head_sha:
+              fail("The artifact head SHA does not match the workflow run.")
+          reports = data["reports"]
+          report_ids = {report_id for report_id, _, _ in REPORTS}
+          if not isinstance(reports, dict) or not set(reports).issubset(report_ids):
+              fail("The reports object contains an unknown configuration.")
+          validated_reports = {}
+          for report_id, report in reports.items():
+              if not isinstance(report, dict) or set(report) != {"base", "head"}:
+                  fail(f"{report_id} has an invalid shape.")
+              validated_reports[report_id] = {
+                  "base": require_integer(report["base"], f"{report_id}.base"),
+                  "head": require_integer(report["head"], f"{report_id}.head"),
+              }
+          with open(sys.argv[3], encoding="utf-8") as source:
+              pull_pages = json.load(source)
+          if not isinstance(pull_pages, list) or any(not isinstance(page, list) for page in pull_pages):
+              fail("The pull-request API response is malformed.")
+          pulls = [pull for page in pull_pages for pull in page]
+          matches = [
+              pull for pull in pulls
+              if isinstance(pull, dict)
+              and pull.get("state") == "open"
+              and pull.get("head", {}).get("sha") == head_sha
+              and pull.get("head", {}).get("ref") == head_branch
+              and pull.get("head", {}).get("repo", {}).get("id") == head_repository_id
+              and pull.get("base", {}).get("ref") == default_branch
+              and pull.get("base", {}).get("repo", {}).get("id") == repository_id
+              and pull.get("base", {}).get("repo", {}).get("full_name") == repository_name
+          ]
+          if len(matches) != 1:
+              fail("The workflow run does not resolve to one open pull request.")
+          resolved_number = require_integer(matches[0].get("number"), "resolved pull request", 2_147_483_647)
+          if pull_number != resolved_number:
+              fail("The artifact pull request does not match the workflow run source.")
+          event_pulls = workflow_run.get("pull_requests")
+          if not isinstance(event_pulls, list):
+              fail("The workflow run pull-request list is invalid.")
+          if event_pulls:
+              event_matches = [
+                  pull for pull in event_pulls
+                  if isinstance(pull, dict)
+                  and pull.get("number") == pull_number
+                  and pull.get("head", {}).get("sha") == head_sha
+              ]
+              if len(event_matches) != 1:
+                  fail("The artifact pull request does not match workflow_run.pull_requests.")
+          lines = [
+              MARKER,
+              "## Binary size",
+              "",
+              f"Advisory results for commit `{head_sha[:12]}` from the "
+              f"[Binary Size run](https://github.com/{repository_name}/actions/runs/{run_id}).",
+              "",
+              "> [!NOTE]",
+              "> The unprivileged pull-request workflow supplied these bounded numeric results.",
+              "",
+          ]
+          if not validated_reports:
+              lines.append("No binary-size report was produced by this run.")
+          for report_id, configuration, binary_name in REPORTS:
+              report = validated_reports.get(report_id)
+              lines.extend([f"### {configuration}", ""])
+              if report is None:
+                  lines.append("No report was produced for this configuration.")
+                  lines.append("")
+                  continue
+              base_size = report["base"]
+              head_size = report["head"]
+              delta = head_size - base_size
+              percent = None if base_size == 0 else 100 * delta / base_size
+              percent_text = "new" if percent is None else f"{percent:+.2f}%"
+              lines.extend([
+                  "| Binary | Base | Head | Change | Result |",
+                  "|---|---:|---:|---:|---|",
+                  f"| {binary_name} | {format_bytes(base_size)} | {format_bytes(head_size)} | "
+                  f"{format_bytes(delta, signed=True)} ({percent_text}) | {classify(delta, percent)} |",
+                  "",
+              ])
+          body = "\n".join(lines).rstrip() + "\n"
+          if len(body.encode("utf-8")) > 16_000:
+              fail("The rendered comment exceeds the fixed output limit.")
+          with open(sys.argv[4], "w", encoding="utf-8") as output:
+              json.dump({"body": body}, output)
+          with open(sys.argv[5], "a", encoding="utf-8") as output:
+              output.write(f"pull_number={pull_number}\n")
+              output.write(f"head_sha={head_sha}\n")
+              output.write(f"repository_id={repository_id}\n")
+              output.write(f"head_repository_id={head_repository_id}\n")
+              output.write(f"default_branch={default_branch}\n")
+          PY
+
+      - name: Load live pull request and comments
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_NUMBER: ${{ steps.data.outputs.pull_number }}
+        run: |
+          set -euo pipefail
+          [[ "$PULL_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PULL_NUMBER/comments?per_page=100" \
+            > "$RUNNER_TEMP/comments.json"
+          test "$(wc -c < "$RUNNER_TEMP/comments.json")" -le 10485760
+          # Fetch live state last to narrow the stale-head window before the write.
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_NUMBER" > "$RUNNER_TEMP/pull.json"
+
+      - name: Select sticky comment
+        id: comment
+        shell: bash
+        env:
+          EXPECTED_HEAD_SHA: ${{ steps.data.outputs.head_sha }}
+          EXPECTED_REPOSITORY_ID: ${{ steps.data.outputs.repository_id }}
+          EXPECTED_HEAD_REPOSITORY_ID: ${{ steps.data.outputs.head_repository_id }}
+          EXPECTED_BASE_BRANCH: ${{ steps.data.outputs.default_branch }}
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/pull.json" "$RUNNER_TEMP/comments.json" "$GITHUB_OUTPUT" <<'PY'
+          import json
+          import os
+          import sys
+          MARKER = "<!-- babylonnative-binary-size -->"
+          with open(sys.argv[1], encoding="utf-8") as source:
+              pull = json.load(source)
+          expected_sha = os.environ["EXPECTED_HEAD_SHA"]
+          expected_repository_id = int(os.environ["EXPECTED_REPOSITORY_ID"])
+          expected_head_repository_id = int(os.environ["EXPECTED_HEAD_REPOSITORY_ID"])
+          expected_base = os.environ["EXPECTED_BASE_BRANCH"]
+          if (
+              pull.get("state") != "open"
+              or pull.get("head", {}).get("sha") != expected_sha
+              or pull.get("head", {}).get("repo", {}).get("id") != expected_head_repository_id
+              or pull.get("base", {}).get("ref") != expected_base
+              or pull.get("base", {}).get("repo", {}).get("id") != expected_repository_id
+          ):
+              raise SystemExit("The live pull request no longer matches the completed workflow run.")
+          with open(sys.argv[2], encoding="utf-8") as source:
+              pages = json.load(source)
+          if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
+              raise SystemExit("The pull-request comment list is malformed.")
+          comments = [comment for page in pages for comment in page]
+          sticky = [
+              comment for comment in comments
+              if isinstance(comment, dict)
+              and isinstance(comment.get("body"), str)
+              and comment["body"].startswith(f"{MARKER}\n")
+              and comment.get("user", {}).get("login") == "github-actions[bot]"
+          ]
+          if len(sticky) > 1:
+              raise SystemExit("More than one bot-owned binary-size comment exists.")
+          with open(sys.argv[3], "a", encoding="utf-8") as output:
+              if sticky:
+                  comment_id = sticky[0].get("id")
+                  if not isinstance(comment_id, int) or comment_id <= 0:
+                      raise SystemExit("The sticky comment ID is invalid.")
+                  output.write(f"id={comment_id}\n")
+          PY
+
+      - name: Update size comment
+        if: steps.comment.outputs.id != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMENT_ID: ${{ steps.comment.outputs.id }}
+        run: |
+          set -euo pipefail
+          [[ "$COMMENT_ID" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID" \
+            --method PATCH --input "$RUNNER_TEMP/comment.json"
+
+      - name: Create size comment
+        if: steps.comment.outputs.id == ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_NUMBER: ${{ steps.data.outputs.pull_number }}
+        run: |
+          set -euo pipefail
+          [[ "$PULL_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PULL_NUMBER/comments" \
+            --method POST --input "$RUNNER_TEMP/comment.json"

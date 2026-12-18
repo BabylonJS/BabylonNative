@@ -58,32 +58,42 @@ an unstripped copy outside the report for symbol attribution. Android reports th
 stripped size from the release APK; Linux reports a stripped CI build and uses GNU
 binutils, while Android uses the NDK's LLVM tools. Reports go to each job summary and
 to the `binary-size`, `binary-size-android-arm64` and `binary-size-linux-x64`
-artifacts. After a
-pull-request run completes, `.github/workflows/binary-size-comment.yml` renders every
-`binary-size*` report artifact into one sticky pull-request comment. A change of 1% or
-64 KiB gets a notice; growth or shrinkage of 5% or 1 MiB gets a warning. The check is
-advisory and never fails because of a size change. The Win32 and Linux CI configurations
-turn on `BX_CONFIG_DEBUG` and `BABYLON_DEBUG_TRACE`, so read their deltas rather than
-the absolute sizes. The Win32 and Android jobs can also be run manually
-(`workflow_dispatch`) to compare any two commits; Linux runs only for pull requests,
-and manual runs do not post pull-request comments.
+artifacts. A final unprivileged pull-request job extracts only the base and head sizes
+for the three fixed configurations and stores those integers with the pull-request
+number and head SHA in the data-only `binary-size-pr-comment` artifact. After the run
+completes, `.github/workflows/binary-size-comment.yml` validates that structured
+artifact and creates or updates one sticky pull-request comment. A
+change of 1% or 64 KiB gets a notice; growth or shrinkage of 5% or 1 MiB gets a
+warning. The check is advisory and never fails because of a size change. The Win32 and
+Linux CI configurations turn on `BX_CONFIG_DEBUG` and `BABYLON_DEBUG_TRACE`, so read
+their deltas rather than the absolute sizes. The Win32 and Android jobs can also be run
+manually (`workflow_dispatch`) to compare any two commits; Linux and the comment-data
+job run only for pull requests, and manual runs do not post pull-request comments.
+The comment-data job lists the current run's artifacts, downloads each available fixed
+report name into its own directory, and fails if a listed download fails; configurations
+that did not produce an artifact remain omitted without hiding successful partial data.
 
 The comment workflow has `pull-requests: write`, but never checks out or executes pull
-request code. It loads its dependency-free renderer from the trusted commit containing
-the workflow, derives the pull request from the completed run's head SHA through the
-GitHub API, and accepts only a unique open pull request still at that SHA. Report
-archives and JSON are untrusted: the renderer limits their count and compressed and
-expanded sizes, validates the JSON shape, recomputes deltas and thresholds, escapes
-Markdown, and caps the final comment. Only the pull-request comment permission is
-writable; artifact and trusted-script access are read-only.
+request code. Its other permission is `actions: read`. It downloads only the exact
+`binary-size-pr-comment` artifact from the completed run, bounds the compressed and
+expanded sizes, accepts one regular JSON file containing only bounded integers and
+fixed report IDs, and checks that the artifact's pull-request number and full head SHA
+match the source repository, branch and commit of a unique live open pull request.
+`workflow_run.pull_requests` is checked when GitHub supplies it; fork runs can leave
+that list empty, so the workflow queries the pull-request API using the trusted run
+source and applies the same repository, branch and SHA checks. The privileged workflow
+renders Markdown only from fixed labels and validated integers. Artifact text is never
+published or interpolated into a shell script, and the comment API receives JSON built
+by a trusted inline script. The workflow updates only a marker comment owned by
+`github-actions[bot]`.
 
 `.github/scripts/test-binary-size-elf.ps1` builds a tiny changed-symbol fixture with
 the NDK compiler and verifies that case-distinct ELF symbol labels remain separate in
 the rendered report. `.github/scripts/test-binary-size-linux.ps1` verifies
-extensionless ELF reporting with GNU binutils and runs in the Linux size job. The
-unprivileged Binary Size workflow also runs
-`node .github/scripts/test-binary-size-comment.mjs` to test the privileged comment
-renderer's validation, ZIP handling, escaping, and output limits.
+extensionless ELF reporting with GNU binutils and runs in the Linux size job.
+`.github/scripts/test-binary-size-comment.py` extracts the privileged workflow's inline
+validators and runs malformed ZIP, strict schema, stale pull-request and sticky-comment
+fixtures in the unprivileged comment-data job.
 
 Hermes jobs free disk space before building by removing unused hosted-runner
 toolchains through `.github/scripts/free-disk-space.ps1`. This applies to
