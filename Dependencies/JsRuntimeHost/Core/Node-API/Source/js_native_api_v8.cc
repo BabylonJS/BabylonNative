@@ -342,13 +342,37 @@ inline napi_status ConcludeDeferred(napi_env env,
 
 enum UnwrapAction { KeepWrap, RemoveWrap };
 
-// [BABYLON-NATIVE-ADDITION]: napi_define_class gives its instances exactly one internal field and reserves
-// it for the wrap, which is much cheaper to read on every unwrap than a private property. The field holds
-// a v8::External, so an instance that is not wrapped yet, whose field V8 initializes to undefined, reads
-// as unwrapped. Ordinary objects have no internal field, and other embedders' objects may use theirs, so
-// those keep the wrap under an isolate-private key instead.
-inline bool UsesWrapField(v8::Local<v8::Object> obj) {
-  return obj->InternalFieldCount() == 1;
+// [BABYLON-NATIVE-ADDITION]: Instances of classes created by napi_define_class
+// carry two internal fields: the wrap's Reference* (field 0) and a tag marking
+// the object as a Node-API class instance (field 1). The constructor callback
+// installs the tag before user code runs, keeping ObjectWrap unwraps on a fast
+// aligned-pointer path instead of a private-property lookup.
+//
+// Plain objects (0 internal fields), embedder objects with != 2 internal
+// fields, V8 typed arrays (2 zeroed embedder fields), and 2-internal-field
+// embedder objects holding another aligned pointer in field 1 fail IsWrapTagged
+// and store their wrap under the per-environment v8::Private key instead
+// without modifying their internal fields.
+//
+// Limitation: V8 has no public API to check whether an internal field holds an
+// aligned pointer versus a tagged v8::Data before reading it, so an unrelated
+// embedder object with exactly two internal fields whose field 1 was not
+// initialized with SetAlignedPointerInInternalField violates
+// GetAlignedPointerFromInternalField's contract (and aborts on non-sandbox V8).
+constexpr int kWrapReferenceField = 0;
+constexpr int kWrapTagField = 1;
+constexpr int kWrapFieldCount = 2;
+alignas(8) static const int kWrapTag = 0;
+
+inline bool IsWrapTagged(v8::Local<v8::Object> obj) {
+  return obj->InternalFieldCount() == kWrapFieldCount &&
+         obj->GetAlignedPointerFromInternalField(kWrapTagField) == &kWrapTag;
+}
+
+inline void TagWrapCapable(v8::Local<v8::Object> obj) {
+  obj->SetAlignedPointerInInternalField(kWrapReferenceField, nullptr);
+  obj->SetAlignedPointerInInternalField(kWrapTagField,
+                                        const_cast<int*>(&kWrapTag));
 }
 
 inline napi_status Unwrap(napi_env env,
@@ -368,28 +392,34 @@ inline napi_status Unwrap(napi_env env,
   v8::Local<v8::Object> obj = value.As<v8::Object>();
 
   Reference* reference = nullptr;
-  const bool wrap_field = UsesWrapField(obj);
+  const bool wrap_field = IsWrapTagged(obj);
   if (wrap_field) {
-    const auto wrapped = obj->GetInternalField(0).As<v8::Value>();
-    RETURN_STATUS_IF_FALSE(env, wrapped->IsExternal(), napi_invalid_arg);
-    reference = static_cast<Reference*>(wrapped.As<v8::External>()->Value());
+    // [BABYLON-NATIVE-ADDITION]: Increase perf by using internal field instead of private property
+    reference = static_cast<v8impl::Reference*>(
+        obj->GetAlignedPointerFromInternalField(kWrapReferenceField));
+    RETURN_STATUS_IF_FALSE(env, reference != nullptr, napi_invalid_arg);
   } else {
     const auto key = env->wrap_key.Get(env->isolate);
     v8::Local<v8::Value> wrapped;
-    RETURN_STATUS_IF_FALSE(env, obj->GetPrivate(context, key).ToLocal(&wrapped), napi_generic_failure);
+    RETURN_STATUS_IF_FALSE_WITH_PREAMBLE(
+        env, obj->GetPrivate(context, key).ToLocal(&wrapped),
+        napi_generic_failure);
     RETURN_STATUS_IF_FALSE(env, wrapped->IsExternal(), napi_invalid_arg);
     reference = static_cast<Reference*>(wrapped.As<v8::External>()->Value());
   }
 
-  if (result) {
-    *result = reference->Data();
-  }
+  void* data = reference->Data();
 
   if (action == RemoveWrap) {
     if (wrap_field) {
-      obj->SetInternalField(0, v8::Undefined(env->isolate));
+      // [BABYLON-NATIVE-ADDITION]: Increase perf by using internal field instead of private property
+      obj->SetAlignedPointerInInternalField(kWrapReferenceField, nullptr);
     } else {
-      RETURN_STATUS_IF_FALSE(env, obj->DeletePrivate(context, env->wrap_key.Get(env->isolate)).FromMaybe(false), napi_generic_failure);
+      RETURN_STATUS_IF_FALSE_WITH_PREAMBLE(
+          env,
+          obj->DeletePrivate(context, env->wrap_key.Get(env->isolate))
+              .FromMaybe(false),
+          napi_generic_failure);
     }
     if (reference->ownership() == Ownership::kUserland) {
       // When the wrap is been removed, the finalizer should be reset.
@@ -397,6 +427,10 @@ inline napi_status Unwrap(napi_env env,
     } else {
       delete reference;
     }
+  }
+
+  if (result) {
+    *result = data;
   }
 
   return GET_RETURN_STATUS(env);
@@ -509,6 +543,20 @@ class FunctionCallbackWrapper : public CallbackWrapperBase {
     cbwrapper.InvokeCallback();
   }
 
+  // [BABYLON-NATIVE-ADDITION]: Constructor of a napi_define_class class. A
+  // construct call's receiver was created from the class's instance template
+  // (also when a JS subclass extends it), so tag it as wrap-capable before the
+  // user constructor can call napi_wrap.
+  static void InvokeConstructor(const v8::FunctionCallbackInfo<v8::Value>& info) {
+    if (info.IsConstructCall()) {
+      v8::Local<v8::Object> self = info.This();
+      if (self->InternalFieldCount() == kWrapFieldCount) {
+        TagWrapCapable(self);
+      }
+    }
+    Invoke(info);
+  }
+
   static inline napi_status NewFunction(napi_env env,
                                         napi_callback cb,
                                         void* cb_data,
@@ -529,11 +577,12 @@ class FunctionCallbackWrapper : public CallbackWrapperBase {
       napi_callback cb,
       void* cb_data,
       v8::Local<v8::FunctionTemplate>* result,
-      v8::Local<v8::Signature> sig = v8::Local<v8::Signature>()) {
+      v8::Local<v8::Signature> sig = v8::Local<v8::Signature>(),
+      v8::FunctionCallback callback = Invoke) {
     v8::Local<v8::Value> cbdata = v8impl::CallbackBundle::New(env, cb, cb_data);
     RETURN_STATUS_IF_FALSE(env, !cbdata.IsEmpty(), napi_generic_failure);
 
-    *result = v8::FunctionTemplate::New(env->isolate, Invoke, cbdata, sig);
+    *result = v8::FunctionTemplate::New(env->isolate, callback, cbdata, sig);
     return napi_clear_last_error(env);
   }
 
@@ -589,15 +638,25 @@ inline napi_status Wrap(napi_env env,
   RETURN_STATUS_IF_FALSE(env, value->IsObject(), napi_invalid_arg);
   v8::Local<v8::Object> obj = value.As<v8::Object>();
 
-  v8impl::Reference* reference = nullptr;
-  const bool wrap_field = UsesWrapField(obj);
+  // [BABYLON-NATIVE-ADDITION]: Tagged napi_define_class instances use internal
+  // field 0 for the wrap; all other objects fall back to the per-env private
+  // key. Reject a double wrap on either path instead of leaking the first
+  // reference.
+  const bool wrap_field = IsWrapTagged(obj);
   if (wrap_field) {
-    RETURN_STATUS_IF_FALSE(env, !obj->GetInternalField(0).As<v8::Value>()->IsExternal(), napi_invalid_arg);
+    RETURN_STATUS_IF_FALSE(
+        env,
+        obj->GetAlignedPointerFromInternalField(kWrapReferenceField) == nullptr,
+        napi_invalid_arg);
   } else {
-    const auto has_wrap = obj->HasPrivate(context, env->wrap_key.Get(env->isolate));
-    RETURN_STATUS_IF_FALSE(env, !has_wrap.IsNothing(), napi_generic_failure);
+    const auto has_wrap =
+        obj->HasPrivate(context, env->wrap_key.Get(env->isolate));
+    RETURN_STATUS_IF_FALSE_WITH_PREAMBLE(
+        env, !has_wrap.IsNothing(), napi_generic_failure);
     RETURN_STATUS_IF_FALSE(env, !has_wrap.FromJust(), napi_invalid_arg);
   }
+
+  v8impl::Reference* reference = nullptr;
   if (result != nullptr) {
     // The returned reference should be deleted via napi_delete_reference()
     // ONLY in response to the finalize callback invocation. (If it is deleted
@@ -624,13 +683,22 @@ inline napi_status Wrap(napi_env env,
   }
 
   if (wrap_field) {
-    obj->SetInternalField(0, v8::External::New(env->isolate, reference));
-  } else if (!obj->SetPrivate(context, env->wrap_key.Get(env->isolate), v8::External::New(env->isolate, reference)).FromMaybe(false)) {
+    // [BABYLON-NATIVE-ADDITION]: Increase perf by using internal field instead of private property
+    obj->SetAlignedPointerInInternalField(kWrapReferenceField, reference);
+  } else if (!obj->SetPrivate(context,
+                              env->wrap_key.Get(env->isolate),
+                              v8::External::New(env->isolate, reference))
+                  .FromMaybe(false)) {
     reference->ResetFinalizer();
     delete reference;
-    return napi_set_last_error(env, napi_generic_failure);
+    return napi_set_last_error(
+        env,
+        try_catch.HasCaught() ? napi_pending_exception : napi_generic_failure);
   }
-  if (result != nullptr) *result = reinterpret_cast<napi_ref>(reference);
+
+  if (result != nullptr) {
+    *result = reinterpret_cast<napi_ref>(reference);
+  }
 
   return GET_RETURN_STATUS(env);
 }
@@ -958,10 +1026,11 @@ napi_define_class(napi_env env,
   v8::EscapableHandleScope scope(isolate);
   v8::Local<v8::FunctionTemplate> tpl;
   STATUS_CALL(v8impl::FunctionCallbackWrapper::NewTemplate(
-      env, constructor, callback_data, &tpl));
+      env, constructor, callback_data, &tpl, v8::Local<v8::Signature>(),
+      v8impl::FunctionCallbackWrapper::InvokeConstructor));
 
   // [BABYLON-NATIVE-ADDITION]: Increase perf by using internal field instead of private property
-  tpl->InstanceTemplate()->SetInternalFieldCount(1);
+  tpl->InstanceTemplate()->SetInternalFieldCount(v8impl::kWrapFieldCount);
 
   v8::Local<v8::String> name_string;
   CHECK_NEW_FROM_UTF8_LEN(env, name_string, utf8name, length);

@@ -100,7 +100,7 @@ struct napi_env__ {
                       int32_t module_api_version)
       : isolate(context->GetIsolate()),
         context_persistent(isolate, context),
-        wrap_key(isolate, v8::Private::ForApi(isolate, v8::String::NewFromUtf8Literal(isolate, "jsruntimehost:napi_wrap"))),
+        wrap_key(isolate, v8::Private::New(isolate)),
         module_api_version(module_api_version) {
     napi_clear_last_error(this);
   }
