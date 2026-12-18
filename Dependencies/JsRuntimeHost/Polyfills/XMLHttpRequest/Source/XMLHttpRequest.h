@@ -5,6 +5,8 @@
 #include <napi/napi.h>
 #include <UrlLib/UrlLib.h>
 
+#include <cstdint>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -53,6 +55,9 @@ namespace Babylon::Polyfills::Internal
         UrlLib::UrlResponseType m_responseType{UrlLib::UrlResponseType::String};
         JsRuntimeScheduler m_runtimeScheduler;
         ReadyState m_readyState{ReadyState::Unsent};
+        std::optional<std::string> m_openError{};
+        uint64_t m_requestGeneration{};
+        bool m_openErrorSent{};
         std::unordered_map<std::string, std::vector<Napi::FunctionReference>> m_eventHandlerRefs;
     };
 }

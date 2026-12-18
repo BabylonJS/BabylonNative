@@ -1802,8 +1802,7 @@
         {
             "title": "Procedural textures playground",
             "playgroundId": "#24C4KC#67",
-            "referenceImage": "proceduralTexturePlayground.png",
-            "workarounds": ["xhr-events"]
+            "referenceImage": "proceduralTexturePlayground.png"
         },
         {
             "title": "Instanced Bones",
@@ -3527,8 +3526,7 @@
         {
             "title": "Clustered Light Serialization",
             "playgroundId": "#QRQPNN#0",
-            "referenceImage": "clustered-light-serialization.png",
-            "workarounds": ["xhr-events"]
+            "referenceImage": "clustered-light-serialization.png"
         },
         {
             "title": "Atmosphere Day",
