@@ -37,7 +37,7 @@ namespace Babylon::Plugins::ShaderCache
         ShaderHash Hash(std::string_view vertexSource, const std::vector<std::string>& varyings);
 
         static void SaveEntries(std::ostream& stream, const ShaderMap& entries);
-        static uint32_t LoadEntries(std::istream& stream, ShaderMap& entries);
+        static bool LoadEntries(std::istream& stream, ShaderMap& entries, uint32_t& entryCount);
 
         ShaderMap m_cache;
         ShaderMap m_computeCache;

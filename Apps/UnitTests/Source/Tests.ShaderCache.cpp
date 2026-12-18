@@ -89,7 +89,7 @@ TEST(ShaderCache, SaveAndLoad)
         ASSERT_TRUE(stream.is_open()) << "Failed to open for read: " << shaderCachePath;
         uint32_t cacheVersion{};
         stream.read(reinterpret_cast<char*>(&cacheVersion), sizeof(cacheVersion));
-        EXPECT_EQ(cacheVersion, 16);
+        EXPECT_EQ(cacheVersion, 17);
         stream.seekg(0);
         auto deserializedCount = Babylon::Plugins::ShaderCache::Load(stream);
         EXPECT_EQ(deserializedCount, shaderCount);
