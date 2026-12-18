@@ -7,6 +7,7 @@ namespace Babylon
         // Implementation of the XRSession interface: https://immersive-web.github.io/webxr/#xrsession-interface
         class XRSession : public Napi::ObjectWrap<XRSession>
         {
+            friend struct NativeXrImplTestAccess;
             static constexpr auto JS_CLASS_NAME = "XRSession";
             static constexpr auto JS_EVENT_NAME_END = "end";
             static constexpr auto JS_EVENT_NAME_INPUT_SOURCES_CHANGE = "inputsourceschange";
@@ -44,7 +45,14 @@ namespace Babylon
             Plugins::XRFrame& m_xrFrame;
             uint32_t m_timestamp{ 0 };
 
-            std::vector<std::pair<std::string, Napi::FunctionReference>> m_eventNamesAndCallbacks{};
+            struct EventListener
+            {
+                std::string EventName{};
+                Napi::FunctionReference Callback{};
+                bool Removed{false};
+            };
+
+            std::vector<std::shared_ptr<EventListener>> m_eventListeners{};
 
             Napi::Reference<Napi::Array> m_jsInputSources{};
             std::map<xr::System::Session::Frame::InputSource::Identifier, Napi::ObjectReference> m_idToInputSource{};
@@ -61,23 +69,31 @@ namespace Babylon
 
             void AddEventListener(const Napi::CallbackInfo& info)
             {
-                m_eventNamesAndCallbacks.emplace_back(
-                    info[0].As<Napi::String>().Utf8Value(),
-                    Napi::Persistent(info[1].As<Napi::Function>()));
+                auto listener = std::make_shared<EventListener>();
+                listener->EventName = info[0].As<Napi::String>().Utf8Value();
+                listener->Callback = Napi::Persistent(info[1].As<Napi::Function>());
+                m_eventListeners.push_back(std::move(listener));
             }
 
             void RemoveEventListener(const Napi::CallbackInfo& info)
             {
                 auto name = info[0].As<Napi::String>().Utf8Value();
                 auto callback = info[1].As<Napi::Function>();
-                m_eventNamesAndCallbacks.erase(
+                for (const auto& listener : m_eventListeners)
+                {
+                    if (listener->EventName == name && !listener->Callback.IsEmpty() && listener->Callback.Value() == callback)
+                    {
+                        listener->Removed = true;
+                    }
+                }
+                m_eventListeners.erase(
                     std::remove_if(
-                        m_eventNamesAndCallbacks.begin(),
-                        m_eventNamesAndCallbacks.end(),
-                        [&name, &callback](const std::pair<std::string, Napi::FunctionReference>& listener) {
-                            return listener.first == name && listener.second.Value() == callback;
+                        m_eventListeners.begin(),
+                        m_eventListeners.end(),
+                        [](const std::shared_ptr<EventListener>& listener) {
+                            return listener->Removed;
                         }),
-                    m_eventNamesAndCallbacks.end());
+                    m_eventListeners.end());
             }
 
             Napi::Value RequestReferenceSpace(const Napi::CallbackInfo& info)
@@ -86,6 +102,13 @@ namespace Babylon
                 deferred.Resolve(XRReferenceSpace::New(info));
                 return deferred.Promise();
             }
+
+            bool IsEnded() const
+            {
+                return !m_endPromise.IsEmpty();
+            }
+
+            void DispatchEventListeners(Napi::Env env, const std::string& eventName, const std::vector<Napi::Value>& args);
 
             Napi::Value UpdateRenderState(const Napi::CallbackInfo& info);
 
