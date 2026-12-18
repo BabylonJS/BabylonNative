@@ -119,6 +119,8 @@ else()
     find_package(OpenGL REQUIRED)
     find_package(X11 REQUIRED)
     find_package(CURL REQUIRED)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(LIBSOUP REQUIRED IMPORTED_TARGET libsoup-3.0)
     find_library(JAVASCRIPTCORE_LIBRARY NAMES javascriptcoregtk-4.1 REQUIRED)
     find_library(GLIB_LIBRARY NAMES glib-2.0 REQUIRED)
 
@@ -134,6 +136,7 @@ else()
         OpenGL::GLX
         X11::X11
         CURL::libcurl
+        PkgConfig::LIBSOUP
         wayland-egl
         rt
         dl)

@@ -422,9 +422,12 @@ Install the build and headless-test dependencies:
 ```bash
 sudo apt-get update
 sudo apt-get install -y \
-    libjavascriptcoregtk-4.1-dev libgl1-mesa-dev libcurl4-openssl-dev \
+    libjavascriptcoregtk-4.1-dev libgl1-mesa-dev libcurl4-openssl-dev libsoup-3.0-dev \
     libwayland-dev clang g++ cmake ninja-build xvfb xauth
 ```
+
+Linux embedders that link the installed static archives directly must also add the
+libsoup 3 linker flags, for example with `pkg-config --libs libsoup-3.0`.
 
 ### JavaScriptCore
 

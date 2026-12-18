@@ -51,11 +51,14 @@ elseif(APPLE)
         "Source/WebSocket_Apple_ObjC.h"
         "Source/WebSocket_Apple_ObjC.m")
 elseif(UNIX)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(LIBSOUP REQUIRED IMPORTED_TARGET libsoup-3.0)
     set(ADDITIONAL_SOURCES
         "Source/UrlRequest_Unix.cpp"
         "Source/WebSocket_Unix.cpp")
     set(ADDITIONAL_LIBRARIES
-        PRIVATE curl)
+        PRIVATE curl
+        PRIVATE PkgConfig::LIBSOUP)
 elseif(WIN32)
     set(ADDITIONAL_SOURCES
         "Source/UrlRequest_Windows_Shared.h"
