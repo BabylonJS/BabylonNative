@@ -7,6 +7,56 @@
 #include <string>
 #include <string_view>
 
+TEST(NodeApi, ObjectDeleteReturnsResultAndRemovesProperty)
+{
+    Babylon::AppRuntime runtime{};
+    std::promise<std::array<bool, 10>> result;
+
+    runtime.Dispatch([&result](Napi::Env env) {
+        std::array<bool, 10> passed{};
+        try
+        {
+            constexpr const char* ObjectScript = R"(
+                (() => {
+                    const object = { byCString: 1, byString: 2 };
+                    Object.defineProperty(object, "fixed", { value: 4, configurable: false });
+                    return object;
+                })()
+            )";
+            auto object = Napi::Eval(env, ObjectScript, "").As<Napi::Object>();
+            auto array = Napi::Array::New(env, 1);
+            array.Set(uint32_t{0}, 42);
+
+            passed[0] = object.Delete("byCString");
+            passed[1] = !object.Has("byCString");
+            passed[2] = object.Delete(std::string{"byString"});
+            passed[3] = !object.Has("byString");
+            passed[4] = object.Delete("missing");
+            passed[5] = !object.Has("missing");
+            passed[6] = !object.Delete("fixed");
+            passed[7] = object.Has("fixed");
+            passed[8] = array.Delete(uint32_t{0});
+            passed[9] = array.Get(uint32_t{0}).IsUndefined();
+        }
+        catch (...)
+        {
+        }
+        result.set_value(passed);
+    });
+
+    const auto passed{result.get_future().get()};
+    EXPECT_TRUE(passed[0]);
+    EXPECT_TRUE(passed[1]);
+    EXPECT_TRUE(passed[2]);
+    EXPECT_TRUE(passed[3]);
+    EXPECT_TRUE(passed[4]);
+    EXPECT_TRUE(passed[5]);
+    EXPECT_TRUE(passed[6]);
+    EXPECT_TRUE(passed[7]);
+    EXPECT_TRUE(passed[8]);
+    EXPECT_TRUE(passed[9]);
+}
+
 #if defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
 TEST(NodeApi, ThrownHostErrorClearsPendingException)
 {

@@ -49,3 +49,20 @@ jobs:
         run: |
           .\TestInstallEmbedding.exe || exit /b 1
           .\TestInstall.exe || exit /b 1
+
+      - name: Summarize install coverage
+        if: always()
+        shell: pwsh
+        run: |
+          @(
+            '### Install validation coverage'
+            ''
+            '| Setting | Coverage |'
+            '| --- | --- |'
+            '| Generator | Visual Studio 17 2022 |'
+            '| Build configuration | RelWithDebInfo |'
+            '| JavaScript engine | Chakra |'
+            '| Graphics API | D3D11 |'
+            '| Consumer targets configured to build | TestInstall, TestInstallEmbedding |'
+            '| Consumer targets configured to run | TestInstall, TestInstallEmbedding |'
+          ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY
