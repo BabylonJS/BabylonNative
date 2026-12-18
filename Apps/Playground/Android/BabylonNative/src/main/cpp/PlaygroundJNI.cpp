@@ -3,10 +3,9 @@
 // CMakeLists), so there's a single copy of Babylon::Embedding across
 // the process — avoids cross-library handle-passing UB.
 //
-// Sole purpose: surface Apps/Playground/Shared/{CommandLine,PlaygroundScripts}
+// Surfaces Apps/Playground/Shared/{CommandLine,PlaygroundScripts}
 // to Java so the command-line options and bootstrap script list stay in one
 // place, shared with the other Playground hosts.
-
 #include <Babylon/Embedding/Runtime.h>
 #include <Babylon/Embedding/Android/RuntimeHandle.h>
 
@@ -15,6 +14,7 @@
 
 #include <android/log.h>
 #include <jni.h>
+#include <napi/napi.h>
 
 #include <sstream>
 #include <string>
@@ -152,6 +152,11 @@ Java_com_android_babylonnative_playground_PlaygroundActivity_loadBootstrapScript
     // completes engine init on the JS thread.
     Playground::LoadBootstrapScripts(*runtime);
 
+    if (g_options.Performance && g_options.Scripts.empty())
+    {
+        g_options.Scripts.emplace_back("app:///Scripts/performance_native.js");
+    }
+
     jobjectArray scripts = env->NewObjectArray(static_cast<jsize>(g_options.Scripts.size()), stringClass, nullptr);
     for (size_t i = 0; i < g_options.Scripts.size(); ++i)
     {
@@ -161,5 +166,41 @@ Java_com_android_babylonnative_playground_PlaygroundActivity_loadBootstrapScript
     }
     return scripts;
 }
+
+// Compiled in every build because BabylonView.setRenderSize, which calls it, is public.
+JNIEXPORT void JNICALL
+Java_com_library_babylonnative_BabylonView_resizeTestSurface(
+    JNIEnv*, jclass, jlong viewHandle, jint width, jint height)
+{
+    auto* view = Babylon::Embedding::Android::ViewFromHandle(viewHandle);
+    if (view == nullptr)
+    {
+        return;
+    }
+    view->Resize(static_cast<uint32_t>(width),
+        static_cast<uint32_t>(height),
+        Babylon::Embedding::CoordinateUnits::Logical);
+}
+
+#if BABYLON_NATIVE_PLAYGROUND_MOBILE_TESTS
+JNIEXPORT void JNICALL
+Java_com_android_babylonnative_playground_PlaygroundActivity_loadMobileTestScripts(
+    JNIEnv* env, jclass, jlong runtimeHandle, jstring endpoint)
+{
+    auto* runtime = Babylon::Embedding::Android::RuntimeFromHandle(runtimeHandle);
+    const char* value = env->GetStringUTFChars(endpoint, nullptr);
+    if (value == nullptr)
+    {
+        return;
+    }
+    const std::string url{value};
+    env->ReleaseStringUTFChars(endpoint, value);
+    runtime->RunOnJsThread([url](Napi::Env jsEnv) {
+        jsEnv.Global().Set("__mobilePlaywrightUrl", url);
+    },
+        true);
+    runtime->LoadScript("app:///Scripts/mobilePlaywright.js");
+}
+#endif
 
 } // extern "C"

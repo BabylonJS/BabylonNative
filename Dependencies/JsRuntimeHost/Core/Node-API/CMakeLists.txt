@@ -88,6 +88,7 @@ if(NAPI_BUILD_ABI)
 
             set(LINK_LIBRARIES ${LINK_LIBRARIES}
                 PUBLIC "${JSC_ANDROID_DIR}/jni/${ANDROID_ABI}/libjsc.so")
+            set(NAPI_ANDROID_RUNTIME_LIBRARY "${JSC_ANDROID_DIR}/jni/${ANDROID_ABI}/libjsc.so")
         elseif(APPLE)
             find_library(JAVASCRIPTCORE_LIBRARY JavaScriptCore)
             set(LINK_LIBRARIES ${LINK_LIBRARIES}
@@ -118,6 +119,7 @@ if(NAPI_BUILD_ABI)
 
             set(LINK_LIBRARIES ${LINK_LIBRARIES}
                 PUBLIC "${V8_ANDROID_DIR}/jni/${ANDROID_ABI}/libv8android.so")
+            set(NAPI_ANDROID_RUNTIME_LIBRARY "${V8_ANDROID_DIR}/jni/${ANDROID_ABI}/libv8android.so")
         elseif(WIN32)
             set_cpu_platform_arch()
             set(V8_VERSION "11.9.169.4")
@@ -278,6 +280,9 @@ endif()
 
 target_include_directories(napi ${INCLUDE_DIRECTORIES})
 target_link_libraries(napi ${LINK_LIBRARIES})
+if(NAPI_ANDROID_RUNTIME_LIBRARY)
+    set_property(TARGET napi PROPERTY BABYLON_NATIVE_RUNTIME_LIBRARY "${NAPI_ANDROID_RUNTIME_LIBRARY}")
+endif()
 
 if(NAPI_JAVASCRIPT_ENGINE STREQUAL "Hermes")
     # Apply Hermes-specific warning suppressions ONLY to env_hermes.cc so

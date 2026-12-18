@@ -16,9 +16,27 @@ namespace Babylon::Plugins
         auto mediaStreamObject{Napi::Persistent(GetConstructor(env).New({}))};
         auto mediaStream{MediaStream::Unwrap(mediaStreamObject.Value())};
 
-        return mediaStream->ApplyInitialConstraintsAsync(constraints).then(mediaStream->m_runtimeScheduler, arcana::cancellation::none(), [mediaStreamObject{std::move(mediaStreamObject)}]() {
-            return mediaStreamObject.Value();
+        arcana::task_completion_source<Napi::Object, std::exception_ptr> completion{};
+        struct JavaScriptState final
+        {
+            Napi::ObjectReference MediaStreamObject;
+        };
+        auto initialConstraintsTask = mediaStream->ApplyInitialConstraintsAsync(constraints);
+        // If the upstream task is abandoned, retain the JavaScript reference rather than release it on the camera thread.
+        auto* jsState = new JavaScriptState{std::move(mediaStreamObject)};
+        initialConstraintsTask.then(arcana::inline_scheduler, arcana::cancellation::none(), [runtimeScheduler{mediaStream->m_runtimeScheduler}, jsState, completion](arcana::expected<void, std::exception_ptr> result) mutable {
+            runtimeScheduler.DispatchWithJavaScriptState(std::unique_ptr<JavaScriptState>{jsState}, [completion, result{std::move(result)}](JavaScriptState& jsState) mutable {
+                if (result.has_error())
+                {
+                    completion.complete(arcana::make_unexpected(result.error()));
+                }
+                else
+                {
+                    completion.complete(jsState.MediaStreamObject.Value());
+                }
+            });
         });
+        return completion.as_task();
     }
 
     Napi::Function MediaStream::GetConstructor(Napi::Env env)
@@ -62,7 +80,8 @@ namespace Babylon::Plugins
         {
             // The cameraDevice should be destroyed on the JS thread as it may need to access main thread resources
             // move ownership of the cameraDevice to a lambda and dispatch it with the runtimeScheduler so the destructor
-            // is called from that thread.
+            // is called from that thread. During runtime teardown the dropped lambda is destroyed synchronously on this
+            // finalizer thread, which has the same camera-device affinity.
             m_runtimeScheduler([cameraDevice = std::move(m_cameraDevice)]() {});
         }
     }
@@ -120,16 +139,39 @@ namespace Babylon::Plugins
         // Create a persistent ref to the constraints object so it isn't destructed during our async work
         auto constraintsRef{Napi::Persistent(constraints)};
 
-        return m_cameraDevice->OpenAsync(bestCamera.value().second).then(m_runtimeScheduler, arcana::cancellation::none(), [this, constraintsRef{std::move(constraintsRef)}](CameraDevice::CameraDimensions cameraDimensions) {
-            this->Width = cameraDimensions.width;
-            this->Height = cameraDimensions.height;
+        arcana::task_completion_source<void, std::exception_ptr> completion{};
+        struct JavaScriptState final
+        {
+            Napi::ObjectReference Constraints;
+        };
+        auto jsState{std::make_unique<JavaScriptState>(JavaScriptState{std::move(constraintsRef)})};
+        m_cameraDevice->OpenAsync(bestCamera.value().second).then(arcana::inline_scheduler, arcana::cancellation::none(), [runtimeScheduler{m_runtimeScheduler}, this, jsState{std::move(jsState)}, completion](arcana::expected<CameraDevice::CameraDimensions, std::exception_ptr> result) mutable {
+            runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [this, completion, result{std::move(result)}](JavaScriptState& jsState) mutable {
+                if (result.has_error())
+                {
+                    completion.complete(arcana::make_unexpected(result.error()));
+                    return;
+                }
 
-            if (!UpdateConstraints(constraintsRef.Value()))
-            {
-                // Setting the constraint to the capability failed
-                throw std::runtime_error{"ConstraintError: Unable to match constraints to a supported camera configuration."};
-            }
+                try
+                {
+                    this->Width = result.value().width;
+                    this->Height = result.value().height;
+
+                    if (!UpdateConstraints(jsState.Constraints.Value()))
+                    {
+                        // Setting the constraint to the capability failed
+                        throw std::runtime_error{"ConstraintError: Unable to match constraints to a supported camera configuration."};
+                    }
+                    completion.complete();
+                }
+                catch (...)
+                {
+                    completion.complete(arcana::make_unexpected(std::current_exception()));
+                }
+            });
         });
+        return completion.as_task();
     }
 
     Napi::Value MediaStream::GetCapabilities(const Napi::CallbackInfo& info)

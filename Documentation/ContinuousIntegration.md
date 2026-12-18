@@ -1,4 +1,5 @@
 This page describes the Continuous Integration (CI) used for BabylonNative.
+[The CI coverage map](CICoverage.md) lists every job by trigger, platform, engine, graphics backend, build configuration, and tests.
 The CI helps improve the quality of code for all platforms and avoid regression by testing the engine against various test scenes. Idealy, there is one test scene for every single feature of babylonjs.
 Validation works by running the engine with a JS script that creates a scene. The rendering is captured and compared with a reference image.
 If the rendered and reference images are too different, the test fails, an error will raise in the CI (failed build) and rendered/error images are stored as an download artefact than can help debug.
@@ -6,16 +7,19 @@ This is done for various platforms when a PR is opened, for nightly build and wh
 To keep PR feedback fast, the slow or runner-scarce jobs run only in Azure nightly pipelines (at the repo root; both can also be queued manually): Hermes builds and the macOS-hosted Android builds run in `nightly.yml`, and the Win32 and macOS sanitizer builds run in `nightly-extended.yml`. Pushing a new commit to a PR cancels that PR's in-flight CI run.
 CI will also take care of code quality: Warnings are treated as error and will break the build. A PR can't be merged if the build fails.
 
-PR and master-push checks run through `.github/workflows/ci.yml`. The Linux,
-Android and Win32 builds use ccache; PR runs restore the cache saved by the latest
-master push, and only master pushes save it. Win32 builds keep the Visual Studio
+PR and master-push checks run through `.github/workflows/ci.yml`. The Linux and
+Win32 builds restore a weekly ccache generation saved by the first master push in
+that week; PR runs only restore it. Android uses ccache within each job, but does
+not persist compiler outputs because cross-run hit rates are too low to justify
+the repository cache quota. Win32 builds keep the Visual Studio
 generator and MSBuild. Following
 [ccache's MSVC guide](https://github.com/ccache/ccache/wiki/MS-Visual-Studio), MSBuild
 runs a copy of `ccache.exe` named `cl.exe` (`CLToolPath`, set through `CMAKE_VS_GLOBALS`)
 with `UseMultiToolTask=true`. Debug info uses `/Z7` (embedded in each object file),
 and precompiled headers are disabled, because ccache can't cache `/Zi` or PCH compiles.
 The Hermes and Android jobs in `nightly.yml` also use ccache, kept with the Azure
-`Cache@2` task and restored from the job's previous run.
+`Cache@2` task and restored from the job's previous run. The macOS Android jobs use a
+versioned ccache binary rather than building Homebrew dependencies on the runner.
 The Android jobs in `ci.yml` also cache Gradle's downloaded dependencies
 (`~/.gradle/caches/modules-2`) with the same policy. The cache reduces how often the jobs
 download from Maven Central and hit its rate limit, but doesn't prevent it: the first run
@@ -23,6 +27,17 @@ after the key changes, an evicted cache, or dependencies missing from a fallback
 download from Maven. The JavaScript engines share one cache, keyed on the Playground and
 JsRuntimeHost test Gradle files and Gradle wrapper properties; the NativeWebGPU job only
 restores it.
+Android CI pins NDK versions that the `ubuntu-24.04` runner image already includes (see the
+image's [Android section](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md#android)):
+29.0.14206865 for the Playground builds and binary size, and 27.3.13750724 for the unit tests,
+which use the image's SDK CMake. The Android jobs in `nightly.yml` use 29.0.14206865 too, which
+the `macOS-26` image also includes. Update the pins when the images change their NDKs. The jobs
+also use the images' Ninja, and install it only if an image no longer has it.
+`.github/scripts/install-android-sdk-packages.sh` checks each pinned package and downloads only
+the missing ones, which the emulator jobs always need (the emulator and its system image aren't
+on the image). Google's servers sometimes return a truncated archive, and neither `sdkmanager`
+nor Gradle retries the download, so the script retries up to three times and checks that each
+package's `source.properties` exists.
 
 `.github/workflows/binary-size.yml` reports how a PR changes three Playground binaries:
 the Win32 x64 D3D11 (Chakra) `RelWithDebInfo` executable, the Android arm64-v8a
@@ -30,12 +45,12 @@ the Win32 x64 D3D11 (Chakra) `RelWithDebInfo` executable, the Android arm64-v8a
 Clang JavaScriptCore OpenGL `RelWithDebInfo` CI build. Each job builds the PR's merge
 base and then its head. The Win32 build is configured like `Win32_x64_D3D11` plus `/MAP`;
 the Android and Linux builds use the same arguments as `Android_Ubuntu_V8` and
-`Ubuntu_Clang_JSC`, respectively. All jobs restore their matching CI ccache, and
-Android also restores the shared Gradle dependency cache, so keep their build settings
-and cache keys in sync with the regular CI jobs. The Android job clears the native
-CMake state before each side so cached option values from the base cannot affect the
-head; the Linux job reconfigures from a fresh CMake cache. Compiler outputs remain
-available to ccache, and the head builds incrementally from the base build tree.
+`Ubuntu_Clang_JSC`, respectively. The Win32 and Linux jobs restore their matching
+CI ccache, while Android restores the shared Gradle dependency cache, so keep their
+build settings and cache keys in sync with the regular CI jobs. The Android job clears
+the native CMake state before each side so cached option values from the base cannot
+affect the head; the Linux job reconfigures from a fresh CMake cache. Compiler outputs
+remain available to ccache, and the head builds incrementally from the base build tree.
 
 `.github/scripts/binary-size.ps1` compares PE or ELF file and section sizes. Win32
 linker maps attribute changes to static libraries and symbols. Android and Linux keep
@@ -43,16 +58,32 @@ an unstripped copy outside the report for symbol attribution. Android reports th
 stripped size from the release APK; Linux reports a stripped CI build and uses GNU
 binutils, while Android uses the NDK's LLVM tools. Reports go to each job summary and
 to the `binary-size`, `binary-size-android-arm64` and `binary-size-linux-x64`
-artifacts. A change of 1% or 64 KiB gets a notice; growth or shrinkage of 5% or 1 MiB
-gets a warning. The check is advisory and never fails because of a size change. The
-Win32 and Linux CI
-configurations turn on `BX_CONFIG_DEBUG` and `BABYLON_DEBUG_TRACE`, so read their
-deltas rather than the absolute sizes. The Win32 and Android jobs can also be run
-manually (`workflow_dispatch`) to compare any two commits; Linux runs only for pull
-requests. `.github/scripts/test-binary-size-elf.ps1` builds a tiny changed-symbol
-fixture with the NDK compiler and verifies that case-distinct ELF symbol labels remain
-separate in the rendered report. `.github/scripts/test-binary-size-linux.ps1` verifies
-extensionless ELF reporting with GNU binutils and runs in the Linux size job.
+artifacts. After a
+pull-request run completes, `.github/workflows/binary-size-comment.yml` renders every
+`binary-size*` report artifact into one sticky pull-request comment. A change of 1% or
+64 KiB gets a notice; growth or shrinkage of 5% or 1 MiB gets a warning. The check is
+advisory and never fails because of a size change. The Win32 and Linux CI configurations
+turn on `BX_CONFIG_DEBUG` and `BABYLON_DEBUG_TRACE`, so read their deltas rather than
+the absolute sizes. The Win32 and Android jobs can also be run manually
+(`workflow_dispatch`) to compare any two commits; Linux runs only for pull requests,
+and manual runs do not post pull-request comments.
+
+The comment workflow has `pull-requests: write`, but never checks out or executes pull
+request code. It loads its dependency-free renderer from the trusted commit containing
+the workflow, derives the pull request from the completed run's head SHA through the
+GitHub API, and accepts only a unique open pull request still at that SHA. Report
+archives and JSON are untrusted: the renderer limits their count and compressed and
+expanded sizes, validates the JSON shape, recomputes deltas and thresholds, escapes
+Markdown, and caps the final comment. Only the pull-request comment permission is
+writable; artifact and trusted-script access are read-only.
+
+`.github/scripts/test-binary-size-elf.ps1` builds a tiny changed-symbol fixture with
+the NDK compiler and verifies that case-distinct ELF symbol labels remain separate in
+the rendered report. `.github/scripts/test-binary-size-linux.ps1` verifies
+extensionless ELF reporting with GNU binutils and runs in the Linux size job. The
+unprivileged Binary Size workflow also runs
+`node .github/scripts/test-binary-size-comment.mjs` to test the privileged comment
+renderer's validation, ZIP handling, escaping, and output limits.
 
 Hermes jobs free disk space before building by removing unused hosted-runner
 toolchains through `.github/scripts/free-disk-space.ps1`. This applies to
@@ -69,7 +100,8 @@ the Babylon.js preview download and publishes packaged binaries.
 
 The nightly pipeline's downloadable binaries remain the existing Win32 x64
 `RelWithDebInfo` Playground and UnitTests packages, with their existing artifact
-names and contents.
+names and contents. The packaging job pins `windows-2022` to match its Visual Studio
+2022 generator.
 The `Nightly` job doesn't wait for the other jobs in the pipeline. It publishes
 packages after its own build and packaged validation/unit tests succeed.
 Babylon.js downloads these packages only from fully succeeded runs, so a failure
@@ -89,6 +121,9 @@ the visual validation tests then run in parallel jobs (4 by default, set by the
 rendered pictures on success or failure, and error pictures, crash dumps and
 associated binaries on failure, with the job number appended to the artifact name.
 The macOS sanitizer job retains its UnitTests core-dump upload on failure.
+It compiles only bgfx's `NS::String::utf8String` wrapper without UBSan alignment
+instrumentation because Objective-C tagged strings intentionally don't satisfy the wrapper
+type's C++ alignment; other alignment reports remain fatal.
 On Linux, `Linux_UnitTests_Sanitizers` runs UnitTests under AddressSanitizer and
 UndefinedBehaviorSanitizer with JavaScriptCore, and `Linux_UnitTests_ThreadSanitizer`
 runs them under ThreadSanitizer with QuickJS, both with OpenGL on Mesa's software
@@ -102,9 +137,44 @@ garbage collection deadlocks intermittently under TSan.
 LeakSanitizer check by creating, rendering and disposing the same representative scene
 repeatedly in one process on a shared engine. After warm-up, every cycle must return bgfx's
 live buffer, framebuffer, program, shader, texture, uniform and vertex-layout counts, plus
-bgfx's texture and render-target memory estimates, to the same baseline. These counters cover
-resources tracked by bgfx; they do not measure the JavaScript heap, general native heap
-allocations or allocations retained internally by a graphics driver.
+bgfx's texture and render-target memory estimates, to the same baseline.
+
+The test also writes advisory `[memory snapshot]` records at five lifecycle points: when this test
+starts, before it creates the graphics device and JavaScript runtime; after the representative
+scene renders; after that scene is disposed and bgfx's deferred destruction frames have elapsed;
+after the engine and JavaScript runtime shut down while the graphics device is still available for
+bgfx accounting; and after the graphics device shuts down. In a full `UnitTests` run, the
+test-startup record can include allocator and driver caches left by earlier tests. Run this case
+alone in a fresh process when comparing startup measurements. These values are observations rather
+than pass/fail thresholds because garbage collection, allocator caches, shared pages and graphics
+driver behavior can change process memory without indicating a leak.
+
+Each snapshot separates the following sources:
+
+- **Process memory:** Win32 reports the process working set and private usage from
+  `GetProcessMemoryInfo`. Linux reports `VmRSS` from `/proc/self/status` and private clean plus
+  private dirty mappings from `/proc/self/smaps_rollup`. macOS reports resident size and physical
+  footprint from `task_info(TASK_VM_INFO)`; macOS does not expose a directly equivalent private
+  byte count through that API. RSS includes shared resident pages, Windows private usage includes
+  committed private pages whether resident or not, Linux private mappings exclude shared mappings,
+  and macOS physical footprint uses the operating system's compressed/shared accounting. None of
+  these values includes device-local graphics memory that is not mapped into the process.
+- **JavaScript heap:** Hermes snapshots record the numeric heap, allocation and external-memory
+  fields exposed by `HermesInternal.getInstrumentedStats()`. A compatible
+  `performance.memory` object is also recorded when an engine supplies one. Chakra, JavaScriptCore,
+  QuickJS and the embedded V8 configuration normally report this source as unavailable because
+  Node-API has no standard heap-statistics API. External-memory fields cover only memory that the
+  engine knows has been attached to JavaScript values, not every native allocation reachable from
+  JavaScript.
+- **bgfx:** live resource counts and bgfx's texture/render-target byte estimates cover objects
+  tracked by bgfx. They are unavailable in the test-startup and final-shutdown records, where
+  no graphics device exists. They exclude Babylon Native CPU allocations, JavaScript heap storage,
+  allocator bookkeeping and caches, and graphics-driver allocations that bgfx does not report.
+
+The test-startup, runtime-shutdown and final-shutdown records intentionally report the
+JavaScript heap as unavailable because the JavaScript runtime does not exist at those points.
+Compare snapshots from repeated runs made with the same backend, JavaScript engine and build
+configuration; the metrics are not interchangeable across platforms or configurations.
 
 CI validation is composed of 3 main parts:
 - The test datas

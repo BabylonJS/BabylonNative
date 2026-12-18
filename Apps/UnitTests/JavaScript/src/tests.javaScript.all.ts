@@ -1388,6 +1388,47 @@ describe("Canvas2D", function () {
     expect(ctx.fillStyle).to.not.equal("#ff0000");
   });
 
+  it("converts CanvasGradient color-stop arguments and reports spec errors", function () {
+    const resource = createCanvas(64, 64);
+    try {
+      const gradient = resource.context.createLinearGradient(0, 0, 64, 64);
+      const expectErrorName = (callback: () => void, name: string) => {
+        let error: any;
+        try {
+          callback();
+        } catch (caught) {
+          error = caught;
+        }
+        expect(error, `expected ${name}`).to.not.equal(undefined);
+        expect(error.name).to.equal(name);
+      };
+
+      expectErrorName(function () { (gradient.addColorStop as any)(); }, "TypeError");
+      expectErrorName(function () { (gradient.addColorStop as any)(0.5); }, "TypeError");
+      expectErrorName(function () { (gradient.addColorStop as any)({}, "red"); }, "TypeError");
+
+      expect(function () { (gradient.addColorStop as any)("0.5", "red"); }).to.not.throw();
+      expect(function () {
+        (gradient.addColorStop as any)({ valueOf: function () { return 0.25; } }, { toString: function () { return "blue"; } });
+      }).to.not.throw();
+
+      for (const offset of [-Infinity, Infinity, NaN]) {
+        expectErrorName(function () { gradient.addColorStop(offset, "red"); }, "TypeError");
+      }
+      for (const offset of [-0.01, -Number.MIN_VALUE, 1.0000000000000002, 1.01]) {
+        expectErrorName(function () { gradient.addColorStop(offset, "red"); }, "IndexSizeError");
+      }
+
+      // Rejected stops must not leave the native gradient unusable.
+      gradient.addColorStop(0, "red");
+      gradient.addColorStop(1, "blue");
+      resource.context.fillStyle = gradient;
+      expect(function () { resource.context.fillRect(0, 0, 64, 64); }).to.not.throw();
+    } finally {
+      disposeCanvas(resource);
+    }
+  });
+
   it("accepts a CanvasGradient as strokeStyle", function () {
     // strokeStyle used to be string-only and threw "A string was expected",
     // which broke every GUI control that strokes with a gradient (Line, Button border).
@@ -2606,6 +2647,33 @@ describe("NativeEncoding", function () {
       _native.EncodeImageAsync(pixelData, 1, 1, "image/png", false)
     ));
     await Promise.all(results.map(b => expectValidPNG(b)));
+  });
+
+  it("should reject if Blob construction fails", async function () {
+    this.timeout(10000);
+    const global: any = Function("return this")();
+    const originalBlob = global.Blob;
+    class ThrowingBlob {
+      constructor() {
+        throw new Error("Blob construction failed");
+      }
+    }
+
+    global.Blob = ThrowingBlob;
+    try {
+      const pixelData = new Uint8Array(4).fill(255);
+      let rejection: unknown;
+      try {
+        await _native.EncodeImageAsync(pixelData, 1, 1, "image/png", false);
+      } catch (error) {
+        rejection = error;
+      }
+
+      expect(rejection).to.be.instanceOf(Error);
+      expect((rejection as Error).message).to.contain("Blob construction failed");
+    } finally {
+      global.Blob = originalBlob;
+    }
   });
 });
 

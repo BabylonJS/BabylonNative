@@ -11,6 +11,8 @@
 #include <arcana/threading/task.h>
 #include <arcana/threading/task_schedulers.h>
 
+#include <exception>
+
 namespace Babylon::Plugins
 {
     namespace
@@ -58,37 +60,50 @@ namespace Babylon::Plugins
                 return deferred.Promise();
             }
 
-            auto runtimeScheduler{std::make_shared<JsRuntimeScheduler>(JsRuntime::GetFromJavaScript(env))};
+            JsRuntimeScheduler runtimeScheduler{JsRuntime::GetFromJavaScript(env)};
             auto start = static_cast<std::byte*>(buffer.ArrayBuffer().Data()) + buffer.ByteOffset();
             auto pixelData{std::vector<std::byte>(start, start + buffer.ByteLength())};
+            struct JavaScriptState final
+            {
+                Napi::Promise::Deferred Deferred;
+                Napi::Env Env;
+            };
+            auto jsState{std::make_unique<JavaScriptState>(JavaScriptState{deferred, env})};
 
             arcana::make_task(arcana::threadpool_scheduler, arcana::cancellation_source::none(),
                 [pixelData{std::move(pixelData)}, width, height, invertY]() {
                     return EncodePNG(pixelData, width, height, invertY);
                 })
-                .then(*runtimeScheduler, arcana::cancellation_source::none(),
-                    [runtimeScheduler, deferred, env](const arcana::expected<std::shared_ptr<std::vector<std::byte>>, std::exception_ptr>& result) {
-                        // TODO: Crash risk on JS teardown - this async work isn't tied to any JS object lifetime,
-                        // unlike other plugins that cancel / clean up pending work in their destructors.
-                        if (result.has_error())
-                        {
-                            deferred.Reject(Napi::Error::New(env, result.error()).Value());
-                            return;
-                        }
+                .then(arcana::inline_scheduler, arcana::cancellation_source::none(),
+                    [runtimeScheduler{std::move(runtimeScheduler)}, jsState{std::move(jsState)}](arcana::expected<std::shared_ptr<std::vector<std::byte>>, std::exception_ptr> result) mutable {
+                        runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [result{std::move(result)}](JavaScriptState& jsState) mutable {
+                            if (result.has_error())
+                            {
+                                jsState.Deferred.Reject(Napi::Error::New(jsState.Env, result.error()).Value());
+                                return;
+                            }
 
-                        auto& imageData = result.value();
-                        auto arrayBuffer{Napi::ArrayBuffer::New(env, imageData->data(), imageData->size(), [imageData](Napi::Env, void*) {})};
+                            try
+                            {
+                                auto& imageData = result.value();
+                                auto arrayBuffer{Napi::ArrayBuffer::New(jsState.Env, imageData->data(), imageData->size(), [imageData](Napi::Env, void*) {})};
 
-                        auto blobCtor = env.Global().Get("Blob").As<Napi::Function>();
-                        auto blobParts = Napi::Array::New(env, 1);
-                        blobParts.Set(uint32_t{0}, arrayBuffer);
+                                auto blobCtor = jsState.Env.Global().Get("Blob").As<Napi::Function>();
+                                auto blobParts = Napi::Array::New(jsState.Env, 1);
+                                blobParts.Set(uint32_t{0}, arrayBuffer);
 
-                        auto options = Napi::Object::New(env);
-                        options.Set("type", Napi::String::New(env, "image/png"));
+                                auto options = Napi::Object::New(jsState.Env);
+                                options.Set("type", Napi::String::New(jsState.Env, "image/png"));
 
-                        auto blob = blobCtor.New({blobParts, options});
+                                auto blob = blobCtor.New({blobParts, options});
 
-                        deferred.Resolve(blob);
+                                jsState.Deferred.Resolve(blob);
+                            }
+                            catch (...)
+                            {
+                                jsState.Deferred.Reject(Napi::Error::New(jsState.Env, std::current_exception()).Value());
+                            }
+                        });
                     });
 
             return deferred.Promise();

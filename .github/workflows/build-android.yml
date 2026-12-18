@@ -15,7 +15,7 @@ on:
         default: false
 
 env:
-  NDK_VERSION: '28.2.13676358'
+  NDK_VERSION: '29.0.14206865'
   # Absorb transient npm registry / CDN flakes during `npm install` in Apps/CMakeLists.txt.
   # npm's default fetch-retries is 2; bump to 5 (npm's own exponential backoff handles spacing).
   npm_config_fetch_retries: '5'
@@ -26,6 +26,13 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
+
+      - name: Initialize build metrics
+        shell: pwsh
+        continue-on-error: true
+        env:
+          METRICS_JOB_NAME: Android-${{ runner.os }}-${{ inputs.js-engine }}
+        run: ./.github/scripts/build-metrics.ps1 Initialize -JobName "$env:METRICS_JOB_NAME"
 
       - name: Free disk space
         if: inputs.js-engine == 'Hermes'
@@ -40,10 +47,13 @@ jobs:
       - name: Install Ninja (Hermes host-compiler bootstrap)
         if: inputs.js-engine == 'Hermes'
         run: |
-          if [ "${{ runner.os }}" = "Linux" ]; then
+          # The runner images include Ninja; install it only if an image update drops it.
+          if command -v ninja >/dev/null 2>&1; then
+            ninja --version
+          elif [ "${{ runner.os }}" = "Linux" ]; then
             sudo apt-get update
             sudo apt-get install -y ninja-build
-          elif [ "${{ runner.os }}" = "macOS" ] && ! command -v ninja >/dev/null 2>&1; then
+          elif [ "${{ runner.os }}" = "macOS" ]; then
             brew install ninja
           fi
 
@@ -56,22 +66,11 @@ jobs:
             brew install ccache
           fi
 
-      # Compiler cache. PRs only restore (they can read the cache saved by master pushes);
-      # only master pushes save, so PR runs don't churn the repository cache quota.
-      - name: Restore ccache
-        id: ccache
-        uses: actions/cache/restore@v5
-        with:
-          path: ${{ github.workspace }}/.ccache
-          key: ccache-android-${{ runner.os }}-${{ inputs.js-engine }}-${{ github.sha }}
-          restore-keys: |
-            ccache-android-${{ runner.os }}-${{ inputs.js-engine }}-
-
       # Gradle dependency cache (Android Gradle plugin and Maven artifacts), to reduce how often
       # the build downloads from Maven Central and hits its rate limit (#2183). Dependencies don't
       # depend on the JavaScript engine, so all Android jobs share one cache. The key includes the
-      # wrapper properties, since a Gradle upgrade can change the cache's metadata format. Same
-      # policy as ccache: PRs only restore.
+      # wrapper properties, since a Gradle upgrade can change the cache's metadata format. PRs only
+      # restore; only master pushes save.
       - name: Restore Gradle dependencies
         id: gradle-cache
         uses: actions/cache/restore@v5
@@ -81,7 +80,26 @@ jobs:
           restore-keys: |
             gradle-android-${{ runner.os }}-
 
+      # NDK_VERSION is preinstalled on the runner image. If an image update drops it, install it here,
+      # with retries, rather than letting Gradle download it without retrying.
+      - name: Check Android NDK
+        run: bash .github/scripts/install-android-sdk-packages.sh "ndk;${{ env.NDK_VERSION }}"
+
+      - name: Reset compiler cache metrics
+        shell: pwsh
+        continue-on-error: true
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+        run: ./.github/scripts/build-metrics.ps1 ResetCache
+
+      - name: Start build metrics
+        id: build-metrics-start
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Start -Phase Build
+
       - name: Build Playground ${{ inputs.js-engine }}
+        id: build-playground
         if: ${{ !inputs.nativewebgpu }}
         working-directory: Apps/Playground/Android
         env:
@@ -92,7 +110,6 @@ jobs:
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: |
-          ccache --zero-stats
           chmod +x gradlew
           ./gradlew assembleRelease \
             -PjsEngine=${{ inputs.js-engine }} \
@@ -101,15 +118,21 @@ jobs:
             -PBABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON \
             -PBABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON \
             -PSANITIZERS=OFF
-          ccache --show-stats
 
       # NativeWebGPU (WebGPU/Dawn, Vulkan backend) build. The Android app native
       # lib has no Dawn code path, so build only the NativeWebGPU plugin target (via the -PNativeWebGPU
       # gradle property, which also restricts the CMake `targets`) to validate it
       # compiles/links; the full APK is not assembled.
       - name: Build NativeWebGPU ${{ inputs.js-engine }}
+        id: build-nativewebgpu
         if: ${{ inputs.nativewebgpu }}
         working-directory: Apps/Playground/Android
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_MAXSIZE: 500M
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: |
           chmod +x gradlew
           ./gradlew :BabylonNative:externalNativeBuildRelease \
@@ -118,19 +141,58 @@ jobs:
             -PNDK_VERSION=${{ env.NDK_VERSION }} \
             -PSANITIZERS=OFF \
             -PNativeWebGPU=ON
+
+      - name: Stop build metrics
+        if: ${{ always() && steps.build-metrics-start.outcome == 'success' }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Stop -Phase Build
+
+      - name: Start unit-test artifact metrics
+        id: artifact-metrics-start
+        if: ${{ !cancelled() && ((inputs.nativewebgpu && steps.build-nativewebgpu.outcome == 'success') || (!inputs.nativewebgpu && steps.build-playground.outcome == 'success')) }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Start -Phase Artifacts
+
       - name: Build unit-test artifacts
+        id: build-unit-test-artifacts
+        if: ${{ !cancelled() && ((inputs.nativewebgpu && steps.build-nativewebgpu.outcome == 'success') || (!inputs.nativewebgpu && steps.build-playground.outcome == 'success')) }}
         uses: ./.github/actions/build-mobile-tests
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_MAXSIZE: 500M
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
         with:
           component: JsRuntimeHost
           platform: Android
           js-engine: ${{ inputs.js-engine }}
 
-      - name: Save ccache
-        if: ${{ github.event_name == 'push' && success() }}
-        uses: actions/cache/save@v5
+      - name: Stop unit-test artifact metrics
+        if: ${{ always() && steps.artifact-metrics-start.outcome == 'success' }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Stop -Phase Artifacts
+
+      - name: Report build metrics
+        if: ${{ always() }}
+        shell: pwsh
+        continue-on-error: true
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+        run: ./.github/scripts/build-metrics.ps1 Finalize -BuildDirectory Build/Android -PhaseProfile Android
+
+      - name: Upload build metrics
+        if: ${{ always() && hashFiles('build-metrics.json') != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
         with:
-          path: ${{ github.workspace }}/.ccache
-          key: ${{ steps.ccache.outputs.cache-primary-key }}
+          name: build-metrics-Android-${{ runner.os }}-${{ inputs.js-engine }}-${{ inputs.nativewebgpu && 'NativeWebGPU' || 'NativeEngine' }}
+          path: build-metrics.json
+          if-no-files-found: error
+          retention-days: 7
 
       # The NativeWebGPU job resolves only the native plugin's dependencies, so it doesn't save.
       # Gradle's lock and GC files aren't cached, as Gradle's caching guidance recommends.

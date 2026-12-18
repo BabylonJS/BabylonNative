@@ -9,6 +9,10 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v5
+      - name: Initialize build metrics
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Initialize -JobName Android-runtime-tests
       - uses: actions/download-artifact@v7
         with:
           pattern: UnitTests-Android-JsRuntimeHost-*
@@ -18,8 +22,7 @@ jobs:
       - name: Identify emulator image
         id: emulator-image
         run: |
-          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
-          sdkmanager --install emulator 'system-images;android-33;google_apis;x86_64'
+          bash .github/scripts/install-android-sdk-packages.sh emulator 'system-images;android-33;google_apis;x86_64'
           revision=$(cat "$ANDROID_HOME/emulator/source.properties" \
             "$ANDROID_HOME/system-images/android-33/google_apis/x86_64/source.properties" \
             | sha256sum | cut -d ' ' -f 1)
@@ -33,8 +36,10 @@ jobs:
             ~/.android/avd/babylon-native-tests.avd
             ~/.android/avd/babylon-native-tests.ini
           key: android-avd-${{ runner.os }}-${{ runner.arch }}-${{ steps.emulator-image.outputs.image-os }}-33-google_apis-x86_64-${{ steps.emulator-image.outputs.revision }}-${{ hashFiles('.github/workflows/test-android.yml') }}
+          restore-keys: |
+            android-avd-${{ runner.os }}-${{ runner.arch }}-${{ steps.emulator-image.outputs.image-os }}-33-google_apis-x86_64-${{ steps.emulator-image.outputs.revision }}
       - name: Generate clean emulator snapshot
-        if: steps.avd-cache.outputs.cache-hit != 'true'
+        if: steps.avd-cache.outputs.cache-matched-key == ''
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 33
@@ -47,13 +52,18 @@ jobs:
       - name: Wait for snapshot shutdown
         run: timeout 60s bash -c 'while pgrep -f "[q]emu-system.*-avd babylon-native-tests" > /dev/null; do sleep 1; done'
       - name: Save clean emulator snapshot
-        if: steps.avd-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && steps.avd-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v5
         with:
           path: |
             ~/.android/avd/babylon-native-tests.avd
             ~/.android/avd/babylon-native-tests.ini
           key: ${{ steps.avd-cache.outputs.cache-primary-key }}
+      - name: Start test metrics
+        id: test-metrics-start
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Start -Phase Test
       - name: Install and run all Android test artifacts sequentially
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -64,6 +74,25 @@ jobs:
           force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -no-boot-anim -no-audio -gpu swiftshader_indirect
           script: bash .github/scripts/run-android-runtime-tests.sh test-artifacts JavaScriptCore V8 QuickJS
+      - name: Stop test metrics
+        if: ${{ always() && steps.test-metrics-start.outcome == 'success' }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Stop -Phase Test
+      - name: Report build metrics
+        if: ${{ always() }}
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/build-metrics.ps1 Finalize
+      - name: Upload build metrics
+        if: ${{ always() && hashFiles('build-metrics.json') != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-metrics-Android-runtime-tests
+          path: build-metrics.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload test results
         if: ${{ !cancelled() && hashFiles('test-results/**') != '' }}
         uses: actions/upload-artifact@v6

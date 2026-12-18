@@ -274,21 +274,12 @@ namespace {
 
     template<typename T>
     static T* Query(napi_env env, JSObjectRef obj, JSValueRef* exception) {
-      JSObjectRef global{JSContextGetGlobalObject(env->context)};
-      JSValueRef args[]{obj, T::GetKey(env)};
-      JSValueRef descriptorValue{JSObjectCallAsFunction(
-        env->context, env->own_property_descriptor_function, global, 2, args, exception)};
-      if (*exception || JSValueIsUndefined(env->context, descriptorValue)) {
+      const auto hasSentinel{JSObjectHasPropertyForKey(env->context, obj, T::GetKey(env), exception)};
+      if (*exception || !hasSentinel) {
         return nullptr;
       }
 
-      JSObjectRef descriptor{JSValueToObject(env->context, descriptorValue, exception)};
-      if (*exception) {
-        return nullptr;
-      }
-
-      JSValueRef sentinelValue{JSObjectGetProperty(
-        env->context, descriptor, JSString("value"), exception)};
+      JSValueRef sentinelValue{JSObjectGetPropertyForKey(env->context, obj, T::GetKey(env), exception)};
       if (*exception) {
         return nullptr;
       }
@@ -656,15 +647,19 @@ namespace {
 
     static napi_status Wrap(napi_env env, napi_value object, WrapperInfo** result) {
       WrapperInfo* info{};
-      CHECK_NAPI(Unwrap(env, object, &info));
+      CHECK_NAPI(NativeInfo::Query<WrapperInfo>(env, ToJSObject(env, object), &info));
+      // An inherited read-only sentinel would block linking our own, so an
+      // object inheriting from a wrapped object cannot be wrapped itself.
+      RETURN_STATUS_IF_FALSE(env, info == nullptr || info->_target == ToJSObject(env, object), napi_invalid_arg);
       if (info == nullptr) {
         info = new WrapperInfo(env);
         if (info == nullptr) {
           return napi_set_last_error(env, napi_generic_failure);
         }
 
+        info->_target = ToJSObject(env, object);
         JSObjectRef sentinel{JSObjectMake(env->context, info->_class, info)};
-        CHECK_NAPI(NativeInfo::Link<WrapperInfo>(env, ToJSObject(env, object), sentinel));
+        CHECK_NAPI(NativeInfo::Link<WrapperInfo>(env, info->_target, sentinel));
       }
 
       *result = info;
@@ -672,7 +667,14 @@ namespace {
     }
 
     static napi_status Unwrap(napi_env env, napi_value object, WrapperInfo** result) {
-      CHECK_NAPI(NativeInfo::Query<WrapperInfo>(env, ToJSObject(env, object), result));
+      JSObjectRef target{ToJSObject(env, object)};
+      CHECK_NAPI(NativeInfo::Query<WrapperInfo>(env, target, result));
+      // The sentinel lookup also finds a sentinel inherited through the
+      // prototype chain (e.g. Object.create(instance)); only the object the
+      // wrap was created on owns it.
+      if (*result != nullptr && (*result)->_target != target) {
+        *result = nullptr;
+      }
       return napi_ok;
     }
 
@@ -680,6 +682,9 @@ namespace {
     WrapperInfo(napi_env env)
       : BaseInfoT{env, "Native (Wrapper)"} {
     }
+
+    // The object the wrap was created on; compared by identity, never dereferenced.
+    JSObjectRef _target{};
   };
 
   class ExternalArrayBufferInfo {
@@ -852,9 +857,7 @@ void napi_env__::init_symbol(JSValueRef &symbol, const char *description) {
 }
 
 void napi_env__::deinit_symbol(JSValueRef symbol) {
-  if (symbol != nullptr) {
-    JSValueUnprotect(context, symbol);
-  }
+  JSValueUnprotect(context, symbol);
 }
 
 void napi_env__::init_function_prototype_call() {
@@ -871,27 +874,6 @@ void napi_env__::init_to_number_function() {
   JSValueRef function = JSEvaluateScript(context, JSString("(function (value) { return +value; })"), nullptr, nullptr, 0, nullptr);
   to_number_function = JSValueToObject(context, function, nullptr);
   JSValueProtect(context, to_number_function);
-}
-
-void napi_env__::init_own_property_descriptor_function() {
-  JSValueRef exception{};
-  JSObjectRef global{JSContextGetGlobalObject(context)};
-  JSValueRef objectConstructor{JSObjectGetProperty(context, global, JSString("Object"), &exception)};
-  if (exception != nullptr || !JSValueIsObject(context, objectConstructor)) {
-    throw std::runtime_error{"Failed to resolve Object constructor"};
-  }
-  JSValueRef function{JSObjectGetProperty(
-    context, JSValueToObject(context, objectConstructor, nullptr),
-    JSString("getOwnPropertyDescriptor"), &exception)};
-  if (exception != nullptr || !JSValueIsObject(context, function)) {
-    throw std::runtime_error{"Failed to resolve Object.getOwnPropertyDescriptor"};
-  }
-  own_property_descriptor_function = JSValueToObject(context, function, nullptr);
-  if (!JSObjectIsFunction(context, own_property_descriptor_function)) {
-    own_property_descriptor_function = nullptr;
-    throw std::runtime_error{"Object.getOwnPropertyDescriptor is not callable"};
-  }
-  JSValueProtect(context, own_property_descriptor_function);
 }
 
 // Warning: Keep in-sync with napi_status enum

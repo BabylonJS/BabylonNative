@@ -191,6 +191,86 @@ namespace
             "                              without editing the config.\n",
             [](PlaygroundOptions& o, std::string_view, std::string&) { o.IncludeExcluded = true; }},
 
+        FlagSpec{"--perf", "", FlagKind::Boolean, "",
+            "Run representative performance scenes and",
+            "                              write a report-only JSON result. Implies\n"
+            "                              --headless and cannot fail on measured\n"
+            "                              performance values.\n",
+            [](PlaygroundOptions& o, std::string_view, std::string&) {
+                o.Performance = true;
+                o.Headless = true;
+            }},
+
+        FlagSpec{"--perf-warmup", "", FlagKind::ValueRequired, "N",
+            "Warm-up frames per performance run (default 20).", "",
+            [](PlaygroundOptions& o, std::string_view value, std::string& err) {
+                int n = 0;
+                if (!ParseIntStrict(value, n) || n < 0 || n > 100000)
+                {
+                    err = "invalid --perf-warmup value (expected non-negative integer): '" + std::string{value} + "'";
+                    return;
+                }
+                o.PerformanceWarmupFrames = n;
+            }},
+
+        FlagSpec{"--perf-frames", "", FlagKind::ValueRequired, "N",
+            "Measured frames per performance run (default 60).", "",
+            [](PlaygroundOptions& o, std::string_view value, std::string& err) {
+                int n = 0;
+                if (!ParseIntStrict(value, n) || n < 1 || n > 100000)
+                {
+                    err = "invalid --perf-frames value (expected positive integer): '" + std::string{value} + "'";
+                    return;
+                }
+                o.PerformanceMeasuredFrames = n;
+            }},
+
+        FlagSpec{"--perf-runs", "", FlagKind::ValueRequired, "N",
+            "Repeated runs per performance scene (default 3).", "",
+            [](PlaygroundOptions& o, std::string_view value, std::string& err) {
+                int n = 0;
+                if (!ParseIntStrict(value, n) || n < 1 || n > 1000)
+                {
+                    err = "invalid --perf-runs value (expected positive integer): '" + std::string{value} + "'";
+                    return;
+                }
+                o.PerformanceRuns = n;
+            }},
+
+        FlagSpec{"--perf-report", "", FlagKind::ValueRequired, "PATH",
+            "Performance JSON path, relative to the output",
+            "                              directory unless absolute.\n",
+            [](PlaygroundOptions& o, std::string_view value, std::string& err) {
+                if (value.empty())
+                {
+                    err = "--perf-report requires a non-empty path";
+                    return;
+                }
+                o.PerformanceReport = std::string{value};
+            }},
+
+        FlagSpec{"--perf-revision", "", FlagKind::ValueRequired, "REV",
+            "Revision recorded in the performance report.", "",
+            [](PlaygroundOptions& o, std::string_view value, std::string& err) {
+                if (value.empty())
+                {
+                    err = "--perf-revision requires a non-empty value";
+                    return;
+                }
+                o.PerformanceRevision = std::string{value};
+            }},
+
+        FlagSpec{"--perf-configuration", "", FlagKind::ValueRequired, "NAME",
+            "Build configuration recorded in the report.", "",
+            [](PlaygroundOptions& o, std::string_view value, std::string& err) {
+                if (value.empty())
+                {
+                    err = "--perf-configuration requires a non-empty value";
+                    return;
+                }
+                o.PerformanceConfiguration = std::string{value};
+            }},
+
         FlagSpec{"--save-results", "", FlagKind::ValueRequired, "BOOL",
             "Override saving of result PNGs (default true).", "",
             [](PlaygroundOptions& o, std::string_view value, std::string& err) {
@@ -424,6 +504,19 @@ namespace CommandLine
 
             // Positional argument (script path / URL).
             opt.Scripts.emplace_back(arg);
+        }
+
+        if (opt.ListTests && opt.Performance)
+        {
+            opt.ParseError = true;
+            opt.ErrorMessage = "--list and --perf cannot be used together";
+            return opt;
+        }
+        if (opt.Performance && !opt.Scripts.empty())
+        {
+            opt.ParseError = true;
+            opt.ErrorMessage = "--perf cannot be combined with positional scripts";
+            return opt;
         }
 
         if (opt.ListTests && opt.Scripts.empty())

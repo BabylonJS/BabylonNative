@@ -26,6 +26,7 @@
 #include <vector>
 #endif
 
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -130,7 +131,8 @@ TEST_P(ScriptLoaderTest, PreservesOrdinaryScriptSemantics)
 
     Babylon::AppRuntime runtime{options};
     Babylon::ScriptLoader loader{runtime};
-    Evaluate(loader, "let retainedValue = 41;");
+    // Hermes does not retain top-level lexical bindings across evaluations.
+    Evaluate(loader, "let localValue = 41; var retainedValue = localValue;");
     loader.Dispatch([done](Napi::Env env) {
         done->set_value(Napi::Eval(env, "retainedValue + 1", "check.js").As<Napi::Number>().Int32Value());
     });
@@ -140,6 +142,36 @@ TEST_P(ScriptLoaderTest, PreservesOrdinaryScriptSemantics)
 }
 
 INSTANTIATE_TEST_SUITE_P(JavaScript, ScriptLoaderTest, testing::Values(false, true));
+
+TEST(ScriptLoader, RejectsMissingScript)
+{
+    auto error = std::make_shared<std::promise<std::string>>();
+    auto errorCompletion = error->get_future();
+    std::atomic_bool queuedCallbackRan{};
+    Babylon::AppRuntime::Options options{};
+    options.UnhandledExceptionHandler = [error](const Napi::Error& exception) {
+        error->set_value(exception.Message());
+    };
+
+    Babylon::AppRuntime runtime{options};
+    Babylon::ScriptLoader loader{runtime};
+    loader.LoadScript("app:///Assets/missing-script.js");
+    loader.Dispatch([&queuedCallbackRan](Napi::Env) {
+        queuedCallbackRan = true;
+    });
+
+    ASSERT_EQ(errorCompletion.wait_for(std::chrono::seconds{30}), std::future_status::ready);
+    const auto message = errorCompletion.get();
+    EXPECT_NE(message.find("Failed to load script app:///Assets/missing-script.js"), std::string::npos) << message;
+
+    auto checkpoint = std::make_shared<std::promise<void>>();
+    auto checkpointCompletion = checkpoint->get_future();
+    runtime.Dispatch([checkpoint](Napi::Env) {
+        checkpoint->set_value();
+    });
+    ASSERT_EQ(checkpointCompletion.wait_for(std::chrono::seconds{30}), std::future_status::ready);
+    EXPECT_FALSE(queuedCallbackRan.load());
+}
 
 #ifdef HAS_NATIVE_MESHOPT
 TEST(NativeMeshopt, LegacyEntryPointMatchesGroupedDecoder)

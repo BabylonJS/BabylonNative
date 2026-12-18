@@ -68,10 +68,10 @@ Artifact names identify the platform and engine:
 executable permissions. Android artifacts include both application and test APKs.
 
 UrlLib and BabylonNative mobile unit-test applications are not built, uploaded,
-or executed. Android artifacts target API 33/x86_64 using NDK 27.2.12479018;
+or executed. Android artifacts target API 33/x86_64 using NDK 27.3.13750724;
 iOS artifacts target the arm64 simulator. Unsupported backend features report
 explicit GoogleTest skips, not a replacement empty suite.
-The Android producer installs SDK CMake 3.30.3 for the Gradle harness.
+The Android producer uses the runner image's NDK and SDK CMake for the Gradle harness.
 Apps installs its npm workspace before configuring child applications, and
 test bundles are generated during the build rather than checked into source control.
 
@@ -113,6 +113,28 @@ cross runners. `ci-complete` requires `AndroidTests`, `iOSTests`,
 and the ordinary build/install checks to succeed. It depends on `iOSTests`
 instead of redundantly depending on `iOS_Xcode26`, which is already required by `iOSTests`.
 Failures, cancellations and unexpected skips cannot pass the final gate.
+Temporarily, the macOS and iOS jobs (`MacOS*`, `iOS_Xcode26`, `iOSTests`,
+`iOS_NativeWebGPU`, `iOS_Installation` and `MacOS_Installation`) are skipped on pull requests
+while GitHub-hosted macOS runners are unreliable; they still run on pushes to `master`,
+and `ci-complete` accepts `skipped` for exactly those jobs on pull requests only.
+See [BabylonJS/BabylonNative#2233](https://github.com/BabylonJS/BabylonNative/issues/2233).
+
+## Install Validation Coverage
+
+The install workflows validate the following configurations:
+
+| Platform | Generator / configuration | Engine / graphics API | Installed-package consumers |
+| --- | --- | --- | --- |
+| Win32 | Visual Studio 17 2022 / RelWithDebInfo | Chakra / D3D11 | Build and run `TestInstall` and `TestInstallEmbedding` |
+| Linux | Ninja / RelWithDebInfo | JavaScriptCore / OpenGL | Build and run `TestInstall` and `TestInstallEmbedding`; `TestInstall` runs under Xvfb |
+| macOS | Xcode / RelWithDebInfo | JavaScriptCore / Metal | None; `Install/Test` stops with `Unsupported platform` on Apple |
+| iOS | Xcode (iphoneos) / RelWithDebInfo | JavaScriptCore / Metal | None; `Install/Test` stops with `Unsupported platform` on Apple |
+
+The desktop consumers exercise the installed headers and libraries. `TestInstall`
+also includes the `JavaScript.All` and `ShaderCache.SaveAndLoad` tests and their
+staged assets. Android and UWP have no install-validation lane. Apple consumer
+coverage and the missing Android/UWP lanes remain follow-up work tracked by
+[BabylonJS/BabylonNative#2238](https://github.com/BabylonJS/BabylonNative/issues/2238).
 
 The Babylon Native build system is founded on a lateral dependency management strategy 
 implemented using Git Submodules and CMake build targets. This system is designed to be
