@@ -5,11 +5,21 @@
 #include <napi/napi.h>
 #include <UrlLib/UrlLib.h>
 
+#include <cstdint>
+#include <memory>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
 namespace Babylon::Polyfills::Internal
 {
+    enum class XMLHttpResponseType
+    {
+        Text,
+        ArrayBuffer,
+        Json,
+    };
+
     class XMLHttpRequest final : public Napi::ObjectWrap<XMLHttpRequest>
     {
     public:
@@ -28,6 +38,7 @@ namespace Babylon::Polyfills::Internal
         Napi::Value GetReadyState(const Napi::CallbackInfo& info);
         Napi::Value GetResponse(const Napi::CallbackInfo& info);
         Napi::Value GetResponseText(const Napi::CallbackInfo& info);
+        Napi::String GetResponseString();
         Napi::Value GetResponseType(const Napi::CallbackInfo& info);
         void SetResponseType(const Napi::CallbackInfo& info, const Napi::Value& value);
         Napi::Value GetResponseHeader(const Napi::CallbackInfo& info);
@@ -45,14 +56,35 @@ namespace Babylon::Polyfills::Internal
         void Open(const Napi::CallbackInfo& info);
         void Send(const Napi::CallbackInfo& info);
 
-        void SetReadyState(ReadyState readyState);
-        void RaiseEvent(const char* eventType);
+        void SetReadyState(const Napi::Object& target, ReadyState readyState);
+        void RaiseEvent(const Napi::Object& target, const char* eventType);
+        Napi::Array GetEventListenerStore(Napi::Object target);
+        std::shared_ptr<UrlLib::UrlRequest> CreateRequest() const;
+
+        struct EventListener
+        {
+            explicit EventListener(uint32_t id)
+                : Id{id}
+            {
+            }
+
+            uint32_t Id;
+            bool Active{true};
+        };
 
         std::string m_url{};
-        UrlLib::UrlRequest m_request{};
-        UrlLib::UrlResponseType m_responseType{UrlLib::UrlResponseType::String};
+        std::shared_ptr<UrlLib::UrlRequest> m_request{std::make_shared<UrlLib::UrlRequest>()};
+        XMLHttpResponseType m_responseType{XMLHttpResponseType::Text};
         JsRuntimeScheduler m_runtimeScheduler;
+        Napi::FunctionReference m_parseJson;
+        Napi::ObjectReference m_jsonResponse;
         ReadyState m_readyState{ReadyState::Unsent};
-        std::unordered_map<std::string, std::vector<Napi::FunctionReference>> m_eventHandlerRefs;
+        uint32_t m_statusCode{};
+        std::string m_statusText{};
+        uint64_t m_sendId{};
+        bool m_sendActive{};
+        std::optional<uint64_t> m_terminalEventSendId{};
+        uint32_t m_nextEventListenerId{};
+        std::unordered_map<std::string, std::vector<std::shared_ptr<EventListener>>> m_eventListeners;
     };
 }
