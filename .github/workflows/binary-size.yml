@@ -214,16 +214,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ccache
 
-      # Reuses the caches that master pushes save for Android_Ubuntu_V8; this workflow never
-      # saves caches of its own. Keep the build arguments below in sync with build-android.yml.
-      - name: Restore ccache
-        uses: actions/cache/restore@v5
-        with:
-          path: ${{ github.workspace }}/.ccache
-          key: ccache-android-Linux-V8-${{ steps.commits.outputs.base }}
-          restore-keys: |
-            ccache-android-Linux-V8-
-
+      # Reuses the Gradle dependency cache that master pushes save; this workflow never saves a
+      # cache of its own. Keep the build arguments below in sync with build-android.yml.
       - name: Restore Gradle dependencies
         uses: actions/cache/restore@v5
         with:
