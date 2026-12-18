@@ -9,8 +9,11 @@ CI will also take care of code quality: Warnings are treated as error and will b
 
 PR and master-push checks run through `.github/workflows/ci.yml`. The Windows jobs
 in GitHub Actions and Azure Pipelines use the `windows-2025-vs2026` image and
-CMake's `Visual Studio 18 2026` generator. Switch to `windows-2025` when its
-published image includes Visual Studio 2026 and CMake 4.2 or newer.
+CMake's `Visual Studio 18 2026` generator. It is the only x64 hosted label whose
+published image has Visual Studio 2026; the `windows-2025` image still has Visual Studio
+2022 and CMake 3.31, which cannot use that generator. GitHub is deprecating
+`windows-2025-vs2026` in favor of `windows-2025`, tracked in
+[actions/runner-images#15373](https://github.com/actions/runner-images/issues/15373).
 The Linux and
 Win32 builds restore a weekly ccache generation saved by the first master push in
 that week; PR runs only restore it. Android uses ccache within each job, but does
@@ -104,8 +107,7 @@ the Babylon.js preview download and publishes packaged binaries.
 
 The nightly pipeline's downloadable binaries remain the existing Win32 x64
 `RelWithDebInfo` Playground and UnitTests packages, with their existing artifact
-names and contents. The packaging job pins `windows-2022` to match its Visual Studio
-2022 generator.
+names and contents.
 The `Nightly` job doesn't wait for the other jobs in the pipeline. It publishes
 packages after its own build and packaged validation/unit tests succeed.
 Babylon.js downloads these packages only from fully succeeded runs, so a failure

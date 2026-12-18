@@ -125,7 +125,7 @@ The install workflows validate the following configurations:
 
 | Platform | Generator / configuration | Engine / graphics API | Installed-package consumers |
 | --- | --- | --- | --- |
-| Win32 | Visual Studio 17 2022 / RelWithDebInfo | Chakra / D3D11 | Build and run `TestInstall` and `TestInstallEmbedding` |
+| Win32 | Visual Studio 18 2026 / RelWithDebInfo | Chakra / D3D11 | Build and run `TestInstall` and `TestInstallEmbedding` |
 | Linux | Ninja / RelWithDebInfo | JavaScriptCore / OpenGL | Build and run `TestInstall` and `TestInstallEmbedding`; `TestInstall` runs under Xvfb |
 | macOS | Xcode / RelWithDebInfo | JavaScriptCore / Metal | None; `Install/Test` stops with `Unsupported platform` on Apple |
 | iOS | Xcode (iphoneos) / RelWithDebInfo | JavaScriptCore / Metal | None; `Install/Test` stops with `Unsupported platform` on Apple |

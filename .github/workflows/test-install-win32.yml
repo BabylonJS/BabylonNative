@@ -59,7 +59,7 @@ jobs:
             ''
             '| Setting | Coverage |'
             '| --- | --- |'
-            '| Generator | Visual Studio 17 2022 |'
+            '| Generator | Visual Studio 18 2026 |'
             '| Build configuration | RelWithDebInfo |'
             '| JavaScript engine | Chakra |'
             '| Graphics API | D3D11 |'
