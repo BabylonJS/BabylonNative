@@ -130,4 +130,3 @@ TEST(Device, UpdateDeviceThrowsWhenRenderingEnabled)
     device.DisableRendering();
     EXPECT_NO_THROW(device.UpdateDevice(d3dDevice.get()));
 }
-
