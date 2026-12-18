@@ -505,14 +505,11 @@ TEST(Device, QueuedFrameScopeCompletesBeforeFrameClosure)
     size_t missedFrames{};
     for (size_t iteration = 0; iteration < iterations; ++iteration)
     {
-        std::promise<void> attempting;
-        auto attemptingFuture = attempting.get_future();
         std::promise<void> released;
         auto releasedFuture = released.get_future();
         std::atomic<bool> admitted{};
         bool hasEncoder{};
         std::thread requester{[&] {
-            attempting.set_value();
             {
                 auto scope = context.AcquireFrameCompletionScope();
                 hasEncoder = context.GetActiveEncoder() != nullptr;
@@ -521,10 +518,23 @@ TEST(Device, QueuedFrameScopeCompletesBeforeFrameClosure)
             released.set_value();
         }};
 
-        attemptingFuture.wait();
-        // Give the helper time to block at the closed gate without controlling production scheduling.
-        // This is a probabilistic regression test, not a private-hook admission barrier.
-        EXPECT_EQ(releasedFuture.wait_for(std::chrono::milliseconds{2}), std::future_status::timeout);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+        while (Babylon::Graphics::DeviceImplTestAccess::WaitingFrameScopes(device) == 0 &&
+               std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::yield();
+        }
+        const int waitingFrameScopes = Babylon::Graphics::DeviceImplTestAccess::WaitingFrameScopes(device);
+        EXPECT_GT(waitingFrameScopes, 0) << "iteration " << iteration << ": the frame scope was not queued";
+        if (waitingFrameScopes == 0)
+        {
+            device.StartRenderingCurrentFrame();
+            releasedFuture.wait();
+            device.FinishRenderingCurrentFrame();
+            requester.join();
+            return;
+        }
+
         device.StartRenderingCurrentFrame();
         device.FinishRenderingCurrentFrame();
         const bool admittedInFrame = admitted.load();
