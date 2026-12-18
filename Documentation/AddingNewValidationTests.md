@@ -1,6 +1,7 @@
 # Validation Tests
 Validation tests load playground, perform rendering and compare the results with a reference Image.
 The reference is part of the repo so adding new tests is updating the tests list and commit a new reference image.
+Follow the [visual validation reference policy](VisualValidation.md) for provenance, tolerances, exclusions, review evidence, and artifact retention.
 
 # Playground
 
@@ -37,6 +38,23 @@ the backend or JavaScript-engine exclusions supported by actual failures.
 Record the failure in `reason`; avoid a global exclusion for a platform-specific
 problem. Do not change pixel tolerances or regenerate references just to make an
 excluded test pass.
+
+# Runner-specific exclusions
+
+Use `excludedValidationProfiles` when a failure belongs to a specific CI renderer
+rather than every implementation of a graphics API. A runner activates the matching
+profile through `_playgroundOptions.validationProfile`; other runs keep the test enabled.
+Each exclusion must have a `reason` with an issue link. For example:
+
+```json
+{
+    "title": "Prepass SSAO + shadow only",
+    "playgroundId": "#1KF7V1#55",
+    "referenceImage": "prepass-ssao-shadow-only.png",
+    "excludedValidationProfiles": ["linux-vulkan-lavapipe"],
+    "reason": "Mesa lavapipe issue: https://github.com/BabylonJS/BabylonNative/issues/2213"
+}
+```
 
 # Example workarounds
 

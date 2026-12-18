@@ -99,6 +99,7 @@ namespace Babylon::Graphics
 
         size_t GetWidth() const { return m_state.Resolution.Width; }
         size_t GetHeight() const { return m_state.Resolution.Height; }
+        uint32_t GetLastSubmittedFrameNumber() const { return m_lastSubmittedFrameNumber.load(); }
 
         continuation_scheduler<>& BeforeRenderScheduler();
         continuation_scheduler<>& AfterRenderScheduler();
@@ -325,6 +326,10 @@ namespace Babylon::Graphics
                 float HardwareScalingLevel{1.0f};
                 float DevicePixelRatio{1.0f};
             } Resolution{};
+
+            // Physical X11 sizes requested by ResizeRenderSurface whose ConfigureNotify has not
+            // yet been consumed.
+            std::vector<std::pair<uint32_t, uint32_t>> PendingRenderSurfaceResizes{};
         } m_state;
 
         BgfxCallback m_bgfxCallback;
@@ -388,6 +393,7 @@ namespace Babylon::Graphics
         std::queue<BgfxCallback::ScreenShotCallback> m_queuedScreenShotCallbacks{};
 
         std::queue<std::pair<uint32_t, arcana::task_completion_source<void, std::exception_ptr>>> m_readTextureRequests{};
+        std::atomic<uint32_t> m_lastSubmittedFrameNumber{};
 
         DeviceContext m_context;
         uintptr_t m_bgfxId = 0;

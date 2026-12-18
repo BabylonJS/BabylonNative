@@ -25,6 +25,14 @@ namespace Babylon::Graphics
         if (window != WindowT{} && width != 0 && height != 0 && m_nativeDisplay)
         {
             auto* display = static_cast<Display*>(m_nativeDisplay.get());
+            XWindowAttributes attributes{};
+            if (XGetWindowAttributes(display, window, &attributes) != 0 &&
+                attributes.width == static_cast<int>(width) &&
+                attributes.height == static_cast<int>(height))
+            {
+                return;
+            }
+            m_state.PendingRenderSurfaceResizes.emplace_back(width, height);
             XResizeWindow(display, window, width, height);
             // Vulkan uses the X11 surface's current extent, so apply the resize before updating the swap chain.
             XSync(display, False);

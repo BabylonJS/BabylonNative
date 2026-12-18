@@ -29,8 +29,12 @@ set(SOURCES
     "Source/Tests.JavaScript.cpp"
     "Source/Tests.NodeApi.cpp"
     "Source/Tests.Scheduling.cpp"
+    "Source/Tests.Shutdown.cpp"
     "Source/Tests.StandardStreamLogger.cpp"
     "Source/Tests.TimeoutDispatcher.cpp")
+list(APPEND SOURCES
+    "Source/TestWebSocketServer.cpp"
+    "Source/TestWebSocketServer.h")
 
 if(APPLE)
     if(IOS)

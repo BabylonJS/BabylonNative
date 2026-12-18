@@ -5,7 +5,9 @@
 #include <Babylon/Graphics/DeviceContext.h>
 #include <Babylon/Graphics/FrameBuffer.h>
 #include <Babylon/Graphics/Texture.h>
+#include <Babylon/Plugins/NativeEngine.h>
 #include "DeviceImplTestAccess.h"
+#include <napi/pointer.h>
 #ifdef HAS_TEST_UTILS
 #include <Babylon/Plugins/TestUtils.h>
 #endif
@@ -14,10 +16,13 @@
 #include <array>
 #include <atomic>
 #include <cstdlib>
+#include <filesystem>
 #include <future>
 #include <gsl/gsl>
 #include <memory>
+#include <stdexcept>
 #include <thread>
+#include <utility>
 
 extern Babylon::Graphics::Configuration g_deviceConfig;
 
@@ -48,6 +53,12 @@ extern Babylon::Graphics::Configuration g_deviceConfig;
 
 namespace
 {
+    template<typename T>
+    void SetPromiseException(std::promise<T>& promise, std::string message)
+    {
+        promise.set_exception(std::make_exception_ptr(std::runtime_error{std::move(message)}));
+    }
+
     // Runs `callback` on the AppRuntime (runtime/JS) thread and blocks until it returns.
     template<typename CallbackT>
     void RunOnRuntimeThread(Babylon::AppRuntime& runtime, CallbackT callback)
@@ -55,11 +66,50 @@ namespace
         std::promise<void> completed;
         auto future = completed.get_future();
         runtime.Dispatch([&completed, &callback](Napi::Env env) {
-            callback(env);
-            completed.set_value();
+            try
+            {
+                callback(env);
+                completed.set_value();
+            }
+            catch (const Napi::Error& error)
+            {
+                SetPromiseException(completed, error.Message());
+            }
+            catch (const std::exception& exception)
+            {
+                SetPromiseException(completed, exception.what());
+            }
+            catch (...)
+            {
+                SetPromiseException(completed, "Unknown runtime callback failure.");
+            }
         });
-        future.wait();
+        future.get();
     }
+
+#ifdef HAS_TEST_UTILS
+    std::filesystem::path CreateUniqueTemporaryDirectory()
+    {
+        static std::atomic<uint64_t> nextId{};
+        const auto root = std::filesystem::temp_directory_path();
+        const auto timestamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        for (uint32_t attempt = 0; attempt < 100; ++attempt)
+        {
+            const auto candidate = root /
+                                   ("BabylonNative-TestUtils-" + std::to_string(timestamp) + "-" + std::to_string(nextId++));
+            std::error_code error;
+            if (std::filesystem::create_directory(candidate, error))
+            {
+                return candidate;
+            }
+            if (error)
+            {
+                throw std::filesystem::filesystem_error{"Unable to create TestUtils fixture", candidate, error};
+            }
+        }
+        throw std::runtime_error{"Unable to create a unique TestUtils fixture."};
+    }
+#endif
 }
 
 // The state the crash depended on: between frames there is no encoder to dereference.
@@ -90,19 +140,38 @@ TEST(Device, ActiveEncoderIsNullOutsideFrame)
 
 TEST(Device, FrameBufferMultisamplingTracksItsOwnTarget)
 {
+#ifdef HAS_TEST_UTILS
+    const auto writeErrorRoot = CreateUniqueTemporaryDirectory();
+    const auto removeWriteErrorRoot = gsl::finally([&writeErrorRoot] {
+        std::error_code error;
+        std::filesystem::remove_all(writeErrorRoot, error);
+        EXPECT_FALSE(error) << error.message();
+    });
+#endif
     auto config = g_deviceConfig;
     config.MSAASamples = 4;
     Babylon::Graphics::Device device{config};
-    device.StartRenderingCurrentFrame();
     Babylon::AppRuntime runtime{};
-    RunOnRuntimeThread(runtime, [&device](Napi::Env env) {
+    device.StartRenderingCurrentFrame();
+    bool frameActive{true};
+    const auto finishFrame = [&] {
+        if (std::exchange(frameActive, false))
+        {
+            device.FinishRenderingCurrentFrame();
+        }
+    };
+    const auto finishFrameOnExit = gsl::finally(finishFrame);
+    RunOnRuntimeThread(runtime, [&](Napi::Env env) {
         device.AddToJavaScript(env);
         auto& context = Babylon::Graphics::DeviceContext::GetFromJavaScript(env);
         Babylon::Graphics::FrameBuffer backBuffer{context, BGFX_INVALID_HANDLE, 0, 0, true, true, true};
         Babylon::Graphics::FrameBuffer singleSample{context, BGFX_INVALID_HANDLE, 64, 64, false, true, true};
         Babylon::Graphics::FrameBuffer multisample{context, BGFX_INVALID_HANDLE, 64, 64, false, true, true, -1, true};
         const auto xrHandle = bgfx::createFrameBuffer(64, 64, bgfx::TextureFormat::RGBA8);
-        ASSERT_TRUE(bgfx::isValid(xrHandle));
+        if (!bgfx::isValid(xrHandle))
+        {
+            throw std::runtime_error{"Unable to create the XR framebuffer fixture."};
+        }
         Babylon::Graphics::FrameBuffer xrBackBuffer{context, xrHandle, 64, 64, true, false, false};
         EXPECT_EQ(context.GetMSAASamples(), 4);
         EXPECT_TRUE(backBuffer.IsMultisampled());
@@ -110,6 +179,40 @@ TEST(Device, FrameBufferMultisamplingTracksItsOwnTarget)
         Babylon::Plugins::TestUtils::Initialize(env, g_deviceConfig.Window);
         const auto testUtils = env.Global().Get("TestUtils").As<Napi::Object>();
         const auto setSamples = testUtils.Get("setMSAASamples").As<Napi::Function>();
+        const auto getStats = testUtils.Get("getBgfxStats").As<Napi::Function>();
+        const auto stats = getStats.Call(testUtils, {}).As<Napi::Object>();
+        if (!stats.Get("ready").IsBoolean() || stats.Get("ready").As<Napi::Boolean>().Value())
+        {
+            throw std::runtime_error{"The initial bgfx statistics read should be not ready."};
+        }
+        const auto writeTextFile = testUtils.Get("writeTextFile").As<Napi::Function>();
+        EXPECT_THROW(writeTextFile.Call(testUtils, {}), Napi::Error);
+        EXPECT_THROW(
+            writeTextFile.Call(testUtils, {Napi::Number::New(env, 1), Napi::String::New(env, "data")}),
+            Napi::Error);
+        EXPECT_THROW(
+            writeTextFile.Call(testUtils, {Napi::String::New(env, ""), Napi::String::New(env, "data")}),
+            Napi::Error);
+        EXPECT_THROW(
+            writeTextFile.Call(
+                testUtils,
+                {Napi::String::New(env, std::string{"invalid\0name", 12}), Napi::String::New(env, "data")}),
+            Napi::Error);
+        const auto errorParent = (writeErrorRoot / "report-blocker").generic_string();
+        writeTextFile.Call(
+            testUtils,
+            {Napi::String::New(env, errorParent), Napi::String::New(env, "blocks directory creation")});
+        try
+        {
+            writeTextFile.Call(
+                testUtils,
+                {Napi::String::New(env, errorParent + "/report.txt"), Napi::String::New(env, "data")});
+            throw std::runtime_error{"Writing below an existing file should fail."};
+        }
+        catch (const Napi::Error& error)
+        {
+            EXPECT_NE(error.Message().find("code 0x"), std::string::npos) << error.Message();
+        }
 #endif
         for (const uint8_t samples : {0, 1, 2, 4, 8, 16})
         {
@@ -144,7 +247,186 @@ TEST(Device, FrameBufferMultisamplingTracksItsOwnTarget)
         EXPECT_EQ(context.GetMSAASamples(), 16);
 #endif
     });
+    finishFrame();
+}
+
+TEST(Device, BgfxStatsCanBeReadBetweenFrames)
+{
+#ifndef HAS_TEST_UTILS
+    GTEST_SKIP() << "TestUtils is unavailable";
+#else
+    Babylon::Graphics::Device device{g_deviceConfig};
+    Babylon::AppRuntime runtime{};
+
+    device.StartRenderingCurrentFrame();
+    bool frameActive{true};
+    const auto finishFrame = [&] {
+        if (std::exchange(frameActive, false))
+        {
+            device.FinishRenderingCurrentFrame();
+        }
+    };
+    const auto finishFrameOnExit = gsl::finally(finishFrame);
+    RunOnRuntimeThread(runtime, [&](Napi::Env env) {
+        device.AddToJavaScript(env);
+        Babylon::Plugins::TestUtils::Initialize(env, g_deviceConfig.Window);
+    });
+    finishFrame();
+
+    struct FirstReadState
+    {
+        std::promise<bool> Completed;
+    };
+    auto firstReadState = std::make_shared<FirstReadState>();
+    auto firstReadFuture = firstReadState->Completed.get_future();
+    runtime.Dispatch([firstReadState](Napi::Env env) {
+        try
+        {
+            const auto testUtils = env.Global().Get("TestUtils").As<Napi::Object>();
+            const auto getStats = testUtils.Get("getBgfxStats").As<Napi::Function>();
+            const auto stats = getStats.Call(testUtils, {}).As<Napi::Object>();
+            if (!stats.Get("ready").IsBoolean())
+            {
+                throw std::runtime_error{"The bgfx statistics readiness flag is missing."};
+            }
+            firstReadState->Completed.set_value(stats.Get("ready").As<Napi::Boolean>().Value());
+        }
+        catch (const Napi::Error& error)
+        {
+            SetPromiseException(firstReadState->Completed, error.Message());
+        }
+        catch (const std::exception& exception)
+        {
+            SetPromiseException(firstReadState->Completed, exception.what());
+        }
+        catch (...)
+        {
+            SetPromiseException(firstReadState->Completed, "Unknown bgfx statistics read failure.");
+        }
+    });
+
+    const auto firstReadStatus = firstReadFuture.wait_for(std::chrono::seconds{5});
+    if (firstReadStatus != std::future_status::ready)
+    {
+        device.StartRenderingCurrentFrame();
+        device.FinishRenderingCurrentFrame();
+        const auto recoveryStatus = firstReadFuture.wait_for(std::chrono::seconds{5});
+        ASSERT_EQ(recoveryStatus, std::future_status::ready)
+            << "The cleanup frame did not release the first statistics read";
+    }
+    ASSERT_EQ(firstReadStatus, std::future_status::ready)
+        << "The first statistics read after a completed frame must not wait for another frame";
+    EXPECT_FALSE(firstReadFuture.get());
+
+    device.StartRenderingCurrentFrame();
     device.FinishRenderingCurrentFrame();
+    RunOnRuntimeThread(runtime, [](Napi::Env env) {
+        const auto testUtils = env.Global().Get("TestUtils").As<Napi::Object>();
+        const auto getStats = testUtils.Get("getBgfxStats").As<Napi::Function>();
+        const auto stats = getStats.Call(testUtils, {}).As<Napi::Object>();
+        const bool validStats = stats.Get("ready").IsBoolean() &&
+                                stats.Get("ready").As<Napi::Boolean>().Value() &&
+                                stats.Get("cpuTimeFrame").IsString() &&
+                                (stats.Get("cpuTimeFrameNs").IsNumber() || stats.Get("cpuTimeFrameNs").IsNull()) &&
+                                (stats.Get("gpuTimeNs").IsNumber() || stats.Get("gpuTimeNs").IsNull()) &&
+                                stats.Get("submittedFrameNum").IsNumber() &&
+                                stats.Get("gpuFrameNum").IsNumber() &&
+                                stats.Get("numDraw").IsNumber() &&
+                                stats.Get("textureMemoryUsed").IsString() &&
+                                stats.Get("width").IsNumber() &&
+                                stats.Get("height").IsNumber() &&
+                                stats.Get("renderer").IsString() &&
+                                stats.Get("gpus").IsArray();
+        if (!validStats)
+        {
+            throw std::runtime_error{"The completed bgfx statistics snapshot is invalid."};
+        }
+    });
+#endif
+}
+
+TEST(NativeEngineScissor, EnablingBeforeRenderTargetDoesNotCreateBackBufferViews)
+{
+    Babylon::Graphics::Device device{g_deviceConfig};
+    Babylon::AppRuntime runtime{};
+    device.StartRenderingCurrentFrame();
+    bool frameActive{true};
+    const auto finishFrame = [&] {
+        if (std::exchange(frameActive, false))
+        {
+            device.FinishRenderingCurrentFrame();
+        }
+    };
+    const auto finishFrameOnExit = gsl::finally(finishFrame);
+    RunOnRuntimeThread(runtime, [&](Napi::Env env) {
+        device.AddToJavaScript(env);
+        Babylon::Plugins::NativeEngine::Initialize(env);
+        auto& context = Babylon::Graphics::DeviceContext::GetFromJavaScript(env);
+        const auto engine = env.Global().Get("_native").As<Napi::Object>().Get("Engine").As<Napi::Function>().New({});
+        const auto texture = engine.Get("createTexture").As<Napi::Function>().Call(engine, {});
+        engine.Get("initializeTexture").As<Napi::Function>().Call(engine, {
+                                                                              texture,
+                                                                              Napi::Number::New(env, 16),
+                                                                              Napi::Number::New(env, 16),
+                                                                              Napi::Boolean::New(env, false),
+                                                                              Napi::Number::New(env, bgfx::TextureFormat::RGBA8),
+                                                                              Napi::Boolean::New(env, true),
+                                                                              Napi::Boolean::New(env, false),
+                                                                              Napi::Number::New(env, 1),
+                                                                          });
+        const auto frameBuffer = engine.Get("createFrameBuffer").As<Napi::Function>().Call(engine, {
+                                                                                                       texture,
+                                                                                                       Napi::Number::New(env, 16),
+                                                                                                       Napi::Number::New(env, 16),
+                                                                                                       Napi::Boolean::New(env, false),
+                                                                                                       Napi::Boolean::New(env, false),
+                                                                                                       Napi::Number::New(env, 1),
+                                                                                                       Napi::Number::New(env, 0),
+                                                                                                   });
+        auto* nativeFrameBuffer = frameBuffer.As<Napi::Pointer<Babylon::Graphics::FrameBuffer>>().Get();
+        const auto commands = Napi::Eval(env, R"(
+            (function(engine, frameBuffer) {
+                const stream = new _native.NativeDataStream(function() {});
+                engine.setCommandDataStream({_nativeDataStream: stream});
+                return {
+                    setScissor: function() {
+                        const command = _native.Engine.COMMAND_SETSCISSOR;
+                        const values = new Float32Array([0, 0, 8, 8]);
+                        const words = new Uint32Array(command.length + values.length);
+                        words.set(command);
+                        words.set(new Uint32Array(values.buffer), command.length);
+                        stream.writeBuffer(words.buffer, words.length);
+                        engine.submitCommands();
+                    },
+                    bindFrameBuffer: function() {
+                        const command = _native.Engine.COMMAND_BINDFRAMEBUFFER;
+                        const words = new Uint32Array(command.length + frameBuffer.length);
+                        words.set(command);
+                        words.set(frameBuffer, command.length);
+                        stream.writeBuffer(words.buffer, words.length);
+                        engine.submitCommands();
+                    }
+                };
+            })
+        )",
+            "scissor-before-render-target.js")
+                                  .As<Napi::Function>()
+                                  .Call({engine, frameBuffer})
+                                  .As<Napi::Object>();
+
+        const auto firstView = context.PeekNextViewId();
+        commands.Get("setScissor").As<Napi::Function>().Call(commands, {});
+        EXPECT_EQ(context.PeekNextViewId(), firstView)
+            << "Changing global scissor state must not start a back-buffer view";
+
+        commands.Get("bindFrameBuffer").As<Napi::Function>().Call(commands, {});
+        nativeFrameBuffer->Clear(*context.GetActiveEncoder(), BGFX_CLEAR_COLOR, 0.f, 0.f, 0.f, 1.f, 1.f, 0);
+        EXPECT_EQ(context.PeekNextViewId(), firstView + 1)
+            << "Only the render-target clear view should be submitted";
+
+        engine.Get("dispose").As<Napi::Function>().Call(engine, {});
+    });
+    finishFrame();
 }
 
 TEST(Device, ClearPalettePreservesPendingColorsAndResetsAfterSubmission)
@@ -309,14 +591,11 @@ TEST(Device, QueuedFrameScopeCompletesBeforeFrameClosure)
     size_t missedFrames{};
     for (size_t iteration = 0; iteration < iterations; ++iteration)
     {
-        std::promise<void> attempting;
-        auto attemptingFuture = attempting.get_future();
         std::promise<void> released;
         auto releasedFuture = released.get_future();
         std::atomic<bool> admitted{};
         bool hasEncoder{};
         std::thread requester{[&] {
-            attempting.set_value();
             {
                 auto scope = context.AcquireFrameCompletionScope();
                 hasEncoder = context.GetActiveEncoder() != nullptr;
@@ -325,10 +604,23 @@ TEST(Device, QueuedFrameScopeCompletesBeforeFrameClosure)
             released.set_value();
         }};
 
-        attemptingFuture.wait();
-        // Give the helper time to block at the closed gate without controlling production scheduling.
-        // This is a probabilistic regression test, not a private-hook admission barrier.
-        EXPECT_EQ(releasedFuture.wait_for(std::chrono::milliseconds{2}), std::future_status::timeout);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+        while (Babylon::Graphics::DeviceImplTestAccess::WaitingFrameScopes(device) == 0 &&
+               std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::yield();
+        }
+        const int waitingFrameScopes = Babylon::Graphics::DeviceImplTestAccess::WaitingFrameScopes(device);
+        EXPECT_GT(waitingFrameScopes, 0) << "iteration " << iteration << ": the frame scope was not queued";
+        if (waitingFrameScopes == 0)
+        {
+            device.StartRenderingCurrentFrame();
+            releasedFuture.wait();
+            device.FinishRenderingCurrentFrame();
+            requester.join();
+            return;
+        }
+
         device.StartRenderingCurrentFrame();
         device.FinishRenderingCurrentFrame();
         const bool admittedInFrame = admitted.load();
@@ -347,4 +639,57 @@ TEST(Device, QueuedFrameScopeCompletesBeforeFrameClosure)
     RecordProperty("iterations", iterations);
     RecordProperty("missedFrames", missedFrames);
     EXPECT_EQ(missedFrames, 0u) << missedFrames << "/" << iterations << " requesters missed their frame";
+}
+
+TEST(Device, ShutdownDrainsQueuedBackBufferClear)
+{
+    auto lifecycle = std::async(std::launch::async, [] {
+        auto config = g_deviceConfig;
+        // The shared test window belongs to the main thread, which is blocked below.
+        config.Window = {};
+        Babylon::Graphics::DeviceImpl device{config};
+        auto& context = device.GetContext();
+        device.StartRenderingCurrentFrame();
+        device.FinishRenderingCurrentFrame();
+
+        for (int iteration = 0; iteration < 2; ++iteration)
+        {
+            std::promise<void> cleared;
+            auto clearedFuture = cleared.get_future();
+            std::thread requester{[&] {
+                auto scope = context.AcquireFrameCompletionScope();
+                Babylon::Graphics::FrameBuffer backBuffer{context, BGFX_INVALID_HANDLE, 0, 0, true, true, true};
+                backBuffer.Clear(*context.GetActiveEncoder(), BGFX_CLEAR_COLOR, 0.f, 0.f, 0.f, 1.f, 1.f, 0);
+                EXPECT_THROW(device.UpdateDevice({}), std::runtime_error);
+                cleared.set_value();
+            }};
+
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+            while (Babylon::Graphics::DeviceImplTestAccess::WaitingFrameScopes(device) == 0 &&
+                   std::chrono::steady_clock::now() < deadline)
+            {
+                std::this_thread::yield();
+            }
+            if (Babylon::Graphics::DeviceImplTestAccess::WaitingFrameScopes(device) == 0)
+            {
+                ADD_FAILURE() << "The frame scope was not queued";
+                device.StartRenderingCurrentFrame();
+                device.FinishRenderingCurrentFrame();
+                requester.join();
+                return;
+            }
+
+            device.DisableRendering();
+            EXPECT_EQ(clearedFuture.wait_for(std::chrono::seconds{0}), std::future_status::ready);
+            requester.join();
+            device.EnableRendering();
+        }
+    });
+
+    if (lifecycle.wait_for(std::chrono::seconds{30}) != std::future_status::ready)
+    {
+        ADD_FAILURE() << "Shutdown did not drain the queued back-buffer clear";
+        std::quick_exit(EXIT_FAILURE);
+    }
+    EXPECT_NO_THROW(lifecycle.get());
 }

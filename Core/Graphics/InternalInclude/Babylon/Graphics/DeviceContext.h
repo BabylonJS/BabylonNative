@@ -114,6 +114,7 @@ namespace Babylon::Graphics
 
         size_t GetWidth() const;
         size_t GetHeight() const;
+        uint32_t GetLastSubmittedFrameNumber() const;
         float GetDevicePixelRatio();
 
         //Note: This is an index that changes when bgfx gets reset. It should be used to validate that resource handles created using bgfx remain valid on destruction.

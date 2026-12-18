@@ -193,7 +193,7 @@ TEST(ExternalTexture, RenderTargetClearAndReplace)
 #endif
 }
 
-#if !defined(SKIP_EXTERNAL_TEXTURE_TESTS) && !defined(SKIP_RENDER_TESTS) && !defined(SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS)
+#if (!defined(SKIP_EXTERNAL_TEXTURE_TESTS) || defined(RUN_EXTERNAL_TEXTURE_ARRAY_TESTS)) && !defined(SKIP_RENDER_TESTS) && !defined(SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS)
 // Renders each slice of a three-slice texture array into an output texture and checks its color.
 // If selectLayer is false, the whole array is bound to a sampler2DArray and the shader picks the
 // slice. If it is true, each slice is wrapped on its own with a layerIndex and sampled through a
@@ -203,7 +203,7 @@ static void RenderTextureArraySlices(bool selectLayer);
 
 TEST(ExternalTexture, RenderTextureArray)
 {
-#if defined(SKIP_EXTERNAL_TEXTURE_TESTS) || defined(SKIP_RENDER_TESTS) || defined(SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS)
+#if (defined(SKIP_EXTERNAL_TEXTURE_TESTS) && !defined(RUN_EXTERNAL_TEXTURE_ARRAY_TESTS)) || defined(SKIP_RENDER_TESTS) || defined(SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS)
     GTEST_SKIP();
 #else
     RenderTextureArraySlices(false);
@@ -212,16 +212,14 @@ TEST(ExternalTexture, RenderTextureArray)
 
 TEST(ExternalTexture, RenderTextureArrayLayerIndex)
 {
-    // OpenGL defines SKIP_EXTERNAL_TEXTURE_LAYER_VIEW_TESTS: https://github.com/BabylonJS/BabylonNative/issues/2187
-    // Metal defines SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS: https://github.com/BabylonJS/BabylonNative/issues/2191
-#if defined(SKIP_EXTERNAL_TEXTURE_TESTS) || defined(SKIP_RENDER_TESTS) || defined(SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS) || defined(SKIP_EXTERNAL_TEXTURE_LAYER_VIEW_TESTS)
+#if (defined(SKIP_EXTERNAL_TEXTURE_TESTS) && !defined(RUN_EXTERNAL_TEXTURE_ARRAY_TESTS)) || defined(SKIP_RENDER_TESTS) || defined(SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS)
     GTEST_SKIP();
 #else
     RenderTextureArraySlices(true);
 #endif
 }
 
-#if !defined(SKIP_EXTERNAL_TEXTURE_TESTS) && !defined(SKIP_RENDER_TESTS) && !defined(SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS)
+#if (!defined(SKIP_EXTERNAL_TEXTURE_TESTS) || defined(RUN_EXTERNAL_TEXTURE_ARRAY_TESTS)) && !defined(SKIP_RENDER_TESTS) && !defined(SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS)
 static void RenderTextureArraySlices(bool selectLayer)
 {
     constexpr uint32_t TEX_SIZE = 64;

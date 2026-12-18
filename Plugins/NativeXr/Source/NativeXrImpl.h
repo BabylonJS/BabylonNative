@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 namespace Babylon
 {
     namespace Plugins
@@ -124,6 +126,7 @@ namespace Babylon
                 std::shared_ptr<xr::System::Session> Session{};
                 std::shared_ptr<xr::System::Session::Frame> Frame{};
                 arcana::cancellation_source CancellationSource{};
+                std::shared_ptr<std::atomic_bool> Ended{std::make_shared<std::atomic_bool>(false)};
                 bool FrameScheduled{false};
                 std::vector<std::function<void(const std::shared_ptr<const xr::System::Session::Frame>&)>> ScheduleFrameCallbacks{};
                 arcana::task<void, std::exception_ptr> FrameTask{arcana::task_from_result<std::exception_ptr>()};

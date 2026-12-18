@@ -1,6 +1,8 @@
 import { NativeEngine, Scene, ShaderMaterial, MeshBuilder } from "@babylonjs/core";
+import type { Effect } from "@babylonjs/core";
 
 declare const setSceneReady: (compilationError?: string) => void;
+declare const setSceneDisposer: (dispose: () => void) => void;
 
 // ---------------------------------------------------------------------------
 // Comprehensive WebGL2 GLSL ES 3.00 vertex shader
@@ -745,22 +747,11 @@ layout(std140) uniform SceneBlock {
     uint  uFlags;
 };
 
-// ── All sampler types ───────────────────────────────────────────────────
+// ── Samplers shared with the vertex shader ──────────────────────────────
 uniform sampler2D             uSampler2D;
 uniform sampler3D             uSampler3D;
 uniform samplerCube           uSamplerCube;
 uniform sampler2DArray        uSampler2DArray;
-uniform sampler2DShadow       uSampler2DShadow;
-uniform samplerCubeShadow     uSamplerCubeShadow;
-uniform sampler2DArrayShadow  uSampler2DArrayShadow;
-uniform isampler2D            uISampler2D;
-uniform isampler3D            uISampler3D;
-uniform isamplerCube          uISamplerCube;
-uniform isampler2DArray       uISampler2DArray;
-uniform usampler2D            uUSampler2D;
-uniform usampler3D            uUSampler3D;
-uniform usamplerCube          uUSamplerCube;
-uniform usampler2DArray       uUSampler2DArray;
 
 // ── Plain uniforms ──────────────────────────────────────────────────────
 uniform Material uMaterial;
@@ -997,6 +988,52 @@ void main() {
 }
 `;
 
+// Keep the remaining sampler declarations in a separate effect. bgfx's Vulkan
+// backend has 16 texture stages shared by both shader stages, while the
+// comprehensive shader also needs seven vertex-stage Gaussian splatting textures.
+// As above, these sources intentionally omit #version: every Native shader
+// compiler parses versionless input as ESSL 3.10.
+const samplerTypesVertexSource = `
+precision highp float;
+in vec3 position;
+void main() {
+    gl_Position = vec4(position, 1.0);
+}
+`;
+
+const samplerTypesFragmentSource = `
+precision highp float;
+precision highp int;
+precision highp sampler2DShadow;
+precision highp samplerCubeShadow;
+precision highp sampler2DArrayShadow;
+precision highp isampler2D;
+precision highp isampler3D;
+precision highp isamplerCube;
+precision highp isampler2DArray;
+precision highp usampler2D;
+precision highp usampler3D;
+precision highp usamplerCube;
+precision highp usampler2DArray;
+
+uniform sampler2DShadow       uSampler2DShadow;
+uniform samplerCubeShadow     uSamplerCubeShadow;
+uniform sampler2DArrayShadow  uSampler2DArrayShadow;
+uniform isampler2D            uISampler2D;
+uniform isampler3D            uISampler3D;
+uniform isamplerCube          uISamplerCube;
+uniform isampler2DArray       uISampler2DArray;
+uniform usampler2D            uUSampler2D;
+uniform usampler3D            uUSampler3D;
+uniform usamplerCube          uUSamplerCube;
+uniform usampler2DArray       uUSampler2DArray;
+
+layout(location = 0) out vec4 fragColor;
+void main() {
+    fragColor = vec4(1.0);
+}
+`;
+
 // ---------------------------------------------------------------------------
 // Test runner
 // ---------------------------------------------------------------------------
@@ -1004,6 +1041,30 @@ console.log("=== Shader Cross-Compilation Test ===");
 
 const engine = new NativeEngine();
 const scene = new Scene(engine);
+
+let disposed = false;
+const dispose = () => {
+    if (!disposed) {
+        disposed = true;
+        scene.dispose();
+        engine.dispose();
+    }
+};
+setSceneDisposer(dispose);
+
+let completed = false;
+const complete = (compilationError?: string) => {
+    if (!completed) {
+        completed = true;
+        setSceneReady(compilationError);
+    }
+};
+
+const reportCompilationError = (effect: Effect, errors: string) => {
+    const pipelineContext = effect.getPipelineContext() as { compilationError?: Error } | null;
+    const nativeMessage = pipelineContext?.compilationError?.message;
+    complete(typeof nativeMessage === "string" ? `${nativeMessage}\n${errors}` : errors);
+};
 
 const sphere = MeshBuilder.CreateSphere("sphere", { segments: 8, diameter: 1 }, scene);
 
@@ -1024,9 +1085,6 @@ const mat = new ShaderMaterial("crossTest", scene, shaders, {
     ],
     samplers: [
         "uSampler2D", "uSampler3D", "uSamplerCube", "uSampler2DArray",
-        "uSampler2DShadow", "uSamplerCubeShadow", "uSampler2DArrayShadow",
-        "uISampler2D", "uISampler3D", "uISamplerCube", "uISampler2DArray",
-        "uUSampler2D", "uUSampler3D", "uUSamplerCube", "uUSampler2DArray",
         "gsCovariancesATexture", "gsCovariancesBTexture",
         "gsCentersTexture", "gsColorsTexture",
         "gsShTexture0", "gsShTexture1", "gsShTexture2",
@@ -1037,9 +1095,24 @@ const mat = new ShaderMaterial("crossTest", scene, shaders, {
 });
 
 // A failed compilation never makes the scene ready, so report it instead of waiting forever.
-mat.onError = (_effect, errors) => setSceneReady(errors);
+mat.onError = reportCompilationError;
 
 sphere.material = mat;
 
+const samplerTypesSphere = MeshBuilder.CreateSphere("samplerTypesSphere", { segments: 3, diameter: 1 }, scene);
+const samplerTypesMaterial = new ShaderMaterial("samplerTypes", scene, {
+    vertexSource: samplerTypesVertexSource,
+    fragmentSource: samplerTypesFragmentSource,
+}, {
+    attributes: ["position"],
+    samplers: [
+        "uSampler2DShadow", "uSamplerCubeShadow", "uSampler2DArrayShadow",
+        "uISampler2D", "uISampler3D", "uISamplerCube", "uISampler2DArray",
+        "uUSampler2D", "uUSampler3D", "uUSamplerCube", "uUSampler2DArray",
+    ],
+});
+samplerTypesMaterial.onError = reportCompilationError;
+samplerTypesSphere.material = samplerTypesMaterial;
+
 scene.createDefaultCameraOrLight(true, true, true);
-scene.executeWhenReady(() => setSceneReady());
+scene.executeWhenReady(() => complete());

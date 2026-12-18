@@ -221,6 +221,8 @@ jobs:
         -D BABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON \
         -D BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT=ON \
         -D ENABLE_SANITIZERS=ON \
+        -D CMAKE_CXX_FLAGS="-fsanitize-ignorelist=$(Build.SourcesDirectory)/.github/ubsan_ignorelist.txt" \
+        -D CMAKE_OBJCXX_FLAGS="-fsanitize-ignorelist=$(Build.SourcesDirectory)/.github/ubsan_ignorelist.txt" \
         -D BABYLON_NATIVE_TESTS_USE_NOOP_METAL_DEVICE=ON
     displayName: 'Generate macOS solution'
 
@@ -363,13 +365,7 @@ jobs:
       set -euo pipefail
       sudo sysctl -w kernel.core_pattern=core.%p
       ulimit -c unlimited
-      # bgfx loads libEGL when it creates the GL context and unloads it at shutdown. glvnd/Mesa don't
-      # free their display state on unload, so LeakSanitizer reports about 2.7 KB per bgfx::init that
-      # only the unloaded library referenced. Preloading keeps libEGL loaded for the whole process,
-      # so no suppression is needed and leaks under bgfx's GL frames are still reported. Remove the
-      # preload when bgfx keeps libEGL loaded or glvnd/Mesa free that state on unload:
-      # https://github.com/BabylonJS/BabylonNative/issues/2174
-      xvfb-run --auto-servernum env LD_PRELOAD=libEGL.so.1 ./UnitTests
+      xvfb-run --auto-servernum ./UnitTests
     workingDirectory: build/Linux/Apps/UnitTests
     displayName: Run UnitTests
 

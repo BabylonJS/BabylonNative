@@ -50,6 +50,10 @@ namespace Babylon
 
         void Dispatch(Dispatchable<void(Napi::Env)> callback);
 
+        // Returns a dispatch function that can outlive this AppRuntime. Calls made after
+        // the AppRuntime starts shutting down are dropped without running.
+        JsRuntime::DispatchFunctionT CreateSafeDispatchFunction() const;
+
         // Default unhandled exception handler that outputs the error message to the program output.
         static void BABYLON_API DefaultUnhandledExceptionHandler(const Napi::Error& error);
 

@@ -9,12 +9,15 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <limits>
 #include <memory>
+#include <mutex>
 #include <regex>
 #include <string>
 #include <thread>
@@ -26,19 +29,19 @@
 #include <process.h>
 #else
 #include <netinet/in.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
 
-// The Windows and Android backends do not populate transport-error detail yet (see the
-// platform-support note in README.md). Skip the assertions that depend on it so the gap
-// stays loudly visible in test output without failing the suite.
+// The Windows backend leaves the transport-error accessors empty (see the platform-support
+// note in README.md). Each test runs its status, response, reuse and cancellation checks on every
+// backend first, then skips the ErrorString/ErrorSymbol/ErrorCode assertions where they aren't
+// populated, so the gap stays visible in test output without hiding the shared checks. A test that
+// fails a shared check is still reported as failed.
 #if defined(_WIN32)
 #define SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL() \
     GTEST_SKIP() << "the Windows backend does not populate transport-error detail yet"
-#elif defined(__ANDROID__)
-#define SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL() \
-    GTEST_SKIP() << "the Android backend does not populate transport-error detail yet"
 #else
 #define SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL() (void)0
 #endif
@@ -60,6 +63,16 @@ namespace
     void ShutdownSocket(NativeSocket socket)
     {
         ::shutdown(socket, SD_BOTH);
+    }
+
+    void ShutdownSendSocket(NativeSocket socket)
+    {
+        ::shutdown(socket, SD_SEND);
+    }
+
+    int SelectDescriptorCount(NativeSocket)
+    {
+        return 0;
     }
 
     bool EnsureSocketsInitialized()
@@ -90,6 +103,16 @@ namespace
     void ShutdownSocket(NativeSocket socket)
     {
         ::shutdown(socket, SHUT_RDWR);
+    }
+
+    void ShutdownSendSocket(NativeSocket socket)
+    {
+        ::shutdown(socket, SHUT_WR);
+    }
+
+    int SelectDescriptorCount(NativeSocket socket)
+    {
+        return socket + 1;
     }
 
     bool EnsureSocketsInitialized()
@@ -205,6 +228,181 @@ namespace
         uint16_t m_port;
     };
 
+    class RespondingServer
+    {
+    public:
+        explicit RespondingServer(std::string response)
+        {
+            if (!EnsureSocketsInitialized())
+            {
+                return;
+            }
+
+            NativeSocket listener = ::socket(AF_INET, SOCK_STREAM, 0);
+            if (listener == InvalidSocket)
+            {
+                return;
+            }
+
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            address.sin_port = 0;
+            SocketLength addressLength = static_cast<SocketLength>(sizeof(address));
+            if (::bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 ||
+                ::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &addressLength) != 0 ||
+                ::listen(listener, 1) != 0)
+            {
+                CloseSocket(listener);
+                return;
+            }
+
+            m_listener = listener;
+            m_port = ntohs(address.sin_port);
+            m_thread = std::thread{[this, response = std::move(response)]() {
+                if (!WaitForReadable(m_listener, std::chrono::steady_clock::now() + SocketTimeout))
+                {
+                    return;
+                }
+
+                NativeSocket connection = ::accept(m_listener, nullptr, nullptr);
+                if (connection == InvalidSocket)
+                {
+                    return;
+                }
+
+                std::string requestHeaders{};
+                char buffer[1024];
+                const auto requestDeadline = std::chrono::steady_clock::now() + SocketTimeout;
+                while (requestHeaders.find("\r\n\r\n") == std::string::npos &&
+                    requestHeaders.size() < MaxRequestHeaderSize)
+                {
+                    if (!WaitForReadable(connection, requestDeadline))
+                    {
+                        CloseSocket(connection);
+                        return;
+                    }
+
+                    const std::size_t remainingCapacity = MaxRequestHeaderSize - requestHeaders.size();
+                    const int receiveCapacity = static_cast<int>(
+                        remainingCapacity < sizeof(buffer) ? remainingCapacity : sizeof(buffer));
+                    const auto received = ::recv(connection, buffer, receiveCapacity, 0);
+                    if (received <= 0)
+                    {
+                        CloseSocket(connection);
+                        return;
+                    }
+                    requestHeaders.append(buffer, static_cast<std::size_t>(received));
+                }
+
+                if (requestHeaders.find("\r\n\r\n") == std::string::npos)
+                {
+                    CloseSocket(connection);
+                    return;
+                }
+
+                std::size_t offset = 0;
+                while (offset < response.size())
+                {
+                    constexpr auto MaxSendSize = static_cast<std::size_t>((std::numeric_limits<int>::max)());
+                    const std::size_t remaining = response.size() - offset;
+                    const int chunkSize = static_cast<int>(remaining > MaxSendSize ? MaxSendSize : remaining);
+                    const auto sent = ::send(connection, response.data() + offset,
+                        chunkSize, 0);
+                    if (sent <= 0)
+                    {
+                        break;
+                    }
+                    offset += static_cast<std::size_t>(sent);
+                }
+
+                ShutdownSendSocket(connection);
+
+                const auto closeDeadline = std::chrono::steady_clock::now() + SocketTimeout;
+                while (WaitForReadable(connection, closeDeadline))
+                {
+                    const auto received = ::recv(connection, buffer, static_cast<int>(sizeof(buffer)), 0);
+                    if (received <= 0)
+                    {
+                        break;
+                    }
+                }
+                CloseSocket(connection);
+            }};
+        }
+
+        RespondingServer(const RespondingServer&) = delete;
+        RespondingServer& operator=(const RespondingServer&) = delete;
+        RespondingServer(RespondingServer&&) = delete;
+        RespondingServer& operator=(RespondingServer&&) = delete;
+
+        ~RespondingServer()
+        {
+            m_stopRequested.store(true, std::memory_order_relaxed);
+            if (m_thread.joinable())
+            {
+                m_thread.join();
+            }
+            if (m_listener != InvalidSocket)
+            {
+                CloseSocket(m_listener);
+            }
+        }
+
+        bool Valid() const
+        {
+            return m_listener != InvalidSocket;
+        }
+
+        std::string Url() const
+        {
+            return "http://127.0.0.1:" + std::to_string(m_port) + "/";
+        }
+
+    private:
+        bool WaitForReadable(NativeSocket socket, std::chrono::steady_clock::time_point deadline) const
+        {
+            while (!m_stopRequested.load(std::memory_order_relaxed))
+            {
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= deadline)
+                {
+                    return false;
+                }
+
+                const auto pollDeadline = now + PollInterval;
+                const auto waitUntil = pollDeadline < deadline ? pollDeadline : deadline;
+                const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(waitUntil - now);
+                timeval timeout{};
+                timeout.tv_sec = static_cast<decltype(timeout.tv_sec)>(remaining.count() / 1'000'000);
+                timeout.tv_usec = static_cast<decltype(timeout.tv_usec)>(remaining.count() % 1'000'000);
+                fd_set readSet;
+                FD_ZERO(&readSet);
+                FD_SET(socket, &readSet);
+
+                const int result = ::select(SelectDescriptorCount(socket), &readSet, nullptr, nullptr, &timeout);
+                if (result > 0)
+                {
+                    return FD_ISSET(socket, &readSet);
+                }
+                if (result < 0)
+                {
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        static constexpr auto SocketTimeout = std::chrono::seconds{5};
+        static constexpr auto PollInterval = std::chrono::milliseconds{50};
+        static constexpr std::size_t MaxRequestHeaderSize = 16 * 1024;
+
+        NativeSocket m_listener{InvalidSocket};
+        uint16_t m_port{0};
+        std::atomic_bool m_stopRequested{false};
+        std::thread m_thread{};
+    };
+
     // A loopback TCP server that accepts connections but never responds, so an HTTP request to it
     // hangs until it is aborted. A background thread accept()s connections and holds them open
     // until teardown. Used to verify that UrlRequest::Abort() interrupts an in-flight request
@@ -249,7 +447,29 @@ namespace
                     {
                         break; // listener closed during teardown
                     }
-                    m_accepted.push_back(connection); // hold open, never respond
+                    {
+                        std::lock_guard<std::mutex> lock{m_mutex};
+                        m_accepted.push_back(connection); // hold open, never respond
+                    }
+
+                    // Read the request headers so the test can tell the request is in flight.
+                    constexpr int BufferSize = 512;
+                    char buffer[BufferSize];
+                    std::string received{};
+                    while (received.find("\r\n\r\n") == std::string::npos)
+                    {
+                        const auto count = ::recv(connection, buffer, BufferSize, 0);
+                        if (count <= 0)
+                        {
+                            break; // client gave up or teardown shut the connection down
+                        }
+                        received.append(buffer, static_cast<size_t>(count));
+                    }
+                    if (received.find("\r\n\r\n") != std::string::npos && !m_requestSignalled)
+                    {
+                        m_requestSignalled = true;
+                        m_requestReceived.set_value();
+                    }
                 }
             }};
         }
@@ -267,6 +487,14 @@ namespace
                 // close() in another thread does not interrupt the blocking accept().
                 ShutdownSocket(m_listener);
                 CloseSocket(m_listener);
+            }
+            {
+                // Wake the accept thread if it is still reading a request.
+                std::lock_guard<std::mutex> lock{m_mutex};
+                for (NativeSocket connection : m_accepted)
+                {
+                    ShutdownSocket(connection);
+                }
             }
             if (m_acceptThread.joinable())
             {
@@ -288,11 +516,158 @@ namespace
             return "http://127.0.0.1:" + std::to_string(m_port) + "/";
         }
 
+        // True once the server has received a complete set of request headers.
+        bool WaitForRequest(std::chrono::milliseconds timeout)
+        {
+            return m_requestReceivedFuture.wait_for(timeout) == std::future_status::ready;
+        }
+
     private:
         NativeSocket m_listener{InvalidSocket};
         uint16_t m_port{0};
+        std::mutex m_mutex{};
         std::vector<NativeSocket> m_accepted{};
+        std::promise<void> m_requestReceived{};
+        std::future<void> m_requestReceivedFuture{m_requestReceived.get_future()};
+        bool m_requestSignalled{false};
         std::thread m_acceptThread{};
+    };
+
+    // A loopback HTTP server that accepts one connection, reads the request, and holds the response
+    // until Respond() is called. This lets a test attach continuations and arrange references before
+    // the request can complete, so completion happens on the backend's completion thread rather than
+    // inline. Non-movable: the server thread captures `this`.
+    class HoldingServer
+    {
+    public:
+        HoldingServer()
+        {
+            if (!EnsureSocketsInitialized())
+            {
+                return;
+            }
+
+            NativeSocket listener = ::socket(AF_INET, SOCK_STREAM, 0);
+            if (listener == InvalidSocket)
+            {
+                return;
+            }
+
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            address.sin_port = 0;
+            SocketLength addressLength = static_cast<SocketLength>(sizeof(address));
+            if (::bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 ||
+                ::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &addressLength) != 0 ||
+                ::listen(listener, 1) != 0)
+            {
+                CloseSocket(listener);
+                return;
+            }
+
+            m_listener = listener;
+            m_port = ntohs(address.sin_port);
+            m_serverThread = std::thread{[this, respond = m_respond.get_future()]() mutable {
+                NativeSocket connection = ::accept(m_listener, nullptr, nullptr);
+                if (connection == InvalidSocket)
+                {
+                    return; // listener closed during teardown
+                }
+
+                {
+                    std::lock_guard lock{m_mutex};
+                    m_connection = connection;
+                }
+
+                std::string received{};
+                char buffer[1024];
+                while (received.find("\r\n\r\n") == std::string::npos)
+                {
+                    const auto count = ::recv(connection, buffer, static_cast<int>(sizeof(buffer)), 0);
+                    if (count <= 0)
+                    {
+                        return;
+                    }
+                    received.append(buffer, static_cast<size_t>(count));
+                }
+                m_requestReceived.set_value();
+
+                if (!respond.get())
+                {
+                    return;
+                }
+
+                const std::string response{"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"};
+                ::send(connection, response.data(), static_cast<int>(response.size()), 0);
+                ShutdownSocket(connection);
+            }};
+        }
+
+        HoldingServer(const HoldingServer&) = delete;
+        HoldingServer& operator=(const HoldingServer&) = delete;
+        HoldingServer(HoldingServer&&) = delete;
+        HoldingServer& operator=(HoldingServer&&) = delete;
+
+        ~HoldingServer()
+        {
+            if (!m_responded)
+            {
+                m_respond.set_value(false);
+            }
+            if (m_listener != InvalidSocket)
+            {
+                ShutdownSocket(m_listener);
+                CloseSocket(m_listener);
+            }
+            {
+                std::lock_guard lock{m_mutex};
+                if (m_connection != InvalidSocket)
+                {
+                    ShutdownSocket(m_connection);
+                }
+            }
+            if (m_serverThread.joinable())
+            {
+                m_serverThread.join();
+            }
+            if (m_connection != InvalidSocket)
+            {
+                CloseSocket(m_connection);
+            }
+        }
+
+        bool Valid() const
+        {
+            return m_listener != InvalidSocket;
+        }
+
+        std::string Url() const
+        {
+            return "http://127.0.0.1:" + std::to_string(m_port) + "/";
+        }
+
+        [[nodiscard]] bool WaitForRequest(std::chrono::seconds timeout)
+        {
+            return m_requestReceivedFuture.wait_for(timeout) == std::future_status::ready;
+        }
+
+        void Respond()
+        {
+            m_responded = true;
+            m_respond.set_value(true);
+        }
+
+    private:
+        NativeSocket m_listener{InvalidSocket};
+        uint16_t m_port{0};
+        std::mutex m_mutex{};
+        NativeSocket m_connection{InvalidSocket};
+        std::promise<void> m_requestReceived{};
+        std::future<void> m_requestReceivedFuture{m_requestReceived.get_future()};
+        std::promise<bool> m_respond{};
+        bool m_responded{false};
+        std::thread m_serverThread{};
     };
 
     // RAII temp file with a per-process-unique name, so parallel test runs sharing a temp
@@ -349,10 +724,24 @@ TEST(UrlRequestErrorReporting, SuccessfulLocalFileReportsNoError)
     EXPECT_EQ(request.ErrorCode(), 0);
 }
 
+TEST(UrlRequestErrorReporting, SuccessfulResponseWithoutContentType)
+{
+    RespondingServer server{
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"};
+    ASSERT_TRUE(server.Valid());
+
+    UrlLib::UrlRequest request{};
+    request.Open(UrlLib::UrlMethod::Get, server.Url());
+    request.ResponseType(UrlLib::UrlResponseType::String);
+    ASSERT_TRUE(SendAndWait(request));
+
+    EXPECT_EQ(request.StatusCode(), UrlLib::UrlStatusCode::Ok);
+    EXPECT_EQ(request.ResponseString(), "ok");
+    EXPECT_FALSE(request.GetResponseHeader("content-type").has_value());
+}
+
 TEST(UrlRequestErrorReporting, MissingLocalFileReportsError)
 {
-    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
-
     const TempFile missing{"missing", nullptr};
 
     UrlLib::UrlRequest request{};
@@ -360,6 +749,9 @@ TEST(UrlRequestErrorReporting, MissingLocalFileReportsError)
     ASSERT_TRUE(SendAndWait(request));
 
     EXPECT_EQ(request.StatusCode(), UrlLib::UrlStatusCode::None);
+    EXPECT_TRUE(request.ResponseString().empty());
+
+    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
     EXPECT_FALSE(request.ErrorString().empty());
 #if defined(__APPLE__)
     EXPECT_EQ(request.ErrorSymbol(), "NSURLErrorFileDoesNotExist") << request.ErrorString();
@@ -372,8 +764,6 @@ TEST(UrlRequestErrorReporting, MissingLocalFileReportsError)
 
 TEST(UrlRequestErrorReporting, ConnectionRefusedReportsError)
 {
-    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
-
     const auto port = RefusingPort::Acquire();
     ASSERT_TRUE(port.has_value());
 
@@ -382,6 +772,9 @@ TEST(UrlRequestErrorReporting, ConnectionRefusedReportsError)
     ASSERT_TRUE(SendAndWait(request));
 
     EXPECT_EQ(request.StatusCode(), UrlLib::UrlStatusCode::None);
+    EXPECT_TRUE(request.ResponseString().empty());
+
+    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
     EXPECT_FALSE(request.ErrorString().empty());
 #if defined(__APPLE__)
     EXPECT_EQ(request.ErrorSymbol(), "NSURLErrorCannotConnectToHost") << request.ErrorString();
@@ -396,13 +789,14 @@ TEST(UrlRequestErrorReporting, ConnectionRefusedReportsError)
 
 TEST(UrlRequestErrorReporting, DnsResolutionFailureReportsError)
 {
-    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
-
     UrlLib::UrlRequest request{};
     request.Open(UrlLib::UrlMethod::Get, "http://urllib-error-reporting-test.invalid/");
     ASSERT_TRUE(SendAndWait(request));
 
     EXPECT_EQ(request.StatusCode(), UrlLib::UrlStatusCode::None);
+    EXPECT_TRUE(request.ResponseString().empty());
+
+    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
     EXPECT_FALSE(request.ErrorString().empty());
 #if defined(__APPLE__)
     // Depending on resolver/network state this surfaces as CannotFindHost (-1003),
@@ -439,15 +833,14 @@ TEST(UrlRequestErrorReporting, ErrorStringMatchesGreppableGrammar)
 
 TEST(UrlRequestErrorReporting, ReopenClearsPriorError)
 {
-    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
-
     const auto port = RefusingPort::Acquire();
     ASSERT_TRUE(port.has_value());
 
     UrlLib::UrlRequest request{};
     request.Open(UrlLib::UrlMethod::Get, port->Url());
     ASSERT_TRUE(SendAndWait(request));
-    ASSERT_FALSE(request.ErrorString().empty());
+    ASSERT_EQ(request.StatusCode(), UrlLib::UrlStatusCode::None);
+    const bool priorErrorReported = !request.ErrorString().empty();
 
     const TempFile file{"reuse", "reused"};
     request.Open(UrlLib::UrlMethod::Get, file.Url());
@@ -459,15 +852,14 @@ TEST(UrlRequestErrorReporting, ReopenClearsPriorError)
     EXPECT_EQ(request.StatusCode(), UrlLib::UrlStatusCode::Ok);
     EXPECT_EQ(request.ResponseString(), "reused");
     EXPECT_TRUE(request.ErrorString().empty()) << request.ErrorString();
+
+    // The checks above only prove that Open clears the error if the failed request recorded one.
+    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
+    EXPECT_TRUE(priorErrorReported);
 }
 
 TEST(UrlRequestErrorReporting, AbortInterruptsInFlightRequest)
 {
-    // The Windows backend already observes Abort() (its WinRT continuations are guarded by
-    // m_cancellationSource), but it does not populate the transport-error accessors, so the
-    // symbol assertions below are gated to the backends that do.
-    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
-
     HangingServer server{};
     ASSERT_TRUE(server.Valid());
 
@@ -481,16 +873,23 @@ TEST(UrlRequestErrorReporting, AbortInterruptsInFlightRequest)
             done->set_value();
         });
 
-    // Let the request connect to the hanging server and start waiting for a response that never
-    // comes, then abort. Without Abort() being observed on this backend the request would block
-    // until the transport's own timeout.
-    std::this_thread::sleep_for(std::chrono::milliseconds{250});
+    // Abort only once the server holds the request and the request is still waiting for a
+    // response, so an early connection failure can't pass as a successful abort. Without Abort()
+    // being observed on this backend the request would block until the transport's own timeout.
+    ASSERT_TRUE(server.WaitForRequest(std::chrono::seconds{15})) << "the request never reached the server";
+    ASSERT_EQ(future.wait_for(std::chrono::seconds{0}), std::future_status::timeout)
+        << "the request completed before Abort()";
     request.Abort();
 
     ASSERT_EQ(future.wait_for(std::chrono::seconds{15}), std::future_status::ready)
         << "Abort did not interrupt the in-flight request";
 
     EXPECT_EQ(request.StatusCode(), UrlLib::UrlStatusCode::None);
+    EXPECT_TRUE(request.ResponseString().empty());
+
+    // The Windows backend cancels the in-flight WinRT operation on Abort() but does not populate
+    // the transport-error accessors.
+    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
     EXPECT_FALSE(request.ErrorString().empty());
 #if defined(__APPLE__)
     EXPECT_EQ(request.ErrorSymbol(), "NSURLErrorCancelled") << request.ErrorString();
@@ -503,7 +902,37 @@ TEST(UrlRequestErrorReporting, AbortInterruptsInFlightRequest)
 #endif
 }
 
-#if defined(__APPLE__)
+TEST(UrlRequestLifetime, LastReferenceReleasedOnCompletionThread)
+{
+    // A completion handler can end up holding the last reference to a request, for example when
+    // a runtime drops the continuation that would have handled the response at shutdown. Releasing
+    // it there destroys the request on the backend's completion thread, which must not abort.
+    HoldingServer server{};
+    ASSERT_TRUE(server.Valid());
+
+    auto request = std::make_unique<UrlLib::UrlRequest>();
+    request->Open(UrlLib::UrlMethod::Get, server.Url());
+
+    const auto testThread = std::this_thread::get_id();
+    auto handlerThread = std::make_shared<std::promise<std::thread::id>>();
+    auto future = handlerThread->get_future();
+    request->SendAsync().then(arcana::inline_scheduler, arcana::cancellation::none(),
+        [owner = std::make_shared<UrlLib::UrlRequest>(*request), handlerThread](const arcana::expected<void, std::exception_ptr>&) mutable {
+            owner.reset();
+            handlerThread->set_value(std::this_thread::get_id());
+        });
+
+    // The server holds the response, so the request cannot complete until the continuation is
+    // attached and the test has dropped its own reference, leaving the handler's the last one.
+    ASSERT_TRUE(server.WaitForRequest(std::chrono::seconds{15})) << "the request never reached the server";
+    request.reset();
+    server.Respond();
+
+    ASSERT_EQ(future.wait_for(std::chrono::seconds{15}), std::future_status::ready)
+        << "the request did not complete";
+    EXPECT_NE(future.get(), testThread) << "the handler ran inline on the test thread";
+}
+
 TEST(UrlRequestErrorReporting, MissingAppResourceReportsError)
 {
     UrlLib::UrlRequest request{};
@@ -511,13 +940,21 @@ TEST(UrlRequestErrorReporting, MissingAppResourceReportsError)
     ASSERT_TRUE(SendAndWait(request));
 
     EXPECT_EQ(request.StatusCode(), UrlLib::UrlStatusCode::None);
+    EXPECT_TRUE(request.ResponseString().empty());
+
+    SKIP_WITHOUT_TRANSPORT_ERROR_DETAIL();
+    EXPECT_FALSE(request.ErrorString().empty());
+#if defined(__APPLE__)
     EXPECT_EQ(request.ErrorSymbol(), "AppResourceNotFound") << request.ErrorString();
     // A genuine failure that intentionally reports code 0, so consumers must key off
     // ErrorString()/ErrorSymbol() emptiness -- not ErrorCode() -- to detect failures.
     EXPECT_EQ(request.ErrorCode(), 0) << request.ErrorString();
-    EXPECT_FALSE(request.ErrorString().empty());
     const std::string errorString{request.ErrorString()};
     EXPECT_NE(errorString.find("urllib:AppResourceNotFound(0): "), std::string::npos) << errorString;
     EXPECT_NE(errorString.find("app:///urllib_error_reporting_missing.js"), std::string::npos) << errorString;
-}
+#else
+    // libcurl serves app:// as a file next to the executable.
+    EXPECT_EQ(request.ErrorSymbol(), "CURLE_FILE_COULDNT_READ_FILE") << request.ErrorString();
+    EXPECT_EQ(request.ErrorCode(), 37) << request.ErrorString();
 #endif
+}

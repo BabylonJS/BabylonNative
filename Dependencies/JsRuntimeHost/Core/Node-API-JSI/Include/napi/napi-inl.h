@@ -811,9 +811,16 @@ inline void Object::Set(const std::string& utf8name, const ValueType& value) {
   Set(utf8name.c_str(), value);
 }
 
-inline bool Object::Delete(const char* utf8name) {
-  (void)utf8name;
-  throw std::runtime_error("TODO");
+inline bool Object::Delete(Value key)
+{
+    auto reflect{_env->rt.global().getPropertyAsObject(_env->rt, "Reflect")};
+    auto deleteProperty{reflect.getPropertyAsFunction(_env->rt, "deleteProperty")};
+    return deleteProperty.call(_env->rt, *_object, static_cast<const jsi::Value&>(key)).getBool();
+}
+
+inline bool Object::Delete(const char* utf8name)
+{
+    return Delete(String::New(_env, utf8name));
 }
 
 inline bool Object::Delete(const std::string& utf8name) {
@@ -841,9 +848,9 @@ inline void Object::Set(uint32_t index, const ValueType& value) {
   arrObj.setValueAtIndex(_env->rt, static_cast<size_t>(index), static_cast<jsi::Value&&>(Value::From(_env, value)));
 }
 
-inline bool Object::Delete(uint32_t index) {
-  (void)index;
-  throw std::runtime_error{"TODO"};
+inline bool Object::Delete(uint32_t index)
+{
+    return Delete(Number::New(_env, index));
 }
 
 inline Array Object::GetPropertyNames() const {

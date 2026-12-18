@@ -3,6 +3,14 @@ name: Test Install Win32
 on:
   workflow_call: {}
 
+permissions:
+  contents: read
+
+env:
+  # Absorb transient npm registry / CDN flakes during `npm install` in Install/Test/CMakeLists.txt.
+  # npm's default fetch-retries is 2; bump to 5 (npm's own exponential backoff handles spacing).
+  npm_config_fetch_retries: '5'
+
 jobs:
   test-install:
     runs-on: windows-2022
@@ -40,7 +48,21 @@ jobs:
         working-directory: build/TestInstall/RelWithDebInfo
         run: |
           .\TestInstallEmbedding.exe || exit /b 1
-          rem JavaScript.All and ShaderCache.SaveAndLoad load Babylon.js bundles and test scripts
-          rem that the install doesn't ship. Remove the filter once this lane installs the npm
-          rem packages and Install/Test stages those scripts: https://github.com/BabylonJS/BabylonNative/issues/2172
-          .\TestInstall.exe --gtest_filter=-JavaScript.All:ShaderCache.SaveAndLoad || exit /b 1
+          .\TestInstall.exe || exit /b 1
+
+      - name: Summarize install coverage
+        if: always()
+        shell: pwsh
+        run: |
+          @(
+            '### Install validation coverage'
+            ''
+            '| Setting | Coverage |'
+            '| --- | --- |'
+            '| Generator | Visual Studio 17 2022 |'
+            '| Build configuration | RelWithDebInfo |'
+            '| JavaScript engine | Chakra |'
+            '| Graphics API | D3D11 |'
+            '| Consumer targets configured to build | TestInstall, TestInstallEmbedding |'
+            '| Consumer targets configured to run | TestInstall, TestInstallEmbedding |'
+          ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY
