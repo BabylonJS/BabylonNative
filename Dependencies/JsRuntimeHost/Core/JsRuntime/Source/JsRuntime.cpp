@@ -96,7 +96,9 @@ namespace Babylon
 
     namespace
     {
+        static constexpr auto JS_GLOBAL_THIS_NAME = "globalThis";
         static constexpr auto JS_RUNTIME_NAME = "runtime";
+        static constexpr auto JS_SELF_NAME = "self";
         static constexpr auto JS_WINDOW_NAME = "window";
     }
 
@@ -105,9 +107,26 @@ namespace Babylon
     {
         auto global = env.Global();
 
+        if (!global.Has(JS_GLOBAL_THIS_NAME))
+        {
+            auto descriptor{Napi::Object::New(env)};
+            descriptor.Set("value", global);
+            descriptor.Set("writable", true);
+            descriptor.Set("enumerable", false);
+            descriptor.Set("configurable", true);
+            auto object{global.Get("Object").As<Napi::Object>()};
+            auto defineProperty{object.Get("defineProperty").As<Napi::Function>()};
+            defineProperty.Call(object, {global, Napi::String::New(env, JS_GLOBAL_THIS_NAME), descriptor});
+        }
+
         if (global.Get(JS_WINDOW_NAME).IsUndefined())
         {
             global.Set(JS_WINDOW_NAME, global);
+        }
+
+        if (!global.Has(JS_SELF_NAME))
+        {
+            global.Set(JS_SELF_NAME, global);
         }
 
         auto jsNative = Napi::Object::New(env);
