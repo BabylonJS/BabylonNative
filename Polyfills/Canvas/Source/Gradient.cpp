@@ -159,11 +159,32 @@ namespace Babylon::Polyfills::Internal
 
     void CanvasGradient::AddColorStop(const Napi::CallbackInfo& info)
     {
-        const auto offset = info[0].As<Napi::Number>().FloatValue();
+        if (info.Length() < 2)
+        {
+            throw Napi::TypeError::New(info.Env(), "CanvasGradient.addColorStop: offset and color are required.");
+        }
 
-        std::string colorString{ info[1].As<Napi::String>() };
+        const auto offsetValue = info[0].IsNumber() ? info[0].As<Napi::Number>() : info[0].ToNumber();
+        const auto offset = offsetValue.DoubleValue();
+        if (!std::isfinite(offset))
+        {
+            throw Napi::TypeError::New(info.Env(), "CanvasGradient.addColorStop: offset must be finite.");
+        }
+
+        const auto colorValue = info[1].IsString() ? info[1].As<Napi::String>() : info[1].ToString();
+        const auto colorString = colorValue.Utf8Value();
+
+        if (offset < 0.0 || offset > 1.0)
+        {
+            // Babylon Native has no DOMException polyfill, so expose the specified exception name
+            // on an Error, matching the existing AbortError convention.
+            auto error = Napi::Error::New(info.Env(), "CanvasGradient.addColorStop: offset must be between 0 and 1.");
+            error.Set("name", Napi::String::New(info.Env(), "IndexSizeError"));
+            throw error;
+        }
+
         const auto color = StringToColor(info.Env(), colorString);
-        colors.insert(std::make_pair(offset, color));
+        colors.insert(std::make_pair(static_cast<float>(offset), color));
         dirty = true;
     }
 
