@@ -2,8 +2,9 @@ name: Binary Size
 
 # Builds Playground at the pull request's merge base and at its head, then reports how the size of
 # the Win32 executable, Android arm64 shared library and Linux executable changed. The report is
-# advisory: it's in each job summary, as annotations on the run, and in binary-size artifacts. It
-# never fails the build because of a size change.
+# advisory: it's in each job summary, as annotations on the run, in binary-size artifacts, and in
+# a structured numeric artifact consumed by the privileged PR-comment workflow. It never fails
+# the build because of a size change.
 on:
   pull_request:
     branches: [master]
@@ -20,6 +21,7 @@ on:
         required: false
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -35,26 +37,11 @@ env:
   CCACHE_MAXSIZE: 2G
 
 jobs:
-  Comment_renderer_tests:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            .github/scripts/binary-size-comment.mjs
-            .github/scripts/test-binary-size-comment.mjs
-          sparse-checkout-cone-mode: false
-
-      - name: Test PR comment renderer
-        run: node .github/scripts/test-binary-size-comment.mjs
-
   Win32_x64_D3D11:
     runs-on: windows-2022
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
           filter: blob:none
@@ -102,7 +89,7 @@ jobs:
       # Reuses the compiler cache that master pushes save for the Win32_x64_D3D11 CI job; this
       # workflow never saves a cache of its own.
       - name: Restore ccache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ github.workspace }}/.ccache
           key: ccache-win32-Win32_x64-D3D11-${{ steps.commits.outputs.base }}
@@ -158,7 +145,7 @@ jobs:
 
       - name: Upload report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: binary-size
           path: ${{ runner.temp }}/binary-size/report
@@ -171,7 +158,7 @@ jobs:
     env:
       NDK_VERSION: '29.0.14206865'
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
           filter: blob:none
@@ -204,7 +191,7 @@ jobs:
           # The base commit may not have the script.
           Copy-Item .github/scripts/binary-size.ps1 $env:RUNNER_TEMP
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: '17'
@@ -214,18 +201,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ccache
 
-      # Reuses the caches that master pushes save for Android_Ubuntu_V8; this workflow never
-      # saves caches of its own. Keep the build arguments below in sync with build-android.yml.
-      - name: Restore ccache
-        uses: actions/cache/restore@v5
-        with:
-          path: ${{ github.workspace }}/.ccache
-          key: ccache-android-Linux-V8-${{ steps.commits.outputs.base }}
-          restore-keys: |
-            ccache-android-Linux-V8-
-
+      # Reuses the Gradle dependency cache that master pushes save; this workflow never saves a
+      # cache of its own. Keep the build arguments below in sync with build-android.yml.
       - name: Restore Gradle dependencies
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.gradle/caches/modules-2
           key: gradle-android-Linux-${{ hashFiles('Apps/Playground/Android/**/*.gradle', 'Apps/Playground/Android/**/gradle*.properties', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/**/*.gradle', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/**/gradle*.properties') }}
@@ -301,7 +280,7 @@ jobs:
 
       - name: Upload report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: binary-size-android-arm64
           path: ${{ runner.temp }}/binary-size-android/report
@@ -313,7 +292,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
           filter: blob:none
@@ -347,7 +326,7 @@ jobs:
       # Reuses the compiler cache that master pushes save for Ubuntu_Clang_JSC; this workflow
       # never saves a cache of its own. Keep the build arguments below in sync with build-linux.yml.
       - name: Restore ccache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ github.workspace }}/.ccache
           key: ccache-clang-JavaScriptCore-OpenGL-false-${{ steps.commits.outputs.base }}
@@ -411,9 +390,122 @@ jobs:
 
       - name: Upload report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: binary-size-linux-x64
           path: ${{ runner.temp }}/binary-size-linux/report
           retention-days: 14
           if-no-files-found: ignore
+
+  PR_comment_artifact:
+    if: ${{ always() && github.event_name == 'pull_request' && !cancelled() }}
+    needs: [Win32_x64_D3D11, Android_arm64_V8, Linux_x64_Clang_JSC]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/test-binary-size-comment.py
+            .github/workflows/binary-size-comment.yml
+          sparse-checkout-cone-mode: false
+
+      - name: Test privileged comment validation
+        run: python3 .github/scripts/test-binary-size-comment.py --work-dir "$RUNNER_TEMP/binary-size-comment-test"
+
+      - name: Find available size reports
+        id: reports
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+            > "$RUNNER_TEMP/artifacts.json"
+          python3 - "$RUNNER_TEMP/artifacts.json" "$GITHUB_OUTPUT" <<'PY'
+          import json
+          import sys
+
+          expected = ("binary-size", "binary-size-android-arm64", "binary-size-linux-x64")
+          with open(sys.argv[1], encoding="utf-8") as source:
+              response = json.load(source)
+          artifacts = response.get("artifacts")
+          if response.get("total_count", 0) > 100 or not isinstance(artifacts, list):
+              raise SystemExit("The workflow artifact list is invalid.")
+          names = [artifact.get("name") for artifact in artifacts if isinstance(artifact, dict) and artifact.get("expired") is False]
+          with open(sys.argv[2], "a", encoding="utf-8") as output:
+              for name in expected:
+                  count = names.count(name)
+                  if count > 1:
+                      raise SystemExit(f"The workflow has more than one {name} artifact.")
+                  output.write(f"{name}={'true' if count == 1 else 'false'}\n")
+          PY
+
+      - name: Download Win32 size report
+        if: steps.reports.outputs['binary-size'] == 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: binary-size
+          path: ${{ runner.temp }}/binary-size-reports/binary-size
+
+      - name: Download Android size report
+        if: steps.reports.outputs['binary-size-android-arm64'] == 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: binary-size-android-arm64
+          path: ${{ runner.temp }}/binary-size-reports/binary-size-android-arm64
+
+      - name: Download Linux size report
+        if: steps.reports.outputs['binary-size-linux-x64'] == 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: binary-size-linux-x64
+          path: ${{ runner.temp }}/binary-size-reports/binary-size-linux-x64
+
+      - name: Assemble comment data
+        shell: pwsh
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:PR_NUMBER -notmatch '^[1-9][0-9]*$') { throw 'Invalid pull request number.' }
+          if ($env:HEAD_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Invalid pull request head SHA.' }
+
+          $output = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/binary-size-pr-comment"
+          $reports = [ordered]@{}
+          $artifacts = [ordered]@{
+              win32 = 'binary-size'
+              android = 'binary-size-android-arm64'
+              linux = 'binary-size-linux-x64'
+          }
+          foreach ($id in $artifacts.Keys) {
+              $path = "$env:RUNNER_TEMP/binary-size-reports/$($artifacts[$id])/report.json"
+              if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+              $report = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+              if ($report.head.sha -ne $env:HEAD_SHA) { throw "$id report has a different head SHA." }
+              $binaries = @($report.binaries)
+              if ($binaries.Count -ne 1) { throw "$id report must contain exactly one binary." }
+              $reports[$id] = [ordered]@{
+                  base = $binaries[0].base.size
+                  head = $binaries[0].head.size
+              }
+          }
+          $data = [ordered]@{
+              version = 1
+              pullRequest = [int64]$env:PR_NUMBER
+              headSha = $env:HEAD_SHA
+              reports = $reports
+          }
+          [IO.File]::WriteAllText(
+              (Join-Path $output 'comment-data.json'),
+              ($data | ConvertTo-Json -Depth 4 -Compress))
+
+      - name: Upload comment data
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: binary-size-pr-comment
+          path: ${{ runner.temp }}/binary-size-pr-comment
+          retention-days: 3
+          if-no-files-found: error

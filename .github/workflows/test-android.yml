@@ -52,7 +52,7 @@ jobs:
       - name: Wait for snapshot shutdown
         run: timeout 60s bash -c 'while pgrep -f "[q]emu-system.*-avd babylon-native-tests" > /dev/null; do sleep 1; done'
       - name: Save clean emulator snapshot
-        if: steps.avd-cache.outputs.cache-matched-key == ''
+        if: github.event_name == 'push' && steps.avd-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v5
         with:
           path: |

@@ -21,7 +21,7 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-if(WIN32 OR (APPLE AND NOT IOS) OR (UNIX AND NOT ANDROID AND NOT APPLE))
+if((WIN32 AND NOT WINDOWS_STORE) OR (APPLE AND NOT IOS) OR (UNIX AND NOT ANDROID AND NOT APPLE))
     FetchContent_MakeAvailable_With_Message(googletest)
 endif()
 
@@ -53,6 +53,27 @@ if(ANDROID)
         log
         EGL
         GLESv3)
+    return()
+endif()
+
+if(WINDOWS_STORE)
+    message(STATUS "Install include directory: ${INSTALL_DIR}/include")
+    set(INSTALL_LIBS_DIR "${INSTALL_DIR}/lib")
+    message(STATUS "Install lib directory: ${INSTALL_LIBS_DIR}")
+
+    file(GLOB INSTALL_LIBS "${INSTALL_LIBS_DIR}/*.lib")
+    if(NOT EXISTS "${INSTALL_LIBS_DIR}/${CMAKE_STATIC_LIBRARY_PREFIX}Embedding${CMAKE_STATIC_LIBRARY_SUFFIX}")
+        message(FATAL_ERROR "The installed UWP package does not contain Embedding")
+    endif()
+
+    add_executable(TestInstallEmbedding Embedding.cpp)
+    target_include_directories(TestInstallEmbedding PRIVATE "${INSTALL_DIR}/include")
+    target_link_libraries(TestInstallEmbedding PRIVATE
+        ${INSTALL_LIBS}
+        chakrart
+        d3d11
+        d3dcompiler
+        windowsapp)
     return()
 endif()
 
