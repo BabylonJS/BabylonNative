@@ -162,7 +162,7 @@ namespace Babylon::Polyfills::Internal
         // XHR performs the UTF-8 decode itself so it can remove a BOM exactly once. Some UrlLib
         // string backends return raw bytes while Windows HTTP and UWP files return decoded text.
         m_request->ResponseType(UrlLib::UrlResponseType::Buffer);
-        info.This().As<Napi::Object>().DefineProperty(Napi::PropertyDescriptor::Value(EVENT_LISTENER_STORE_NAME, Napi::Array::New(info.Env()), napi_default));
+        info.This().As<Napi::Object>().Set(EVENT_LISTENER_STORE_NAME, Napi::Array::New(info.Env()));
     }
 
     Napi::Value XMLHttpRequest::GetReadyState(const Napi::CallbackInfo&)
@@ -377,7 +377,7 @@ namespace Babylon::Polyfills::Internal
                 if ((*it)->Active && callback.IsFunction() && callback.As<Napi::Function>() == eventHandler)
                 {
                     (*it)->Active = false;
-                    eventListenerStore.Delete((*it)->Id);
+                    eventListenerStore.Set((*it)->Id, info.Env().Undefined());
                     eventListeners.erase(it);
                     break;
                 }
@@ -412,15 +412,7 @@ namespace Babylon::Polyfills::Internal
 
         const auto target = info.This().As<Napi::Object>();
         SetReadyState(target, ReadyState::Done);
-        if (m_sendId != abortedSendId)
-        {
-            return;
-        }
         RaiseEvent(target, EventType::Abort);
-        if (m_sendId != abortedSendId)
-        {
-            return;
-        }
         RaiseEvent(target, EventType::LoadEnd);
         if (m_sendId == abortedSendId)
         {
@@ -563,13 +555,6 @@ namespace Babylon::Polyfills::Internal
                     m_statusCode = failed ? 0 : statusCode;
                     m_statusText = failed ? "" : std::string{request->StatusText()};
                     SetReadyState(self.Value(), ReadyState::Done);
-                    if (sendId != m_sendId)
-                    {
-#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
-                        RaiseEvent(self.Value(), EventType::StaleRequestSettled);
-#endif
-                        return;
-                    }
                     m_terminalEventSendId = sendId;
                     {
                         const auto resetTerminalEvent = gsl::finally([this] {
@@ -606,11 +591,12 @@ namespace Babylon::Polyfills::Internal
             listeners = it->second;
         }
 
+        auto eventListenerStore = GetEventListenerStore(target);
         for (const auto& listener : listeners)
         {
             if (listener->Active)
             {
-                auto callback = GetEventListenerStore(target).Get(listener->Id);
+                auto callback = eventListenerStore.Get(listener->Id);
                 if (callback.IsFunction())
                 {
                     callback.As<Napi::Function>().Call({});
@@ -619,9 +605,17 @@ namespace Babylon::Polyfills::Internal
         }
     }
 
-    Napi::Array XMLHttpRequest::GetEventListenerStore(const Napi::Object& target)
+    Napi::Array XMLHttpRequest::GetEventListenerStore(Napi::Object target)
     {
-        return target.Get(EVENT_LISTENER_STORE_NAME).As<Napi::Array>();
+        auto value = target.Get(EVENT_LISTENER_STORE_NAME);
+        if (!value.IsArray())
+        {
+            auto eventListenerStore = Napi::Array::New(Env());
+            target.Set(EVENT_LISTENER_STORE_NAME, eventListenerStore);
+            return eventListenerStore;
+        }
+
+        return value.As<Napi::Array>();
     }
 
     std::shared_ptr<UrlLib::UrlRequest> XMLHttpRequest::CreateRequest() const

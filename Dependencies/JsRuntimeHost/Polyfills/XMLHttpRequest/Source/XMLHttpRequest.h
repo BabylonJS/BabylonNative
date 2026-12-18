@@ -58,7 +58,7 @@ namespace Babylon::Polyfills::Internal
 
         void SetReadyState(const Napi::Object& target, ReadyState readyState);
         void RaiseEvent(const Napi::Object& target, const char* eventType);
-        Napi::Array GetEventListenerStore(const Napi::Object& target);
+        Napi::Array GetEventListenerStore(Napi::Object target);
         std::shared_ptr<UrlLib::UrlRequest> CreateRequest() const;
 
         struct EventListener

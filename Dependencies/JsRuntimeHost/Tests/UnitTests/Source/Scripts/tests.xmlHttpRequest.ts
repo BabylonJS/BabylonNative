@@ -227,6 +227,25 @@ describe("XMLHTTPRequest", function () {
         expect(events).to.eql(["readystatechange:1", "readystatechange:4", "abort:4", "loadend:4"]);
     });
 
+    it("should preserve loadend when reopening from an abort handler", async function () {
+        const xhr = new XMLHttpRequest();
+        const events: string[] = [];
+        const staleRequestSettled = waitForEvent(xhr, "__jsRuntimeHostStaleRequestSettled");
+        xhr.addEventListener("abort", () => {
+            events.push("abort");
+            xhr.open("GET", "app:///Assets/symlink_target.js");
+        });
+        xhr.addEventListener("loadend", () => events.push("loadend"));
+
+        xhr.open("GET", "app:///Assets/Halo_Believe.ply");
+        xhr.send();
+        xhr.abort();
+        await staleRequestSettled;
+
+        expect(events).to.eql(["abort", "loadend"]);
+        expect(xhr.readyState).to.equal(XMLHttpRequest.OPENED);
+    });
+
     it("should reset without events when aborted after completion", async function () {
         const xhr = new XMLHttpRequest();
         const events = recordEvents(xhr, ["readystatechange", "load", "error", "abort", "loadend"]);
@@ -378,6 +397,34 @@ describe("XMLHTTPRequest", function () {
         expect(xhr.readyState).to.equal(XMLHttpRequest.OPENED);
     });
 
+    it("should preserve terminal events when reopening from readystatechange DONE", async function () {
+        const xhr = new XMLHttpRequest();
+        const events: string[] = [];
+        let reopened = false;
+        const terminalSettled = new Promise<void>((resolve) => {
+            xhr.addEventListener("loadend", () => {
+                events.push("loadend");
+                resolve();
+            });
+            xhr.addEventListener("__jsRuntimeHostStaleRequestSettled", () => resolve());
+        });
+        xhr.addEventListener("readystatechange", () => {
+            if (xhr.readyState === XMLHttpRequest.DONE && !reopened) {
+                reopened = true;
+                events.push("readystatechange");
+                xhr.open("GET", "app:///Assets/Halo_Believe.ply");
+            }
+        });
+        xhr.addEventListener("load", () => events.push("load"));
+
+        xhr.open("GET", "app:///Assets/symlink_target.js");
+        xhr.send();
+        await terminalSettled;
+
+        expect(events).to.eql(["readystatechange", "load", "loadend"]);
+        expect(xhr.readyState).to.equal(XMLHttpRequest.OPENED);
+    });
+
     it("should abort a replacement request started from a load handler", async function () {
         const xhr = new XMLHttpRequest();
         const events: string[] = [];
@@ -442,6 +489,24 @@ describe("XMLHTTPRequest", function () {
         await complete;
 
         expect(calls).to.eql(["remover", "after"]);
+    });
+
+    it("should recover if the JavaScript listener store is replaced", async function () {
+        const xhr: any = new XMLHttpRequest();
+        xhr.__jsRuntimeHostXMLHttpRequestEventListeners = null;
+        const calls: string[] = [];
+        const complete = new Promise<void>((resolve) => {
+            xhr.addEventListener("loadend", () => {
+                calls.push("loadend");
+                resolve();
+            });
+        });
+
+        xhr.open("GET", "app:///Assets/symlink_target.js");
+        xhr.send();
+        await complete;
+
+        expect(calls).to.eql(["loadend"]);
     });
 
     it("should throw something when opening //", async function () {
