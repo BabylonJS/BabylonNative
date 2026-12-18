@@ -86,7 +86,7 @@ jobs:
         run: |
           cmake Install/Test ^
             -B "build/TestInstall_UWP_%PLATFORM%%BUILD_SUFFIX%" ^
-            -G "Visual Studio 17 2022" ^
+            -G "Visual Studio 18 2026" ^
             -D CMAKE_SYSTEM_NAME=WindowsStore ^
             -D CMAKE_SYSTEM_VERSION=10.0 ^
             -A "%PLATFORM%" ^
@@ -116,5 +116,5 @@ jobs:
           {
             echo '| Platform | Generator | Configuration | Architecture | JavaScript engine | Graphics API | Install | Consumer build | Consumer run |'
             echo '|---|---|---|---|---|---|---|---|---|'
-            echo "| UWP | Visual Studio 17 2022 | RelWithDebInfo | x64 | Chakra | D3D11 | ${INSTALL_OUTCOME} | configure: ${CONSUMER_CONFIGURE_OUTCOME}; build: ${CONSUMER_BUILD_OUTCOME} | unsupported (UWP package deployment required) |"
+            echo "| UWP | Visual Studio 18 2026 | RelWithDebInfo | x64 | Chakra | D3D11 | ${INSTALL_OUTCOME} | configure: ${CONSUMER_CONFIGURE_OUTCOME}; build: ${CONSUMER_BUILD_OUTCOME} | unsupported (UWP package deployment required) |"
           } >> "$GITHUB_STEP_SUMMARY"
