@@ -330,7 +330,18 @@ TEST(Device, BgfxStatsCanBeReadBetweenFrames)
                                 stats.Get("submittedFrameNum").IsNumber() &&
                                 stats.Get("gpuFrameNum").IsNumber() &&
                                 stats.Get("numDraw").IsNumber() &&
+                                stats.Get("numDynamicIndexBuffers").IsNumber() &&
+                                stats.Get("numDynamicVertexBuffers").IsNumber() &&
+                                stats.Get("numFrameBuffers").IsNumber() &&
+                                stats.Get("numIndexBuffers").IsNumber() &&
+                                stats.Get("numOcclusionQueries").IsNumber() &&
+                                stats.Get("numPrograms").IsNumber() &&
+                                stats.Get("numShaders").IsNumber() &&
+                                stats.Get("numTextures").IsNumber() &&
                                 stats.Get("textureMemoryUsed").IsString() &&
+                                stats.Get("numUniforms").IsNumber() &&
+                                stats.Get("numVertexBuffers").IsNumber() &&
+                                stats.Get("numVertexLayouts").IsNumber() &&
                                 stats.Get("width").IsNumber() &&
                                 stats.Get("height").IsNumber() &&
                                 stats.Get("renderer").IsString() &&

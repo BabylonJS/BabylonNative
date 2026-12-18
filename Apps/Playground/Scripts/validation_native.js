@@ -52,6 +52,7 @@
     const listTests = !!opts.listTests;
     const includeExcluded = !!opts.includeExcluded;
     const validationProfile = (typeof opts.validationProfile === "string") ? opts.validationProfile : "";
+    const resourceReportName = (typeof opts.resourceReport === "string") ? opts.resourceReport : "";
     const testFilters = Array.isArray(opts.testFilters) ? opts.testFilters.map(s => String(s).toLowerCase()) : [];
     const testIndices = Array.isArray(opts.testIndices) ? opts.testIndices.map(n => +n) : [];
     // One-based capture frame; extend rendering to let RenderDoc finalize.
@@ -96,6 +97,30 @@
         "basis-worker": "run Blob URL worker scripts (the Basis transcoder) in-process while the test runs",
     };
     let appliedWorkarounds = [];
+    const resourceRecords = [];
+    let resourceEnvironmentStats = null;
+    let resourceProfileUnavailableReason = "";
+    let resourceLastObservedFrameNum = null;
+    let resourceMissingSnapshotCount = 0;
+
+    const RESOURCE_METRICS = [
+        "numDynamicIndexBuffers",
+        "numDynamicVertexBuffers",
+        "numFrameBuffers",
+        "numIndexBuffers",
+        "numOcclusionQueries",
+        "numPrograms",
+        "numShaders",
+        "numTextures",
+        "numUniforms",
+        "numVertexBuffers",
+        "numVertexLayouts",
+        "textureMemoryUsed",
+        "renderTargetMemoryUsed",
+        "transientVertexBufferUsed",
+        "transientIndexBufferUsed",
+        "gpuMemoryUsed"
+    ];
 
     function hasWorkaround(test, id) {
         return !!test && Array.isArray(test.workarounds) && test.workarounds.indexOf(id) !== -1;
@@ -896,9 +921,11 @@
     }
 
     // Every completion path must stop rendering and clean up exactly once.
-    function makeTestDone(outerDone, test) {
+    function makeTestDone(outerDone, test, index) {
         let finished = false;
-        return function (status) {
+        let resourceStartFrameNum = null;
+        let resourceFrameSubmitted = false;
+        const done = function (status) {
             if (finished) {
                 return;
             }
@@ -915,8 +942,172 @@
                 console.error("Test '" + test.title + "' failed (uncaptured GPU errors)");
                 status = false;
             }
+            recordResourceSnapshot(index, test, status, resourceStartFrameNum, resourceFrameSubmitted);
             outerDone(status);
         };
+        done.markResourceFrameSubmitted = function () {
+            resourceFrameSubmitted = true;
+        };
+        done.setResourceStartFrameNumber = function (frameNumber) {
+            resourceStartFrameNum = frameNumber;
+        };
+        return done;
+    }
+
+    function resourceFrameNumber(stats) {
+        const value = stats && stats.submittedFrameNum;
+        return typeof value === "number" && isFinite(value) && value >= 0 && Math.floor(value) === value
+            ? value
+            : null;
+    }
+
+    function resourceStartFrameNumber() {
+        if (!resourceReportName || resourceProfileUnavailableReason) {
+            return null;
+        }
+        try {
+            const stats = TestUtils.getBgfxStats();
+            const frameNumber = resourceFrameNumber(stats);
+            if (frameNumber !== null) {
+                resourceLastObservedFrameNum = frameNumber;
+                return frameNumber;
+            }
+            return resourceLastObservedFrameNum;
+        } catch (error) {
+            resourceProfileUnavailableReason = "Unable to read the starting bgfx statistics snapshot: " + (error.stack || error);
+            console.warn("Resource profile: " + resourceProfileUnavailableReason);
+            return null;
+        }
+    }
+
+    function recordMissingResourceSnapshot(index, test, status, reason) {
+        resourceMissingSnapshotCount++;
+        resourceRecords.push({
+            index: index,
+            title: test.title || "",
+            referenceImage: test.referenceImage || "",
+            status: status ? "passed" : "failed",
+            resources: null,
+            reason: reason
+        });
+    }
+
+    function recordResourceSnapshot(index, test, status, resourceStartFrameNum, resourceFrameSubmitted) {
+        if (!resourceReportName || resourceProfileUnavailableReason) {
+            return;
+        }
+        if (!resourceFrameSubmitted) {
+            recordMissingResourceSnapshot(index, test, status, "the test completed before its render loop submitted a frame");
+            return;
+        }
+        if (resourceStartFrameNum === null) {
+            recordMissingResourceSnapshot(index, test, status, "no completed bgfx frame was available before the test rendered");
+            return;
+        }
+        try {
+            const stats = TestUtils.getBgfxStats();
+            if (!stats || stats.ready === false) {
+                recordMissingResourceSnapshot(
+                    index,
+                    test,
+                    status,
+                    "bgfx statistics were not ready after the test's final completed frame");
+                return;
+            }
+            const submittedFrameNum = resourceFrameNumber(stats);
+            if (submittedFrameNum === null) {
+                recordMissingResourceSnapshot(index, test, status, "the bgfx snapshot has no valid submitted frame number");
+                return;
+            }
+            if (submittedFrameNum <= resourceStartFrameNum) {
+                recordMissingResourceSnapshot(index, test, status, "the test completed without a newer completed bgfx frame");
+                return;
+            }
+            resourceLastObservedFrameNum = submittedFrameNum;
+            if (!resourceEnvironmentStats) {
+                resourceEnvironmentStats = stats;
+            }
+            const resources = {};
+            for (let metricIndex = 0; metricIndex < RESOURCE_METRICS.length; ++metricIndex) {
+                const name = RESOURCE_METRICS[metricIndex];
+                const value = stats[name];
+                if (typeof value === "number" || typeof value === "string") {
+                    resources[name] = value;
+                }
+            }
+            resourceRecords.push({
+                index: index,
+                title: test.title || "",
+                referenceImage: test.referenceImage || "",
+                status: status ? "passed" : "failed",
+                submittedFrameNum: submittedFrameNum,
+                resources: resources
+            });
+        } catch (error) {
+            resourceProfileUnavailableReason = "Unable to read bgfx statistics: " + (error.stack || error);
+            console.warn("Resource profile: " + resourceProfileUnavailableReason);
+        }
+    }
+
+    function resolveResourceReportPath(path) {
+        if (/^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(path)) {
+            return path;
+        }
+        return TestUtils.getOutputDirectory() + "/" + path;
+    }
+
+    function writeResourceReport() {
+        if (!resourceReportName) {
+            return;
+        }
+        if (typeof TestUtils.writeTextFile !== "function") {
+            console.warn("Resource profile: TestUtils.writeTextFile is unavailable.");
+            return;
+        }
+        const stats = resourceEnvironmentStats || {};
+        const report = {
+            schemaVersion: 1,
+            reportType: "validation-resources",
+            generatedAtUtc: new Date().toISOString(),
+            revision: opts.resourceRevision || "unknown",
+            environment: {
+                os: TestUtils.getPlatformName() === "Unix" ? "Linux" : TestUtils.getPlatformName(),
+                graphicsApi: TestUtils.getGraphicsApiName(),
+                jsEngine: TestUtils.getJavaScriptEngineName(),
+                configuration: opts.resourceConfiguration || "unknown",
+                renderer: stats.renderer || "unknown",
+                vendorId: typeof stats.vendorId === "number" ? stats.vendorId : null,
+                deviceId: typeof stats.deviceId === "number" ? stats.deviceId : null
+            },
+            settings: {
+                validationProfile: validationProfile,
+                testFilters: testFilters,
+                testIndices: testIndices,
+                includeExcluded: includeExcluded,
+                runOnce: justOnce,
+                stopOnFirstFailure: stopOnFirstFailure,
+                captureFrame: cliCaptureFrame
+            },
+            notes: [
+                "Advisory only: resource changes do not affect validation pass/fail.",
+                "Each entry is the latest completed bgfx snapshot before that test is disposed.",
+                "Compare reports collected with the same backend, JavaScript engine, configuration, test selection, and test order."
+            ],
+            unavailableReason: resourceProfileUnavailableReason || null,
+            tests: resourceRecords
+        };
+        try {
+            if (resourceMissingSnapshotCount > 0) {
+                console.warn(
+                    "Resource profile: " + resourceMissingSnapshotCount +
+                    " test(s) have no attributed bgfx snapshot; see the report reasons.");
+            }
+            const reportPath = resolveResourceReportPath(resourceReportName);
+            TestUtils.writeTextFile(reportPath, JSON.stringify(report, null, 2) + "\n");
+            console.log("Resource profile: " + reportPath + " (" + resourceRecords.length + " tests)");
+        } catch (error) {
+            console.warn("Resource profile write failed: " + (error.stack || error));
+        }
     }
 
     function logFailureDiagnostics(test) {
@@ -1007,6 +1198,15 @@
                 console.log("  - " + failedTitles[n]);
             }
         }
+    }
+
+    function finishValidation(exitCode) {
+        logRunSummary();
+        writeResourceReport();
+        if (engine) {
+            engine.dispose();
+        }
+        TestUtils.exit(exitCode);
     }
 
     const isDawn = TestUtils.getGraphicsApiName() === "WebGPU";
@@ -1587,6 +1787,7 @@
                         effectLayerPrimed = true;
                         noteWorkaround(test, "prime-effect-layers");
                         currentScene.render();
+                        done.markResourceFrameSubmitted();
                         return;
                     }
 
@@ -1597,6 +1798,7 @@
                     }
 
                     currentScene.render();
+                    done.markResourceFrameSubmitted();
 
                     if (frameIndex === compareFrame) {
                         // Queue the framebuffer readback. The callback runs
@@ -1786,6 +1988,7 @@
             }
             outerDone(shaderFailure ? false : status);
         };
+        done.markResourceFrameSubmitted = outerDone.markResourceFrameSubmitted;
 
         if (test.sceneFolder) {
             BABYLON.SceneLoader.Load(config.root + test.sceneFolder, test.sceneFilename, engine, function (newScene) {
@@ -2045,7 +2248,7 @@
     function runTest(index, outerDone) {
         const test = config.tests[index];
         uncapturedErrorsAtTestStart = getUncapturedErrorCount();
-        const done = makeTestDone(outerDone, test);
+        const done = makeTestDone(outerDone, test, index);
         appliedWorkarounds = [];
         if (index >= config.tests.length) {
             done(false);
@@ -2072,6 +2275,7 @@
             failTest(done);
             return;
         }
+        done.setResourceStartFrameNumber(resourceStartFrameNumber());
 
         seed = 1;
         Math.random = seededRandom;
@@ -2321,11 +2525,7 @@
                     break;
                 }
                 if (i >= config.tests.length) {
-                    logRunSummary();
-                    if (engine) {
-                        engine.dispose();
-                    }
-                    TestUtils.exit(failedCount > 0 ? -1 : 0);
+                    finishValidation(failedCount > 0 ? -1 : 0);
                     return;
                 }
                 const currentTitle = config.tests[i].title || "(unnamed)";
@@ -2337,8 +2537,7 @@
                         // failTest() already triggered the debugger before
                         // reaching this callback; no second `debugger` here.
                         if (stopOnFirstFailure) {
-                            logRunSummary();
-                            TestUtils.exit(-1);
+                            finishValidation(-1);
                             return;
                         }
                     } else {
@@ -2347,17 +2546,12 @@
                     if (readbackCanceled) {
                         console.error("Framebuffer readback was canceled (graphics device lost) during '" + currentTitle +
                             "'; aborting the remaining tests.");
-                        logRunSummary();
-                        TestUtils.exit(-1);
+                        finishValidation(-1);
                         return;
                     }
                     i++;
                     if (justOnce || i >= config.tests.length) {
-                        logRunSummary();
-                        if (engine) {
-                            engine.dispose();
-                        }
-                        TestUtils.exit(failedCount > 0 ? -1 : 0);
+                        finishValidation(failedCount > 0 ? -1 : 0);
                         return;
                     }
                     // Defer next iteration to avoid blowing Chakra's
@@ -2375,6 +2569,19 @@
         console.log("Starting");
         TestUtils.setTitle("Starting Native Validation Tests");
         TestUtils.updateSize(testWidth, testHeight);
+        if (resourceReportName) {
+            if (isDawn || typeof TestUtils.getBgfxStats !== "function") {
+                resourceProfileUnavailableReason = "A bgfx-backed TestUtils.getBgfxStats implementation is required.";
+                console.warn("Resource profile: " + resourceProfileUnavailableReason);
+            } else {
+                try {
+                    TestUtils.getBgfxStats();
+                } catch (error) {
+                    resourceProfileUnavailableReason = "Unable to start bgfx statistics sampling: " + (error.stack || error);
+                    console.warn("Resource profile: " + resourceProfileUnavailableReason);
+                }
+            }
+        }
         xhr.send();
     }
 

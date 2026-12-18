@@ -223,7 +223,11 @@ jobs:
         shell: cmd
         run: |
           cd build\${{ steps.vars.outputs.solution_name }}\Apps\Playground\RelWithDebInfo
-          Playground ${{ !inputs.enable-sanitizers && '--test-timeout=120' || '' }} app:///Scripts/validation_native.js
+          Playground ${{ !inputs.enable-sanitizers && '--test-timeout=120' || '' }} ^
+            --resource-report=Resources/validation-resources.json ^
+            --resource-revision="${{ github.sha }}" ^
+            --resource-configuration=RelWithDebInfo ^
+            app:///Scripts/validation_native.js
 
       # NativeWebGPU (WebGPU) validation with pixel comparison. CI uses the
       # Microsoft software adapter (WARP); scenes whose output differs from the
@@ -239,6 +243,32 @@ jobs:
         run: |
           cd build\${{ steps.vars.outputs.solution_name }}\Apps\Playground\RelWithDebInfo
           Playground --headless --test-timeout=300 app:///Scripts/validation_native.js
+
+      - name: Summarize Validation Resources
+        if: ${{ always() && inputs.graphics-api != 'D3D12' && inputs.napi-type == 'V8' && !inputs.nativewebgpu }}
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $report = "build/${{ steps.vars.outputs.solution_name }}/Apps/Playground/Resources/validation-resources.json"
+          if (Test-Path $report) {
+            node .github/scripts/resource-report.mjs $report | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+          } else {
+            @(
+              "## Babylon Native validation resource report",
+              "",
+              "The advisory validation run did not produce a resource report. Validation pass/fail was unaffected."
+            ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+          }
+
+      - name: Upload Validation Resource Profile
+        if: ${{ always() && inputs.graphics-api != 'D3D12' && inputs.napi-type == 'V8' && !inputs.nativewebgpu }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.vars.outputs.solution_name }}-${{ inputs.graphics-api }}-validation-resources
+          path: build/${{ steps.vars.outputs.solution_name }}/Apps/Playground/Resources/validation-resources.json
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Pause test metrics
         if: ${{ always() && steps.test-metrics-start.outcome == 'success' }}

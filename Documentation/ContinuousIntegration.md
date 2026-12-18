@@ -7,6 +7,14 @@ This is done for various platforms when a PR is opened, for nightly build and wh
 To keep PR feedback fast, the slow or runner-scarce jobs run only in Azure nightly pipelines (at the repo root; both can also be queued manually): Hermes builds and the macOS-hosted Android builds run in `nightly.yml`, and the Win32 and macOS sanitizer builds run in `nightly-extended.yml`. Pushing a new commit to a PR cancels that PR's in-flight CI run.
 CI will also take care of code quality: Warnings are treated as error and will break the build. A PR can't be merged if the build fails.
 
+The existing Win32 V8/D3D11 and Linux Clang/JavaScriptCore OpenGL and Vulkan
+validation runs also write an advisory JSON resource profile. The profile
+captures completed-frame bgfx resource counts and memory estimates before each
+scene is disposed, adds a non-gating job summary, and is retained as a
+seven-day artifact. Use `.github/scripts/resource-report.mjs` to render one
+profile or compare it with a base profile collected with the same environment,
+selection, and test order. Resource deltas never fail CI.
+
 PR and master-push checks run through `.github/workflows/ci.yml`. The Linux,
 Android and Win32 builds use ccache; PR runs restore the cache saved by the latest
 master push, and only master pushes save it. Win32 builds keep the Visual Studio

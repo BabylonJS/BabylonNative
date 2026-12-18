@@ -241,6 +241,10 @@ jobs:
         continue-on-error: true
         run: ./.github/scripts/build-metrics.ps1 Start -Phase Test
 
+      - name: Test Validation Resource Report
+        if: ${{ !inputs.nativewebgpu && inputs.graphics-api == 'OpenGL' && inputs.js-engine == 'JavaScriptCore' && inputs.cc == 'clang' }}
+        run: node .github/scripts/test-resource-report.mjs
+
       - name: Validation Tests
         if: ${{ !inputs.nativewebgpu && inputs.js-engine == 'JavaScriptCore' && inputs.cc == 'clang' }}
         timeout-minutes: 60
@@ -252,14 +256,42 @@ jobs:
           validation_options=()
           if [ "$GRAPHICS_API" = "Vulkan" ]; then
             printf '%s\n' \
-              'globalThis._playgroundOptions = { validationProfile: "linux-vulkan-lavapipe" };' \
+              'globalThis._playgroundOptions = Object.assign(globalThis._playgroundOptions || {}, { validationProfile: "linux-vulkan-lavapipe" });' \
               > Scripts/vulkan_ci_options.js
             validation_options+=(app:///Scripts/vulkan_ci_options.js)
           fi
           xvfb-run --auto-servernum ./Playground \
             ${{ !inputs.enable-sanitizers && '--test-timeout=120' || '' }} \
+            --resource-report=Resources/validation-resources.json \
+            --resource-revision="${{ github.sha }}" \
+            --resource-configuration=RelWithDebInfo \
             "${validation_options[@]}" \
             app:///Scripts/validation_native.js
+
+      - name: Summarize Validation Resources
+        if: ${{ always() && !inputs.nativewebgpu && inputs.js-engine == 'JavaScriptCore' && inputs.cc == 'clang' }}
+        continue-on-error: true
+        run: |
+          report=build/Linux/Apps/Playground/Resources/validation-resources.json
+          if [ -f "$report" ]; then
+            node .github/scripts/resource-report.mjs "$report" >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '%s\n' \
+              '## Babylon Native validation resource report' \
+              '' \
+              'The advisory validation run did not produce a resource report. Validation pass/fail was unaffected.' \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload Validation Resource Profile
+        if: ${{ always() && !inputs.nativewebgpu && inputs.js-engine == 'JavaScriptCore' && inputs.cc == 'clang' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ inputs.graphics-api }}-Clang-JavaScriptCore-validation-resources
+          path: build/Linux/Apps/Playground/Resources/validation-resources.json
+          if-no-files-found: warn
+          retention-days: 7
 
       # Advisory only: this reuses the already-built OpenGL/JSC Playground on one
       # pull-request runner. The report records variability but evaluates no limit.

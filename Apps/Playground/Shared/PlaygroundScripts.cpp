@@ -150,6 +150,12 @@ namespace Playground
                 js.Set("performanceRevision", Napi::String::New(env, options.PerformanceRevision));
                 js.Set("performanceConfiguration", Napi::String::New(env, options.PerformanceConfiguration));
             }
+            if (options.ResourceReport.has_value())
+            {
+                js.Set("resourceReport", Napi::String::New(env, *options.ResourceReport));
+                js.Set("resourceRevision", Napi::String::New(env, options.ResourceRevision));
+                js.Set("resourceConfiguration", Napi::String::New(env, options.ResourceConfiguration));
+            }
             if (options.SaveResults.has_value())
             {
                 js.Set("saveResults", Napi::Boolean::New(env, *options.SaveResults));
