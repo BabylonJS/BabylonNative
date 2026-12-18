@@ -876,27 +876,42 @@ void napi_env__::init_to_number_function() {
   JSValueProtect(context, to_number_function);
 }
 
-void napi_env__::init_date_prototype_get_time() {
+// Lazily create an unexposed context in the same JSContextGroupRef so Date
+// extraction uses the intrinsic Date.prototype.getTime regardless of any
+// mutations made to env->context before or after Napi::Attach.
+bool napi_env__::ensure_date_prototype_get_time() {
+  if (date_prototype_get_time != nullptr) {
+    return true;
+  }
+
+  JSContextGroupRef group{JSContextGetGroup(context)};
+  if (group == nullptr) {
+    return false;
+  }
+
+  JSGlobalContextRef helper_context{JSGlobalContextCreateInGroup(group, nullptr)};
+  if (helper_context == nullptr) {
+    return false;
+  }
+
   JSValueRef exception{};
-  JSObjectRef sample_date = JSObjectMakeDate(context, 0, nullptr, &exception);
-  if (exception != nullptr || sample_date == nullptr) {
-    return;
+  JSObjectRef global{JSContextGetGlobalObject(helper_context)};
+  JSValueRef date_ctor{global != nullptr ? JSObjectGetProperty(helper_context, global, JSString("Date"), &exception) : nullptr};
+  JSObjectRef date_ctor_obj{(exception == nullptr && date_ctor != nullptr) ? JSValueToObject(helper_context, date_ctor, &exception) : nullptr};
+  JSValueRef prototype{(exception == nullptr && date_ctor_obj != nullptr) ? JSObjectGetProperty(helper_context, date_ctor_obj, JSString("prototype"), &exception) : nullptr};
+  JSObjectRef prototype_obj{(exception == nullptr && prototype != nullptr) ? JSValueToObject(helper_context, prototype, &exception) : nullptr};
+  JSValueRef get_time{(exception == nullptr && prototype_obj != nullptr) ? JSObjectGetProperty(helper_context, prototype_obj, JSString("getTime"), &exception) : nullptr};
+  JSObjectRef get_time_obj{(exception == nullptr && get_time != nullptr) ? JSValueToObject(helper_context, get_time, &exception) : nullptr};
+
+  if (exception != nullptr || get_time_obj == nullptr || !JSObjectIsFunction(helper_context, get_time_obj)) {
+    JSGlobalContextRelease(helper_context);
+    return false;
   }
-  JSValueRef prototype = JSObjectGetPrototype(context, sample_date);
-  JSObjectRef prototype_obj = JSValueToObject(context, prototype, &exception);
-  if (exception != nullptr || prototype_obj == nullptr) {
-    return;
-  }
-  JSValueRef get_time = JSObjectGetProperty(context, prototype_obj, JSString("getTime"), &exception);
-  if (exception != nullptr) {
-    return;
-  }
-  JSObjectRef get_time_obj = JSValueToObject(context, get_time, &exception);
-  if (exception != nullptr || get_time_obj == nullptr || !JSObjectIsFunction(context, get_time_obj)) {
-    return;
-  }
+
+  date_helper_context = helper_context;
   date_prototype_get_time = get_time_obj;
-  JSValueProtect(context, date_prototype_get_time);
+  JSValueProtect(date_helper_context, date_prototype_get_time);
+  return true;
 }
 
 // Warning: Keep in-sync with napi_status enum
@@ -2853,6 +2868,7 @@ napi_status napi_create_date(napi_env env,
   JSValueRef exception{};
   JSObjectRef date{JSObjectMakeDate(env->context, 1, &arg, &exception)};
   CHECK_JSC(env, exception);
+  RETURN_STATUS_IF_FALSE(env, date != nullptr, napi_generic_failure);
 
   *result = ToNapi(date);
   return napi_clear_last_error(env);
@@ -2880,13 +2896,13 @@ napi_status napi_get_date_value(napi_env env,
     return napi_set_last_error(env, napi_date_expected);
   }
 
-  if (env->date_prototype_get_time == nullptr) {
+  if (!env->ensure_date_prototype_get_time()) {
     return napi_set_last_error(env, napi_generic_failure);
   }
 
   JSValueRef exception{};
   JSValueRef timeValue{JSObjectCallAsFunction(
-    env->context,
+    env->date_helper_context,
     env->date_prototype_get_time,
     ToJSObject(env, value),
     0,
@@ -2894,7 +2910,7 @@ napi_status napi_get_date_value(napi_env env,
     &exception)};
   CHECK_JSC(env, exception);
 
-  *result = JSValueToNumber(env->context, timeValue, &exception);
+  *result = JSValueToNumber(env->date_helper_context, timeValue, &exception);
   CHECK_JSC(env, exception);
   return napi_clear_last_error(env);
 }
