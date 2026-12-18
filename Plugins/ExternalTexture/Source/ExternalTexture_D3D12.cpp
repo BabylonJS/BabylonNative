@@ -5,6 +5,8 @@
 #include <bx/bx.h>
 #include <winrt/base.h>
 
+#include <string>
+
 #include "ExternalTexture_Base.h"
 
 // clang-format off
@@ -224,7 +226,7 @@ namespace Babylon::Plugins
             for (int i = 0; i < BX_COUNTOF(s_textureFormat); ++i)
             {
                 const auto& format = s_textureFormat[i];
-                if (format.m_fmt == targetFormat || format.m_fmtSrgb == targetFormat)
+                if (targetFormat != DXGI_FORMAT_UNKNOWN && (format.m_fmt == targetFormat || format.m_fmtSrgb == targetFormat))
                 {
                     if (!preserveImportedFormat)
                     {
@@ -237,6 +239,11 @@ namespace Babylon::Plugins
 
                     break;
                 }
+            }
+
+            if (info.Format == bgfx::TextureFormat::Unknown)
+            {
+                throw std::runtime_error{"ExternalTexture: unsupported Direct3D 12 texture format " + std::to_string(targetFormat)};
             }
         }
 

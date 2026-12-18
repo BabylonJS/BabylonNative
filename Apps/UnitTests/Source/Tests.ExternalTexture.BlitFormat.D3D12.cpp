@@ -133,6 +133,21 @@ namespace
     }
 }
 
+TEST(ExternalTexture, RejectsUnknownD3D12FormatOverride)
+{
+    Babylon::Graphics::Device device{g_deviceConfig};
+    device.StartRenderingCurrentFrame();
+
+    auto nativeTexture = CreateR32TypelessTexture(device.GetPlatformInfo().Device, 0.25f);
+    auto replacement = CreateR32TypelessTexture(device.GetPlatformInfo().Device, 0.5f);
+    EXPECT_THROW((Babylon::Plugins::ExternalTexture{nativeTexture.get(), DXGI_FORMAT_UNKNOWN}), std::runtime_error);
+
+    Babylon::Plugins::ExternalTexture externalTexture{nativeTexture.get(), DXGI_FORMAT_R32_FLOAT};
+    EXPECT_THROW(externalTexture.Update(replacement.get(), DXGI_FORMAT_UNKNOWN), std::runtime_error);
+    EXPECT_EQ(externalTexture.Get(), nativeTexture.get());
+    device.FinishRenderingCurrentFrame();
+}
+
 TEST(ExternalTexture, ReadsTypelessR32ThroughFloatOverride)
 {
     Babylon::Graphics::Device device{g_deviceConfig};
