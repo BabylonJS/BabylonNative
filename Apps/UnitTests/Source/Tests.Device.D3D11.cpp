@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 
 #include <Babylon/Graphics/Device.h>
-#include <Babylon/Plugins/ExternalTexture.h>
 
 #include "Helpers.h"
 
@@ -9,7 +8,6 @@
 
 #include <iterator>
 #include <stdexcept>
-#include <string>
 #include <vector>
 
 extern Babylon::Graphics::Configuration g_deviceConfig;
@@ -67,7 +65,6 @@ namespace
 
         return {texture, view};
     }
-
 }
 
 TEST(Device, BackBuffer)

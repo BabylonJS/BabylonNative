@@ -156,5 +156,4 @@ namespace Helpers
 
         return pixels;
     }
-
 }
