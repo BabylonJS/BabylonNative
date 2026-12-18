@@ -7,6 +7,56 @@
 #include <string>
 #include <string_view>
 
+TEST(NodeApi, ObjectDeleteReturnsResultAndRemovesProperty)
+{
+    Babylon::AppRuntime runtime{};
+    std::promise<std::array<bool, 10>> result;
+
+    runtime.Dispatch([&result](Napi::Env env) {
+        std::array<bool, 10> passed{};
+        try
+        {
+            constexpr const char* ObjectScript = R"(
+                (() => {
+                    const object = { byCString: 1, byString: 2 };
+                    Object.defineProperty(object, "fixed", { value: 4, configurable: false });
+                    return object;
+                })()
+            )";
+            auto object = Napi::Eval(env, ObjectScript, "").As<Napi::Object>();
+            auto array = Napi::Array::New(env, 1);
+            array.Set(uint32_t{0}, 42);
+
+            passed[0] = object.Delete("byCString");
+            passed[1] = !object.Has("byCString");
+            passed[2] = object.Delete(std::string{"byString"});
+            passed[3] = !object.Has("byString");
+            passed[4] = object.Delete("missing");
+            passed[5] = !object.Has("missing");
+            passed[6] = !object.Delete("fixed");
+            passed[7] = object.Has("fixed");
+            passed[8] = array.Delete(uint32_t{0});
+            passed[9] = array.Get(uint32_t{0}).IsUndefined();
+        }
+        catch (...)
+        {
+        }
+        result.set_value(passed);
+    });
+
+    const auto passed{result.get_future().get()};
+    EXPECT_TRUE(passed[0]);
+    EXPECT_TRUE(passed[1]);
+    EXPECT_TRUE(passed[2]);
+    EXPECT_TRUE(passed[3]);
+    EXPECT_TRUE(passed[4]);
+    EXPECT_TRUE(passed[5]);
+    EXPECT_TRUE(passed[6]);
+    EXPECT_TRUE(passed[7]);
+    EXPECT_TRUE(passed[8]);
+    EXPECT_TRUE(passed[9]);
+}
+
 #if defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
 TEST(NodeApi, ThrownHostErrorClearsPendingException)
 {
@@ -44,7 +94,10 @@ TEST(NodeApi, ThrownHostErrorClearsPendingException)
                         }
                         return false;
                     })()
-                )", "").As<Napi::Boolean>().Value();
+                )",
+                    "")
+                                                     .As<Napi::Boolean>()
+                                                     .Value();
                 const bool exceptionCleared{!env.IsExceptionPending()};
                 const bool nextCallbackSucceeded = Napi::Eval(env, R"(
                     (() => {
@@ -54,7 +107,10 @@ TEST(NodeApi, ThrownHostErrorClearsPendingException)
                             return false;
                         }
                     })()
-                )", "").As<Napi::Boolean>().Value();
+                )",
+                    "")
+                                                       .As<Napi::Boolean>()
+                                                       .Value();
                 passed[0] = passed[0] && originalErrorCaught;
                 passed[1] = passed[1] && exceptionCleared;
                 passed[2] = passed[2] && nextCallbackSucceeded;
@@ -662,7 +718,11 @@ namespace
                         catch (e) { if (!expected(e)) failures.push(name + ": " + e); }
                     };
                     const isTypeError = (e) => e instanceof TypeError;
-                )"} + script + "\nfailures.join('; ');").c_str(), "").As<Napi::String>().Utf8Value());
+                )"} + script + "\nfailures.join('; ');")
+                                                       .c_str(),
+                    "")
+                        .As<Napi::String>()
+                        .Utf8Value());
             }
             catch (const std::exception& e)
             {
@@ -691,7 +751,8 @@ TEST(NodeApi, ToNumberConvertsPrimitives)
         check('"-Infinity"', toNumber("-Infinity"), -Infinity);
         check('"x"', toNumber("x"), NaN);
         check('"INFINITY"', toNumber("INFINITY"), NaN);
-    )"), "");
+    )"),
+        "");
 }
 
 // ToPrimitive with hint number, ported from test262 test/language/expressions/unary-plus/{S11.4.6_A2.2_T1,
@@ -713,7 +774,8 @@ TEST(NodeApi, ToNumberConvertsObjectsWithHintNumber)
         throws("Symbol.toPrimitive returns an object", isTypeError, {[Symbol.toPrimitive]() { return [42]; }});
         const thrown = new RangeError("thrown by valueOf");
         throws("valueOf throws", (e) => e === thrown, {valueOf() { throw thrown; }});
-    )"), "");
+    )"),
+        "");
 }
 
 // ToNumber throws a TypeError for a Symbol or a BigInt, including one that ToPrimitive returns. Ported from
@@ -730,5 +792,110 @@ TEST(NodeApi, ToNumberThrowsTypeErrorForSymbolAndBigInt)
             throws("boxed BigInt", isTypeError, Object(BigInt(1)));
             throws("valueOf returns a BigInt", isTypeError, {valueOf() { return BigInt(1); }});
         }
-    )"), "");
+    )"),
+        "");
 }
+
+// The JSI backend is excluded: its Node-API shim and the C++ ObjectWrap::Unwrap
+// adapter it uses are outside this fix and are not covered by this test.
+#if !defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+namespace
+{
+    int g_wrappedNative{};
+
+    napi_value WrappedClassConstructor(napi_env env, napi_callback_info info)
+    {
+        napi_value thisArg{nullptr};
+        napi_get_cb_info(env, info, nullptr, nullptr, &thisArg, nullptr);
+        napi_wrap(env, thisArg, &g_wrappedNative, nullptr, nullptr, nullptr);
+        return thisArg;
+    }
+}
+
+TEST(NodeApi, UnwrapRejectsObjectsThatWereNeverWrapped)
+{
+    // Regression: napi_unwrap must return napi_invalid_arg for an object that
+    // was never wrapped, as in Node.js. The V8 port read the wrap slot of any
+    // object without checking it had one, and the QuickJS and JavaScriptCore
+    // ports returned the native pointer of a wrapped object found on the
+    // prototype chain.
+    Babylon::AppRuntime runtime{};
+    std::promise<std::string> failures;
+
+    runtime.Dispatch([&failures](Napi::Env env) {
+        napi_env nenv{env};
+        std::string failed;
+        const auto expect = [&failed](bool condition, const char* what) {
+            if (!condition)
+            {
+                failed += what;
+                failed += "; ";
+            }
+        };
+
+        napi_value wrappedClass{nullptr};
+        napi_define_class(nenv, "Wrapped", NAPI_AUTO_LENGTH, WrappedClassConstructor, nullptr, 0, nullptr, &wrappedClass);
+        env.Global().Set("Wrapped", Napi::Value{env, wrappedClass});
+
+        const auto unwrap = [nenv](Napi::Value value, void** result) {
+            *result = nullptr;
+            return napi_unwrap(nenv, napi_value{value}, result);
+        };
+        void* data{nullptr};
+
+        const Napi::Value instance{Napi::Eval(env, "new Wrapped()", "")};
+        expect(unwrap(instance, &data) == napi_ok && data == &g_wrappedNative, "instance unwraps to its native pointer");
+
+        expect(unwrap(Napi::Object::New(env), &data) == napi_invalid_arg, "plain object is rejected");
+        expect(unwrap(Napi::Eval(env, "Object.create(Wrapped.prototype)", ""), &data) == napi_invalid_arg,
+            "object created from the class prototype is rejected");
+        expect(unwrap(Napi::Eval(env, "Object.create(new Wrapped())", ""), &data) == napi_invalid_arg,
+            "object inheriting from an instance is rejected");
+        expect(unwrap(Napi::Eval(env, "new Float32Array(4)", ""), &data) == napi_invalid_arg, "typed array is rejected");
+
+        int otherNative{};
+        expect(napi_wrap(nenv, napi_value{instance}, &otherNative, nullptr, nullptr, nullptr) == napi_invalid_arg,
+            "second wrap of an instance is rejected");
+
+        void* removed{nullptr};
+        expect(napi_remove_wrap(nenv, napi_value{instance}, &removed) == napi_ok && removed == &g_wrappedNative,
+            "remove_wrap returns the native pointer");
+        expect(unwrap(instance, &data) == napi_invalid_arg, "instance is rejected after remove_wrap");
+
+        // Wrapping arbitrary objects is not supported by the V8 port, which only
+        // has a wrap slot on napi_define_class instances. Every other engine
+        // must support it, and only the wrapped object itself may unwrap.
+        const bool isV8{std::string_view{NAPI_JAVASCRIPT_ENGINE} == "V8"};
+        Napi::Object plain{Napi::Object::New(env)};
+        const napi_status plainWrap{napi_wrap(nenv, napi_value{plain}, &otherNative, nullptr, nullptr, nullptr)};
+        if (isV8)
+        {
+            expect(plainWrap == napi_invalid_arg, "V8 rejects wrapping a plain object");
+            // A typed array has internal fields but no wrap slot; wrapping it
+            // must not overwrite them.
+            expect(napi_wrap(nenv, napi_value{Napi::Eval(env, "new Float32Array(4)", "")}, &otherNative, nullptr, nullptr, nullptr) ==
+                       napi_invalid_arg,
+                "V8 rejects wrapping a typed array");
+        }
+        else
+        {
+            expect(plainWrap == napi_ok, "plain object can be wrapped");
+            expect(unwrap(plain, &data) == napi_ok && data == &otherNative, "wrapped plain object unwraps");
+            env.Global().Set("wrappedPlain", plain);
+            expect(unwrap(Napi::Eval(env, "Object.create(wrappedPlain)", ""), &data) == napi_invalid_arg,
+                "object inheriting from a wrapped plain object is rejected");
+            expect(napi_remove_wrap(nenv, napi_value{plain}, &removed) == napi_ok && removed == &otherNative,
+                "remove_wrap on a wrapped plain object returns the native pointer");
+            expect(unwrap(plain, &data) == napi_invalid_arg, "plain object is rejected after remove_wrap");
+        }
+
+        const Napi::Value subclassInstance{Napi::Eval(env, "new (class extends Wrapped {})()", "")};
+        expect(unwrap(subclassInstance, &data) == napi_ok && data == &g_wrappedNative,
+            "instance of a JavaScript subclass unwraps to its native pointer");
+
+        failures.set_value(failed);
+    });
+
+    EXPECT_EQ(failures.get_future().get(), "");
+}
+#endif

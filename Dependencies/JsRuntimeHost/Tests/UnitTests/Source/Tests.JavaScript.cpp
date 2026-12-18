@@ -26,6 +26,8 @@
 #include <string>
 #include <thread>
 
+#include "TestWebSocketServer.h"
+
 namespace
 {
     const char* EnumToString(Babylon::Polyfills::Console::LogLevel logLevel)
@@ -193,6 +195,8 @@ TEST(JavaScript, All)
         options.WaitForDebugger = true;
     }
 
+    TestWebSocketServer webSocketServer{};
+    const std::string webSocketTestUrl{webSocketServer.Url()};
     Babylon::AppRuntime runtime{options};
 
 #ifdef _WIN32
@@ -202,7 +206,7 @@ TEST(JavaScript, All)
     const std::string utf8BomHttpUrl{};
 #endif
 
-    runtime.Dispatch([&exitCodePromise, loopbackHttpOrigin, loopbackClosedPortOrigin, utf8BomHttpUrl](Napi::Env env) mutable {
+    runtime.Dispatch([&exitCodePromise, loopbackHttpOrigin, loopbackClosedPortOrigin, utf8BomHttpUrl, webSocketTestUrl](Napi::Env env) mutable {
         Babylon::Polyfills::Console::Initialize(env, [env](const char* message, Babylon::Polyfills::Console::LogLevel logLevel) {
             std::cout << "[" << EnumToString(logLevel) << "] " << message;
             if (logLevel == Babylon::Polyfills::Console::LogLevel::Error)
@@ -247,6 +251,7 @@ TEST(JavaScript, All)
         env.Global().Set("loopbackHttpOrigin", Napi::Value::From(env, loopbackHttpOrigin));
         env.Global().Set("loopbackClosedPortOrigin", Napi::Value::From(env, loopbackClosedPortOrigin));
         env.Global().Set("utf8BomHttpUrl", Napi::Value::From(env, utf8BomHttpUrl));
+        env.Global().Set("webSocketTestUrl", Napi::Value::From(env, webSocketTestUrl));
 
         auto getPropertyNamesCallback = Napi::Function::New(
             env, [](const Napi::CallbackInfo& info) -> Napi::Value {

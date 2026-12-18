@@ -57,6 +57,11 @@ so tests can switch codecs without inheriting an incompatible decoder.
 GUI image loading shares the initial scene-readiness deadline; it does not
 consume shader-convergence ticks or advance the comparison frame.
 
+`BABYLON_NATIVE_PLAYGROUND_MOBILE_TESTS` (default `OFF`, Android and iOS) compiles the test-only
+mobile Playwright controller into the Playground. Android enables it with the Gradle property
+`-PmobileVisualTests`. Never distribute a build with this option enabled; see
+[Apps/Playground/Tests/Mobile](../Apps/Playground/Tests/Mobile/README.md).
+
 ### Runtime performance report
 
 `--perf` runs four fixed, asset-free scenes covering PBR materials, many draw calls,
