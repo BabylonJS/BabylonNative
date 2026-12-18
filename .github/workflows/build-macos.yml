@@ -42,7 +42,7 @@ env:
 jobs:
   build:
     runs-on: ${{ inputs.runs-on }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ !inputs.nativewebgpu && inputs.js-engine == '' && inputs.generator == 'Xcode' && 60 || 30 }}
     steps:
       - uses: actions/checkout@v5
 
@@ -97,6 +97,35 @@ jobs:
       - name: Enable Core Dump
         if: ${{ !inputs.nativewebgpu }}
         run: sudo sysctl -w kern.corefile=%N.core.%P
+
+      # Run visual validation once on the default JavaScriptCore/Xcode job. The
+      # other generator and JavaScript-engine jobs still exercise their unit tests.
+      - name: Validation Tests
+        id: validation
+        if: ${{ !inputs.nativewebgpu && inputs.js-engine == '' && inputs.generator == 'Xcode' }}
+        timeout-minutes: 45
+        run: |
+          playground="$(find build/macOS/Apps/Playground -type f -path '*/Playground.app/Contents/MacOS/Playground' -perm -111 -print -quit)"
+          test -n "$playground"
+          log=build/macOS/Apps/Playground/validation.log
+          : > "$log"
+          set -o pipefail
+          "$playground" \
+            --headless \
+            --test-timeout=120 \
+            app:///Scripts/validation_native.js \
+            2>&1 | tee "$log"
+
+      - name: Upload Validation Failure Artifacts
+        if: ${{ failure() && steps.validation.outcome == 'failure' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: macos-metal-validation-failure
+          path: |
+            build/macOS/Apps/Playground/Results
+            build/macOS/Apps/Playground/Errors
+            build/macOS/Apps/Playground/validation.log
+          if-no-files-found: ignore
 
       - name: Run UnitTests macOS
         if: ${{ !inputs.nativewebgpu }}

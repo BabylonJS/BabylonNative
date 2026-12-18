@@ -1,0 +1,117 @@
+name: Mobile visual tests (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        type: choice
+        options: [both, android, ios]
+        default: both
+      run-cloud:
+        description: Run BrowserStack sessions after building
+        type: boolean
+        default: false
+      android-device:
+        type: string
+        default: Samsung Galaxy S22
+      android-os:
+        type: string
+        default: '12.0'
+      ios-device:
+        type: string
+        default: iPhone 14
+      ios-os:
+        type: string
+        default: '26'
+      babylonjs-ref:
+        description: Full BabylonJS/Babylon.js commit SHA containing the shared visual test runner
+        type: string
+        default: ''
+      test-grep:
+        description: Optional Playwright test-title expression; empty runs all eligible shared scenes
+        type: string
+        default: ''
+
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-visual-tests-manual-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/mobile-app-build.yml
+    with:
+      platforms: ${{ inputs.platform == 'both' && '["android","ios"]' || format('["{0}"]', inputs.platform) }}
+
+  validate:
+    if: inputs.run-cloud
+    needs: build
+    environment: browserstack-mobile
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        platform: ${{ fromJSON(inputs.platform == 'both' && '["android","ios"]' || format('["{0}"]', inputs.platform)) }}
+    runs-on: ubuntu-latest
+    # Playwright's 95-minute global timeout, plus setup, up to five minutes of device startup and cleanup.
+    timeout-minutes: 115
+    steps:
+      - name: Require a full shared-suite revision
+        env:
+          BABYLONJS_REF: ${{ inputs.babylonjs-ref }}
+        run: |
+          [[ "$BABYLONJS_REF" =~ ^[a-fA-F0-9]{40}$ ]] || { echo "Select a full BabylonJS/Babylon.js commit SHA"; exit 1; }
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: BabylonJS/Babylon.js
+          ref: ${{ inputs.babylonjs-ref }}
+          path: Build/BabylonJS
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install the shared-suite package manager
+        run: |
+          npm install --prefix "$RUNNER_TEMP/shared-npm" npm@11.18.0 --no-audit --no-fund
+          echo "$RUNNER_TEMP/shared-npm/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Prepare the shared Babylon.js suite
+        working-directory: Build/BabylonJS
+        run: npm ci --no-audit --no-fund
+      - uses: actions/download-artifact@v7
+        with:
+          name: mobile-app-${{ matrix.platform }}
+          path: Build/MobileApp
+      - name: Install portable test runner
+        working-directory: Apps/Playground/Tests/Mobile
+        run: npm ci
+      - name: Run shared-suite controls
+        working-directory: Apps/Playground/Tests/Mobile
+        env:
+          BABYLON_JS_ROOT: ${{ github.workspace }}/Build/BabylonJS
+        run: npm run test:shared
+      - name: Install BrowserStack Local
+        run: |
+          binary="$(bash .github/scripts/install-browserstack-local.sh "$RUNNER_TEMP/browserstack-local")"
+          echo "BROWSERSTACK_LOCAL_BINARY=$binary" >> "$GITHUB_ENV"
+      - name: Run native framebuffer validation
+        working-directory: Apps/Playground/Tests/Mobile
+        env:
+          BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
+          BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
+          MOBILE_PLATFORM: ${{ matrix.platform }}
+          MOBILE_DEVICE: ${{ matrix.platform == 'ios' && inputs.ios-device || inputs.android-device }}
+          MOBILE_OS_VERSION: ${{ matrix.platform == 'ios' && inputs.ios-os || inputs.android-os }}
+          MOBILE_APP: ${{ github.workspace }}/Build/MobileApp/${{ matrix.platform == 'ios' && 'Playground.ipa' || 'app-release.apk' }}
+          BABYLON_JS_ROOT: ${{ github.workspace }}/Build/BabylonJS
+          MOBILE_TEST_GREP: ${{ inputs.test-grep }}
+        run: npm run visual
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: mobile-results-${{ matrix.platform }}
+          path: Apps/Playground/Tests/Mobile/mobile-results
+          if-no-files-found: warn
+          retention-days: 7
