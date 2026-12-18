@@ -1,10 +1,13 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Initialize', 'ResetCache', 'Start', 'Stop', 'Finalize')][string] $Action,
+    [Parameter(Mandatory)][ValidateSet('Initialize', 'ResetCache', 'Start', 'Stop', 'MeasureIncremental', 'Finalize')][string] $Action,
     [string] $StateFile = $(Join-Path ($env:RUNNER_TEMP ?? (Get-Location)) 'build-metrics-state.json'),
     [string] $Phase,
     [string] $JobName,
     [string] $BuildDirectory,
+    [string] $BuildConfiguration,
+    [string[]] $BuildTargets,
+    [string[]] $ArtifactDirectories,
     [string] $OutputFile = 'build-metrics.json',
     [ValidateSet('Default', 'Android')][string] $PhaseProfile = 'Default'
 )
@@ -48,19 +51,71 @@ function Get-UnionMilliseconds($Intervals) {
     $total + $end - $start
 }
 
-function Get-BuildUsage($Path, $InitializedAt) {
-    if (!$Path) { return @{ path = $null; bytes = $null; dependencyBytes = $null; fetch = @() } }
+function Test-ProducedArtifact($File) {
+    $isProducedPath = $File.FullName -notmatch '[\\/](NuGet|node_modules|CMakeFiles)[\\/]' -and
+        $File.FullName -notmatch '[\\/]_deps[\\/][^\\/]+-(src|subbuild)[\\/]'
+    if (!$isProducedPath) { return $false }
+    if ($File.Extension.ToLowerInvariant() -in @('.exe', '.dll', '.lib', '.a', '.dylib', '.wasm', '.apk', '.aar', '.node') -or
+        $File.Name -match '\.so(\.\d+)*$') {
+        return $true
+    }
+    if ($File.Extension -or $File.Length -lt 18) { return $false }
+    try {
+        $stream = $File.OpenRead()
+        try {
+            $header = [byte[]]::new(18)
+            if ($stream.Read($header, 0, $header.Length) -ne $header.Length -or
+                $header[0] -ne 0x7f -or $header[1] -ne 0x45 -or $header[2] -ne 0x4c -or $header[3] -ne 0x46) {
+                return $false
+            }
+            $type = if ($header[5] -eq 2) { 256 * $header[16] + $header[17] } else { $header[16] + 256 * $header[17] }
+            return $type -in @(2, 3)
+        } finally { $stream.Dispose() }
+    } catch { return $false }
+}
+
+function Get-ArtifactUsage($Paths) {
+    $existingPaths = @()
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $bytes = 0L
+    $count = 0L
+    foreach ($item in @($Paths)) {
+        if (!$item) { continue }
+        $path = [IO.Path]::GetFullPath($item)
+        if (!(Test-Path $path -PathType Container)) { continue }
+        $existingPaths += $path
+        foreach ($file in Get-ChildItem $path -File -Recurse -Force -ErrorAction SilentlyContinue) {
+            if ($seen.Add($file.FullName) -and (Test-ProducedArtifact $file)) {
+                $bytes += [long]$file.Length
+                $count++
+            }
+        }
+    }
+    if (!$existingPaths.Count) { return @{ paths = @(); bytes = $null; count = $null } }
+    @{ paths = $existingPaths; bytes = $bytes; count = $count }
+}
+
+function Get-BuildUsage($Path, $InitializedAt, $CollectArtifacts) {
+    if (!$Path) {
+        return @{ path = $null; bytes = $null; dependencyBytes = $null; artifacts = @{ paths = @(); bytes = $null; count = $null }; fetch = @() }
+    }
     $path = [IO.Path]::GetFullPath($Path)
     if (!(Test-Path $path -PathType Container)) {
-        return @{ path = $path; bytes = $null; dependencyBytes = $null; fetch = @() }
+        return @{ path = $path; bytes = $null; dependencyBytes = $null; artifacts = @{ paths = @(); bytes = $null; count = $null }; fetch = @() }
     }
 
     $bytes = 0L
     $dependencyBytes = 0L
+    $artifactBytes = 0L
+    $artifactCount = 0L
     $stamps = @{}
     foreach ($file in Get-ChildItem $path -File -Recurse -Force -ErrorAction SilentlyContinue) {
         $bytes += [long]$file.Length
         if ($file.FullName -match '[\\/]_deps[\\/]') { $dependencyBytes += [long]$file.Length }
+        if ($CollectArtifacts -and (Test-ProducedArtifact $file)) {
+            $artifactBytes += [long]$file.Length
+            $artifactCount++
+        }
         if ($file.Name -match '^(.*-populate)-(mkdir|download)$') {
             $key = Join-Path $file.DirectoryName $Matches[1]
             if (!$stamps.Contains($key)) { $stamps[$key] = @{} }
@@ -80,7 +135,17 @@ function Get-BuildUsage($Path, $InitializedAt) {
             }
         }
     }
-    @{ path = $path; bytes = $bytes; dependencyBytes = $dependencyBytes; fetch = $fetch }
+    @{
+        path = $path
+        bytes = $bytes
+        dependencyBytes = $dependencyBytes
+        artifacts = if ($CollectArtifacts) {
+            @{ paths = @($path); bytes = $artifactBytes; count = $artifactCount }
+        } else {
+            @{ paths = @(); bytes = $null; count = $null }
+        }
+        fetch = $fetch
+    }
 }
 
 function Get-CcacheStats($CountersAvailable) {
@@ -187,6 +252,38 @@ if (path) {
 }
 
 $state = Read-State
+if ($Action -eq 'MeasureIncremental') {
+    if (!$BuildDirectory) { throw '-BuildDirectory is required for MeasureIncremental.' }
+    $buildPath = [IO.Path]::GetFullPath($BuildDirectory)
+    $sourcePath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+    foreach ($measurement in @(
+        @{ phase = 'incrementalconfigure'; command = @('-S', $sourcePath, '-B', $buildPath) },
+        @{
+            phase = 'incrementalbuild'
+            command = @('--build', $buildPath) +
+                $(if ($BuildConfiguration) { @('--config', $BuildConfiguration) } else { @() }) +
+                $(if ($BuildTargets) { @('--target') + $BuildTargets } else { @() })
+        }
+    )) {
+        $started = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        $exitCode = 1
+        try {
+            $arguments = @($measurement.command)
+            & cmake @arguments
+            $exitCode = $LASTEXITCODE
+        } finally {
+            $finished = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            $key = $measurement.phase
+            if (!$state.phases.Contains($key)) { $state.phases[$key] = @{ milliseconds = 0L; active = $null } }
+            $state.phases[$key].milliseconds = [long]$state.phases[$key].milliseconds + $finished - $started
+            $state.phases[$key].succeeded = $exitCode -eq 0
+            Save-State $state
+        }
+        if ($exitCode -ne 0) { throw "Incremental CMake $($measurement.phase) failed with exit code $exitCode." }
+    }
+    return
+}
+
 if ($Action -eq 'ResetCache') {
     $ccache = Get-Command ccache -ErrorAction SilentlyContinue
     if (!$ccache) { throw 'ccache is unavailable; compiler cache counters were not reset.' }
@@ -275,13 +372,18 @@ foreach ($entry in $automaticPhases.GetEnumerator()) {
     }
 }
 
-$disk = Get-BuildUsage $BuildDirectory $state.initializedAtUtc
+$disk = Get-BuildUsage $BuildDirectory $state.initializedAtUtc (!$ArtifactDirectories)
+$artifacts = if ($ArtifactDirectories) { Get-ArtifactUsage $ArtifactDirectories } else { $disk.artifacts }
 $dependencyIntervals += @($disk.fetch)
 $phases = [ordered]@{}
-foreach ($name in @('configure', 'build', 'artifacts', 'test')) {
-    $phases[$name] = if ($state.phases.Contains($name)) {
+$phaseStatus = [ordered]@{}
+foreach ($name in @('configure', 'build', 'incrementalconfigure', 'incrementalbuild', 'artifacts', 'test')) {
+    $recorded = $state.phases.Contains($name)
+    $succeeded = if ($recorded -and $state.phases[$name].Contains('succeeded')) { [bool]$state.phases[$name].succeeded } else { $null }
+    $phases[$name] = if ($recorded -and $succeeded -ne $false) {
         [Math]::Round([long]$state.phases[$name].milliseconds / 1000.0, 3)
     } else { $null }
+    $phaseStatus[$name] = if (!$recorded) { $null } elseif ($null -eq $succeeded) { 'recorded' } elseif ($succeeded) { 'succeeded' } else { 'failed' }
 }
 
 $dependencySeconds = [ordered]@{}
@@ -300,22 +402,27 @@ $phaseLabels = if ($PhaseProfile -eq 'Android') {
     [ordered]@{
         configure = 'Gradle project configuration (included in invocation timings)'
         build = 'Playground/native plugin Gradle invocation (includes configuration)'
+        incrementalconfigure = 'Incremental configure time'
+        incrementalbuild = 'Incremental build time'
         artifacts = 'Unit-test artifact pipeline'
         test = 'Test time'
     }
 } else {
     [ordered]@{
-        configure = 'Configure time'
-        build = 'Build time'
+        configure = 'Clean configure time'
+        build = 'Clean build time'
+        incrementalconfigure = 'Incremental configure time'
+        incrementalbuild = 'Incremental build time'
         artifacts = 'Artifact pipeline time'
         test = 'Test time'
     }
 }
 $report = [ordered]@{
-    schemaVersion = 1
+    schemaVersion = 2
     generatedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
     job = @{ name = $state.jobName; workflow = $env:GITHUB_WORKFLOW; runnerOs = $env:RUNNER_OS; commit = $env:GITHUB_SHA }
     phases = $phases
+    phaseStatus = $phaseStatus
     phaseLabels = $phaseLabels
     compilerCache = $cache
     dependencies = [ordered]@{
@@ -329,6 +436,9 @@ $report = [ordered]@{
         buildDirectory = $disk.path
         buildDirectoryBytes = $disk.bytes
         dependencyDirectoriesBytes = $disk.dependencyBytes
+        producedArtifactDirectories = $artifacts.paths
+        producedArtifactBytes = $artifacts.bytes
+        producedArtifactCount = $artifacts.count
         producedBinariesBytes = $null
     }
 }
@@ -344,6 +454,8 @@ $artifactRow = if ($null -ne $phases.artifacts) {
 } else {
     ''
 }
+$incrementalConfigure = if ($phaseStatus.incrementalconfigure -eq 'failed') { 'failed (duration omitted)' } else { Format-Duration $phases.incrementalconfigure }
+$incrementalBuild = if ($phaseStatus.incrementalbuild -eq 'failed') { 'failed (duration omitted)' } else { Format-Duration $phases.incrementalbuild }
 $summary = @"
 ## Build metrics
 
@@ -351,6 +463,8 @@ $summary = @"
 | --- | ---: |
 | $($phaseLabels.configure) | $(Format-Duration $phases.configure) |
 | $($phaseLabels.build) | $(Format-Duration $phases.build) |
+| $($phaseLabels.incrementalconfigure) | $incrementalConfigure |
+| $($phaseLabels.incrementalbuild) | $incrementalBuild |
 $artifactRow| $($phaseLabels.test) | $(Format-Duration $phases.test) |
 | Dependency time (all) | $(Format-Duration $report.dependencies.seconds) |
 | FetchContent downloads | $(Format-Duration $dependencySeconds.fetchcontent) |
@@ -362,8 +476,9 @@ $artifactRow| $($phaseLabels.test) | $(Format-Duration $phases.test) |
 | Compiler cache size | $(Format-Size $cache.sizeBytes) |
 | Build directory | $(Format-Size $disk.bytes) |
 | Build directory _deps | $(Format-Size $disk.dependencyBytes) |
+| Produced executables/libraries | $(Format-Size $artifacts.bytes) ($($artifacts.count ?? 'not available') files) |
 
-FetchContent download time comes from CMake population stamps. Gradle measures dependency graph resolution; artifact download time is unavailable. Compiler cache counters require a successful reset recorded by this job; cache size is independent. Build-directory usage includes intermediates and is not a produced-binary size measurement.
+FetchContent download time comes from CMake population stamps. Gradle measures dependency graph resolution; artifact download time is unavailable. Compiler cache counters require a successful reset recorded by this job; cache size is independent. Produced executables/libraries is an aggregate build-output footprint; final binary size remains a separate measurement. Build-directory usage includes intermediates and is not a produced-binary size measurement.
 
 "@
 if ($env:GITHUB_STEP_SUMMARY) { Write-Text $env:GITHUB_STEP_SUMMARY $summary -Append }
