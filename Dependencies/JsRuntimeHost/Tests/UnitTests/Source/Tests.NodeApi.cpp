@@ -862,32 +862,18 @@ TEST(NodeApi, UnwrapRejectsObjectsThatWereNeverWrapped)
             "remove_wrap returns the native pointer");
         expect(unwrap(instance, &data) == napi_invalid_arg, "instance is rejected after remove_wrap");
 
-        // Wrapping arbitrary objects is not supported by the V8 port, which only
-        // has a wrap slot on napi_define_class instances. Every other engine
-        // must support it, and only the wrapped object itself may unwrap.
-        const bool isV8{std::string_view{NAPI_JAVASCRIPT_ENGINE} == "V8"};
+        // Every engine covered by this test must support wrapping plain objects,
+        // and only the wrapped object itself may unwrap.
         Napi::Object plain{Napi::Object::New(env)};
-        const napi_status plainWrap{napi_wrap(nenv, napi_value{plain}, &otherNative, nullptr, nullptr, nullptr)};
-        if (isV8)
-        {
-            expect(plainWrap == napi_invalid_arg, "V8 rejects wrapping a plain object");
-            // A typed array has internal fields but no wrap slot; wrapping it
-            // must not overwrite them.
-            expect(napi_wrap(nenv, napi_value{Napi::Eval(env, "new Float32Array(4)", "")}, &otherNative, nullptr, nullptr, nullptr) ==
-                       napi_invalid_arg,
-                "V8 rejects wrapping a typed array");
-        }
-        else
-        {
-            expect(plainWrap == napi_ok, "plain object can be wrapped");
-            expect(unwrap(plain, &data) == napi_ok && data == &otherNative, "wrapped plain object unwraps");
-            env.Global().Set("wrappedPlain", plain);
-            expect(unwrap(Napi::Eval(env, "Object.create(wrappedPlain)", ""), &data) == napi_invalid_arg,
-                "object inheriting from a wrapped plain object is rejected");
-            expect(napi_remove_wrap(nenv, napi_value{plain}, &removed) == napi_ok && removed == &otherNative,
-                "remove_wrap on a wrapped plain object returns the native pointer");
-            expect(unwrap(plain, &data) == napi_invalid_arg, "plain object is rejected after remove_wrap");
-        }
+        expect(napi_wrap(nenv, napi_value{plain}, &otherNative, nullptr, nullptr, nullptr) == napi_ok,
+            "plain object can be wrapped");
+        expect(unwrap(plain, &data) == napi_ok && data == &otherNative, "wrapped plain object unwraps");
+        env.Global().Set("wrappedPlain", plain);
+        expect(unwrap(Napi::Eval(env, "Object.create(wrappedPlain)", ""), &data) == napi_invalid_arg,
+            "object inheriting from a wrapped plain object is rejected");
+        expect(napi_remove_wrap(nenv, napi_value{plain}, &removed) == napi_ok && removed == &otherNative,
+            "remove_wrap on a wrapped plain object returns the native pointer");
+        expect(unwrap(plain, &data) == napi_invalid_arg, "plain object is rejected after remove_wrap");
 
         const Napi::Value subclassInstance{Napi::Eval(env, "new (class extends Wrapped {})()", "")};
         expect(unwrap(subclassInstance, &data) == napi_ok && data == &g_wrappedNative,
