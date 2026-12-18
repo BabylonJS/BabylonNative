@@ -92,10 +92,11 @@ describe("XMLHTTPRequest", function () {
         expect(result.readyState).to.equal(4);
     });
 
-    describe("used the way Babylon.js FileTools.RequestFile uses it", function () {
-        // The listeners Babylon.js attaches to a request: "progress", "loadend", and a
-        // "readystatechange" listener that acts on DONE and removes itself while it is being called.
-        // A status of 0 is what its retry strategy keys on.
+    describe("used with a RequestFile-style listener pattern", function () {
+        // Exercises the listener pattern Babylon.js FileTools.RequestFile attaches: "progress",
+        // "loadend", and a "readystatechange" listener that acts on DONE and removes itself while
+        // running. This simplified helper accepts 2xx responses only and omits RequestFile's
+        // status-0 non-null-response success path and retry strategy.
         function requestFile(url: string, useArrayBuffer: boolean): Promise<{ successes: any[]; errors: number[]; progress: any[]; completions: number }> {
             return new Promise((resolve) => {
                 const outcome = { successes: [] as any[], errors: [] as number[], progress: [] as any[], completions: 0 };

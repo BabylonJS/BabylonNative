@@ -711,6 +711,38 @@ namespace UrlLib::TestSupport
                     "");
             }
 
+            // Same-URL POST -> 303 with a present-but-empty Location header -> GET (RFC 9110 section 15.4).
+            if (path == "/redirect-empty-location")
+            {
+                if (request.method == "POST")
+                {
+                    return Response("303 See Other",
+                        {
+                            {"Location", ""},
+                            {"Cache-Control", "no-store"},
+                        },
+                        "");
+                }
+                return Response("200 OK",
+                    {
+                        {"Content-Type", "text/plain"},
+                        {"X-Request-Method", request.method},
+                        {"Cache-Control", "no-store"},
+                    },
+                    "EMPTY_LOCATION_FOLLOWED");
+            }
+
+            // Redirect status with no Location header at all (must not redirect).
+            if (path == "/redirect-missing-location")
+            {
+                return Response("303 See Other",
+                    {
+                        {"Content-Type", "text/plain"},
+                        {"Cache-Control", "no-store"},
+                    },
+                    "NO_LOCATION");
+            }
+
             return Response("404 Not Found", {{"Content-Type", "text/plain"}}, "Not Found");
         }
 

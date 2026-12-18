@@ -5,12 +5,137 @@
 #include <UrlLib/TestSupport/LoopbackHttpServer.h>
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
+#include <functional>
 #include <future>
+#include <iostream>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
+
+#ifndef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
+#error "Tests.XMLHttpRequest.cpp requires JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS"
+#endif
+
+#ifndef JSRUNTIMEHOST_APPRUNTIME_TEST_HOOKS
+#error "Tests.XMLHttpRequest.cpp requires JSRUNTIMEHOST_APPRUNTIME_TEST_HOOKS"
+#endif
+
+namespace Babylon::Internal
+{
+    void SetAppRuntimeTeardownTestHook(std::function<void()> hook);
+}
+
+namespace Babylon::Polyfills::Internal
+{
+    void SetXMLHttpRequestErrorReleaseTestHook(std::function<void(bool)> hook);
+}
+
+namespace
+{
+    using namespace std::chrono_literals;
+
+    class ErrorReleaseObserver final
+    {
+    public:
+        ErrorReleaseObserver()
+        {
+            Babylon::Polyfills::Internal::SetXMLHttpRequestErrorReleaseTestHook([state = m_state](bool referenceEmpty) {
+                {
+                    std::scoped_lock lock{state->Mutex};
+                    state->Results.push_back(referenceEmpty);
+                }
+                state->Changed.notify_all();
+            });
+        }
+
+        ~ErrorReleaseObserver()
+        {
+            Babylon::Polyfills::Internal::SetXMLHttpRequestErrorReleaseTestHook({});
+        }
+
+        ErrorReleaseObserver(const ErrorReleaseObserver&) = delete;
+        ErrorReleaseObserver& operator=(const ErrorReleaseObserver&) = delete;
+
+        bool WaitForCount(size_t count, std::vector<bool>& results) const
+        {
+            std::unique_lock lock{m_state->Mutex};
+            if (!m_state->Changed.wait_for(lock, 10s, [this, count] { return m_state->Results.size() >= count; }))
+            {
+                return false;
+            }
+            results = m_state->Results;
+            return true;
+        }
+
+    private:
+        struct State
+        {
+            std::mutex Mutex{};
+            std::condition_variable Changed{};
+            std::vector<bool> Results{};
+        };
+        std::shared_ptr<State> m_state{std::make_shared<State>()};
+    };
+
+    class TeardownHookGuard final
+    {
+    public:
+        explicit TeardownHookGuard(std::function<void()> hook)
+        {
+            Babylon::Internal::SetAppRuntimeTeardownTestHook(std::move(hook));
+        }
+
+        ~TeardownHookGuard()
+        {
+            Babylon::Internal::SetAppRuntimeTeardownTestHook({});
+        }
+
+        TeardownHookGuard(const TeardownHookGuard&) = delete;
+        TeardownHookGuard& operator=(const TeardownHookGuard&) = delete;
+    };
+
+    // Exits the process if a teardown test stalls, mirroring Tests.Shutdown.cpp.
+    class Watchdog final
+    {
+    public:
+        Watchdog()
+            : m_thread{[this] {
+                std::unique_lock lock{m_mutex};
+                if (!m_done.wait_for(lock, 60s, [this] { return m_finished; }))
+                {
+                    std::cerr << "XMLHttpRequest shutdown test did not finish within 60s; exiting instead of hanging." << std::endl;
+                    std::quick_exit(EXIT_FAILURE);
+                }
+            }}
+        {
+        }
+
+        ~Watchdog()
+        {
+            {
+                std::scoped_lock lock{m_mutex};
+                m_finished = true;
+            }
+            m_done.notify_all();
+            m_thread.join();
+        }
+
+        Watchdog(const Watchdog&) = delete;
+        Watchdog& operator=(const Watchdog&) = delete;
+
+    private:
+        std::mutex m_mutex{};
+        std::condition_variable m_done{};
+        bool m_finished{};
+        std::thread m_thread;
+    };
+}
 
 // The unit test host's UnhandledExceptionHandler fails the whole JavaScript
 // suite, so throwing XHR event handlers cannot be exercised from the script tests.
@@ -20,6 +145,7 @@
 
 TEST(XMLHttpRequest, EventHandlerExceptionIsReportedAndRemainingHandlersRun)
 {
+    ErrorReleaseObserver errorRelease{};
     UrlLib::TestSupport::LoopbackHttpServer httpServer{};
     ASSERT_TRUE(httpServer.Valid());
 
@@ -89,6 +215,12 @@ TEST(XMLHttpRequest, EventHandlerExceptionIsReportedAndRemainingHandlersRun)
         EXPECT_NE(unhandledErrors[0].find("xhr load listener 1 boom"), std::string::npos) << unhandledErrors[0];
         EXPECT_NE(unhandledErrors[1].find("xhr onload handler boom"), std::string::npos) << unhandledErrors[1];
     }
+
+    std::vector<bool> releaseResults{};
+    ASSERT_TRUE(errorRelease.WaitForCount(2, releaseResults));
+    ASSERT_EQ(releaseResults.size(), static_cast<size_t>(2));
+    EXPECT_TRUE(releaseResults[0]) << "executed exception retained its engine handle";
+    EXPECT_TRUE(releaseResults[1]) << "executed exception retained its engine handle";
 }
 
 TEST(XMLHttpRequest, SynchronousEventHandlerExceptionDoesNotEscapeAndIsReported)
@@ -184,28 +316,68 @@ TEST(XMLHttpRequest, SynchronousEventHandlerExceptionDoesNotEscapeAndIsReported)
 
 TEST(XMLHttpRequest, QueuedEventHandlerExceptionDroppedCleanlyOnShutdown)
 {
-    std::promise<void> threwPromise{};
-    auto threwFuture = threwPromise.get_future();
+    Watchdog watchdog{};
+    ErrorReleaseObserver errorRelease{};
+
+    std::atomic_bool unhandledInvoked{false};
+    std::atomic_bool handlerRan{false};
+
+    std::promise<void> exceptionQueuedPromise{};
+    auto exceptionQueuedFuture = exceptionQueuedPromise.get_future();
+
+    std::promise<void> teardownStartedPromise{};
+    std::shared_future<void> teardownStartedFuture = teardownStartedPromise.get_future().share();
+    std::once_flag teardownOnce{};
 
     Babylon::AppRuntime::Options options{};
-    options.UnhandledExceptionHandler = [](const Napi::Error&) {};
+    options.UnhandledExceptionHandler = [&unhandledInvoked](const Napi::Error&) {
+        unhandledInvoked.store(true);
+    };
 
     {
+        TeardownHookGuard teardownGuard{[&teardownOnce, &teardownStartedPromise]() {
+            std::call_once(teardownOnce, [&teardownStartedPromise]() {
+                teardownStartedPromise.set_value();
+            });
+        }};
+
         Babylon::AppRuntime runtime{options};
-        runtime.Dispatch([&threwPromise](Napi::Env env) {
+        runtime.Dispatch([&handlerRan, &exceptionQueuedPromise, teardownStartedFuture](Napi::Env env) {
             Babylon::Polyfills::XMLHttpRequest::Initialize(env);
-            Napi::Eval(env, R"(
-                var xhr = new XMLHttpRequest();
-                xhr.onreadystatechange = function () {
-                    throw new Error('shutdown exception boom');
-                };
-                xhr.open('GET', 'http://127.0.0.1:1/');
+            const Napi::Value ran = Napi::Eval(env, R"(
+                (function () {
+                    var ran = false;
+                    var xhr = new XMLHttpRequest();
+                    xhr.onreadystatechange = function () {
+                        ran = true;
+                        throw new Error('shutdown exception boom');
+                    };
+                    xhr.open('GET', 'http://127.0.0.1:1/');
+                    return ran;
+                })()
             )",
                 "xhr_shutdown_exception.js");
-            threwPromise.set_value();
+            handlerRan.store(ran.IsBoolean() && ran.As<Napi::Boolean>().Value());
+
+            // The handler exception has now been queued onto AppRuntime's dispatcher behind this
+            // callback. Hold the JavaScript thread until ~AppRuntime() has cancelled the dispatch
+            // loop so the queued exception dispatch is guaranteed to stay pending and be dropped
+            // during teardown rather than executing before shutdown.
+            exceptionQueuedPromise.set_value();
+            teardownStartedFuture.wait_for(10s);
         });
 
-        ASSERT_EQ(threwFuture.wait_for(std::chrono::seconds(10)), std::future_status::ready);
-        // Destroy runtime immediately while the queued exception dispatch may still be pending.
+        ASSERT_EQ(exceptionQueuedFuture.wait_for(10s), std::future_status::ready);
+        ASSERT_TRUE(handlerRan.load()) << "onreadystatechange handler did not execute";
+        // Exiting this scope runs ~AppRuntime(), which cancels the dispatch loop, invokes the
+        // teardown hook to release the JS thread, shuts down the environment, and drops the
+        // queued exception dispatch without executing it.
     }
+
+    EXPECT_FALSE(unhandledInvoked.load()) << "queued exception ran instead of being dropped on shutdown";
+
+    std::vector<bool> releaseResults{};
+    ASSERT_TRUE(errorRelease.WaitForCount(1, releaseResults)) << "queued exception reference was never released on shutdown";
+    ASSERT_EQ(releaseResults.size(), static_cast<size_t>(1));
+    EXPECT_FALSE(releaseResults[0]) << "queued exception was cleared as if executed instead of dropped during teardown";
 }

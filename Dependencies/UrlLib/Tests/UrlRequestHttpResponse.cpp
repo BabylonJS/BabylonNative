@@ -17,14 +17,18 @@
 namespace
 {
     // Sends the request and blocks until it settles. False on timeout.
+    // Capturing a copy of `request` (which shares ownership of its Impl) in the continuation keeps
+    // the underlying transport alive until the async completion callback actually runs -- even on
+    // Apple when SendAndWait times out, calls Abort(), and the caller destroys its local request.
     [[nodiscard]] bool SendAndWait(UrlLib::UrlRequest& request)
     {
         auto done = std::make_shared<std::promise<void>>();
         auto future = done->get_future();
 
         request.SendAsync().then(arcana::inline_scheduler, arcana::cancellation::none(),
-            [done](const arcana::expected<void, std::exception_ptr>&) {
+            [done, keepAlive{request}](const arcana::expected<void, std::exception_ptr>&) mutable {
                 done->set_value();
+                static_cast<void>(keepAlive);
             });
 
         if (future.wait_for(std::chrono::seconds{30}) != std::future_status::ready)
@@ -53,8 +57,8 @@ namespace
     };
 }
 
-// libcurl and Windows report the reason phrase of an HTTP/1.x status line; NSURLSession does not,
-// and there the status text is the standard phrase for the status code.
+// libcurl and Windows report the reason phrase of an HTTP/1.x status line; Apple NSURLSession and
+// Android HttpURLConnection do not, and there the status text is the standard phrase for the status code.
 TEST_F(UrlRequestHttpResponse, StatusTextOfAnHttp1Response)
 {
     UrlLib::UrlRequest request{};
@@ -63,7 +67,10 @@ TEST_F(UrlRequestHttpResponse, StatusTextOfAnHttp1Response)
 
     EXPECT_EQ(static_cast<int>(request.StatusCode()), 200);
     EXPECT_EQ(request.ResponseString(), "body");
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
+    // Tracked in BabylonJS/BabylonNative#2305: Apple NSURLSession and Android HttpURLConnection do
+    // not expose HTTP/1.x wire reason phrases; remove each platform's branch once its backend
+    // exposes wire phrases.
     EXPECT_EQ(request.StatusText(), "OK");
 #else
     EXPECT_EQ(request.StatusText(), "Fine");
@@ -79,7 +86,10 @@ TEST_F(UrlRequestHttpResponse, StatusTextOfAnErrorStatus)
     // An HTTP error status is a response, not a transport failure.
     EXPECT_EQ(static_cast<int>(request.StatusCode()), 404);
     EXPECT_TRUE(request.ErrorString().empty()) << request.ErrorString();
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
+    // Tracked in BabylonJS/BabylonNative#2305: Apple NSURLSession and Android HttpURLConnection do
+    // not expose HTTP/1.x wire reason phrases; remove each platform's branch once its backend
+    // exposes wire phrases.
     EXPECT_EQ(request.StatusText(), "Not Found");
 #else
     EXPECT_EQ(request.StatusText(), "NOT HERE");
@@ -141,6 +151,42 @@ TEST_F(UrlRequestHttpResponse, RedirectedIsTrueForRedirectCycleReturningToOrigin
     EXPECT_EQ(request.ResponseString(), "CYCLE_COMPLETE");
     EXPECT_EQ(request.ResponseUrl(), urlA);
     EXPECT_TRUE(request.Redirected());
+}
+
+TEST_F(UrlRequestHttpResponse, Post303WithEmptyLocationFollowsWithGetToSameUrl)
+{
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
+    // Tracked in BabylonJS/BabylonNative#2307: NSURLSession and libcurl ignore empty Location
+    // headers, and UrlRequest_Unix.cpp does not implement UrlMethod::Post. Remove once each
+    // backend follows redirects with a present-but-empty Location header.
+    GTEST_SKIP() << "Apple NSURLSession and Unix libcurl do not follow empty Location redirects (BabylonJS/BabylonNative#2307)";
+#else
+    const std::string url = Url("/redirect-empty-location");
+    UrlLib::UrlRequest request{};
+    request.Open(UrlLib::UrlMethod::Post, url);
+    request.SetRequestHeader("Content-Type", "text/plain");
+    request.SetRequestBody("payload");
+    ASSERT_TRUE(SendAndWait(request));
+
+    EXPECT_EQ(static_cast<int>(request.StatusCode()), 200);
+    EXPECT_EQ(request.ResponseString(), "EMPTY_LOCATION_FOLLOWED");
+    EXPECT_EQ(request.ResponseUrl(), url);
+    EXPECT_TRUE(request.Redirected());
+    ASSERT_TRUE(request.GetResponseHeader("x-request-method").has_value());
+    EXPECT_EQ(*request.GetResponseHeader("x-request-method"), "GET");
+#endif
+}
+
+TEST_F(UrlRequestHttpResponse, RedirectStatusWithoutLocationHeaderIsNotFollowed)
+{
+    const std::string url = Url("/redirect-missing-location");
+    UrlLib::UrlRequest request{};
+    request.Open(UrlLib::UrlMethod::Get, url);
+    ASSERT_TRUE(SendAndWait(request));
+
+    EXPECT_EQ(static_cast<int>(request.StatusCode()), 303);
+    EXPECT_EQ(request.ResponseUrl(), url);
+    EXPECT_FALSE(request.Redirected());
 }
 
 TEST_F(UrlRequestHttpResponse, ResponseUrlIsEmptyAfterATransportFailure)

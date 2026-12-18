@@ -3,7 +3,9 @@
 #include <Babylon/Polyfills/XMLHttpRequest.h>
 #include <arcana/tracing/trace_region.h>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string_view>
@@ -21,6 +23,9 @@ namespace Babylon::Polyfills::Internal
     {
         std::mutex g_anchorReleaseTestHookMutex{};
         std::function<void(bool)> g_anchorReleaseTestHook{};
+
+        std::mutex g_errorReleaseTestHookMutex{};
+        std::function<void(bool)> g_errorReleaseTestHook{};
     }
 
     void SetXMLHttpRequestAnchorReleaseTestHook(std::function<void(bool)> hook)
@@ -35,6 +40,26 @@ namespace Babylon::Polyfills::Internal
         {
             std::scoped_lock lock{g_anchorReleaseTestHookMutex};
             hook = g_anchorReleaseTestHook;
+        }
+
+        if (hook)
+        {
+            hook(referenceEmpty);
+        }
+    }
+
+    void SetXMLHttpRequestErrorReleaseTestHook(std::function<void(bool)> hook)
+    {
+        std::scoped_lock lock{g_errorReleaseTestHookMutex};
+        g_errorReleaseTestHook = std::move(hook);
+    }
+
+    void InvokeXMLHttpRequestErrorReleaseTestHook(bool referenceEmpty)
+    {
+        std::function<void(bool)> hook{};
+        {
+            std::scoped_lock lock{g_errorReleaseTestHookMutex};
+            hook = g_errorReleaseTestHook;
         }
 
         if (hook)
@@ -101,6 +126,37 @@ namespace Babylon::Polyfills::Internal
             constexpr const char* Error = "error";
             constexpr const char* Abort = "abort";
             constexpr const char* Timeout = "timeout";
+        }
+
+        constexpr const char* JS_XHR_EVENT_HANDLERS_NAME = "_xhrEventHandlers";
+
+        Napi::Object GetEventHandlerStorage(Napi::Env env)
+        {
+            return JsRuntime::NativeObject::GetFromJavaScript(env).Get(JS_XHR_EVENT_HANDLERS_NAME).As<Napi::Object>();
+        }
+
+        // Web IDL unsigned long conversion (https://webidl.spec.whatwg.org/#es-unsigned-long,
+        // ConvertToInt with bitLength=32, signedness=unsigned, without [EnforceRange]/[Clamp]).
+        // Avoids narrowing out-of-range doubles directly to uint32_t, which is undefined behavior
+        // in C++ and is what Node-API-JSI's Number::Uint32Value() performs.
+        uint32_t ToWebIdlUnsignedLong(double number)
+        {
+            if (!std::isfinite(number) || number == 0.0)
+            {
+                return 0;
+            }
+
+            constexpr double kTwoTo32 = 4294967296.0;
+            double integer = std::fmod(std::trunc(number), kTwoTo32);
+            if (integer < 0.0)
+            {
+                integer += kTwoTo32;
+            }
+            if (integer >= kTwoTo32 || integer <= 0.0)
+            {
+                return 0;
+            }
+            return static_cast<uint32_t>(integer);
         }
 
         char ToUpper(char c)
@@ -203,12 +259,33 @@ namespace Babylon::Polyfills::Internal
                 InstanceMethod("send", &XMLHttpRequest::Send),
             });
 
+        Napi::Object nativeObject = JsRuntime::NativeObject::GetFromJavaScript(env);
+        if (nativeObject.Get(JS_XHR_EVENT_HANDLERS_NAME).IsUndefined())
+        {
+            // Store on<event> property values in a per-environment WeakMap keyed by each JS
+            // XMLHttpRequest object so handlers survive across requests on the same instance
+            // without introducing a C++<->JS reference cycle or exposing own properties on xhr.
+            // Capture WeakMap.prototype.get/set and Object.create up front so later script
+            // mutations to globals cannot disrupt internal storage.
+            const Napi::Function weakMapCtor = env.Global().Get("WeakMap").As<Napi::Function>();
+            const Napi::Object weakMap = weakMapCtor.New({});
+            const Napi::Object weakMapProto = weakMapCtor.Get("prototype").As<Napi::Object>();
+            const Napi::Object objectCtor = env.Global().Get("Object").As<Napi::Object>();
+
+            Napi::Object storage = Napi::Object::New(env);
+            storage.Set("map", weakMap);
+            storage.Set("get", weakMapProto.Get("get"));
+            storage.Set("set", weakMapProto.Get("set"));
+            storage.Set("create", objectCtor.Get("create"));
+            nativeObject.Set(JS_XHR_EVENT_HANDLERS_NAME, storage);
+        }
+
         if (env.Global().Get(JS_XML_HTTP_REQUEST_CONSTRUCTOR_NAME).IsUndefined())
         {
             env.Global().Set(JS_XML_HTTP_REQUEST_CONSTRUCTOR_NAME, func);
         }
 
-        JsRuntime::NativeObject::GetFromJavaScript(env).Set(JS_XML_HTTP_REQUEST_CONSTRUCTOR_NAME, func);
+        nativeObject.Set(JS_XML_HTTP_REQUEST_CONSTRUCTOR_NAME, func);
     }
 
     XMLHttpRequest::XMLHttpRequest(const Napi::CallbackInfo& info)
@@ -286,7 +363,7 @@ namespace Babylon::Polyfills::Internal
 
     void XMLHttpRequest::SetResponseType(const Napi::CallbackInfo&, const Napi::Value& value)
     {
-        m_responseType = ResponseType::StringToEnum(value.As<Napi::String>().Utf8Value());
+        m_responseType = ResponseType::StringToEnum(value.ToString().Utf8Value());
     }
 
     Napi::Value XMLHttpRequest::GetResponseURL(const Napi::CallbackInfo&)
@@ -311,15 +388,17 @@ namespace Babylon::Polyfills::Internal
     Napi::Value XMLHttpRequest::GetErrorCode(const Napi::CallbackInfo&)
     {
         // Stable symbolic token for a transport failure (e.g. "CURLE_COULDNT_CONNECT",
-        // "NSURLErrorTimedOut", "AppResourceNotFound"); empty when there was no transport failure.
-        return Napi::String::New(Env(), std::string{m_request.ErrorSymbol()});
+        // "NSURLErrorTimedOut", "AppResourceNotFound"); empty while in flight, on abort/timeout,
+        // or when there was no transport failure. Read from the JS-thread-owned snapshot published
+        // in OnSettled() so getters never race with transport-thread writes.
+        return Napi::String::New(Env(), m_errorCode);
     }
 
     Napi::Value XMLHttpRequest::GetErrorDetail(const Napi::CallbackInfo&)
     {
-        // Full normalized "<domain>:<symbol>(<code>): <detail>" string; empty when there was no
-        // transport failure.
-        return Napi::String::New(Env(), std::string{m_request.ErrorString()});
+        // Full normalized "<domain>:<symbol>(<code>): <detail>" string; empty while in flight,
+        // on abort/timeout, or when there was no transport failure.
+        return Napi::String::New(Env(), m_errorDetail);
     }
 
     Napi::Value XMLHttpRequest::GetTimeout(const Napi::CallbackInfo&)
@@ -329,25 +408,79 @@ namespace Babylon::Polyfills::Internal
 
     void XMLHttpRequest::SetTimeout(const Napi::CallbackInfo& info, const Napi::Value& value)
     {
-        // Milliseconds; 0 means no timeout. When a request is already fetching, recalculate or
-        // cancel the active timer relative to the original send() time.
-        m_timeout = value.IsNumber() ? value.As<Napi::Number>().Uint32Value() : 0;
+        // Milliseconds (Web IDL unsigned long); 0 means no timeout. Perform ToNumber() before
+        // reading request state because valueOf()/toString() may re-enter JavaScript. When a
+        // request is already fetching, recalculate or cancel the active timer relative to the
+        // original send() time.
+        const double number = value.ToNumber().DoubleValue();
+        m_timeout = ToWebIdlUnsignedLong(number);
         if (IsInFlight() && m_sendStartTime.has_value())
         {
             ScheduleTimeout(info.This().As<Napi::Object>());
         }
     }
 
+    Napi::Value XMLHttpRequest::GetStoredEventHandler(const Napi::Object& self, const char* eventType) const
+    {
+        Napi::Env env{Env()};
+        const Napi::Object storage = GetEventHandlerStorage(env);
+        const Napi::Object weakMap = storage.Get("map").As<Napi::Object>();
+        const Napi::Function getFn = storage.Get("get").As<Napi::Function>();
+        const Napi::Value entry = getFn.Call(weakMap, {self});
+        if (!entry.IsObject())
+        {
+            return env.Null();
+        }
+        const Napi::Value handler = entry.As<Napi::Object>().Get(eventType);
+        return (handler.IsUndefined() || handler.IsNull()) ? env.Null() : handler;
+    }
+
+    void XMLHttpRequest::SetStoredEventHandler(const Napi::Object& self, const char* eventType, const Napi::Value& value)
+    {
+        Napi::Env env{Env()};
+        const Napi::Object storage = GetEventHandlerStorage(env);
+        const Napi::Object weakMap = storage.Get("map").As<Napi::Object>();
+        const Napi::Function getFn = storage.Get("get").As<Napi::Function>();
+        const Napi::Value existing = getFn.Call(weakMap, {self});
+        Napi::Object table{};
+        if (existing.IsObject())
+        {
+            table = existing.As<Napi::Object>();
+        }
+        else
+        {
+            const Napi::Function objectCreate = storage.Get("create").As<Napi::Function>();
+            table = objectCreate.Call({env.Null()}).As<Napi::Object>();
+            const Napi::Function setFn = storage.Get("set").As<Napi::Function>();
+            setFn.Call(weakMap, {self, table});
+        }
+        table.Set(eventType, value);
+    }
+
+    void XMLHttpRequest::ClearStoredEventHandler(const Napi::Object& self, const char* eventType)
+    {
+        Napi::Env env{Env()};
+        const Napi::Object storage = GetEventHandlerStorage(env);
+        const Napi::Object weakMap = storage.Get("map").As<Napi::Object>();
+        const Napi::Function getFn = storage.Get("get").As<Napi::Function>();
+        const Napi::Value existing = getFn.Call(weakMap, {self});
+        if (existing.IsObject())
+        {
+            existing.As<Napi::Object>().Set(eventType, env.Null());
+        }
+    }
+
     Napi::Value XMLHttpRequest::GetOnHandler(const Napi::CallbackInfo& info)
     {
-        const auto it = m_eventListeners.find(static_cast<const char*>(info.Data()));
+        const auto* eventType = static_cast<const char*>(info.Data());
+        const auto it = m_eventListeners.find(eventType);
         if (it != m_eventListeners.end())
         {
             for (const auto& entry : it->second)
             {
-                if (entry->IsEventHandler && !entry->Removed && !entry->Callback.IsEmpty())
+                if (entry->IsEventHandler && !entry->Removed)
                 {
-                    return entry->Callback.Value();
+                    return GetStoredEventHandler(info.This().As<Napi::Object>(), eventType);
                 }
             }
         }
@@ -357,28 +490,34 @@ namespace Babylon::Polyfills::Internal
     void XMLHttpRequest::SetOnHandler(const Napi::CallbackInfo& info, const Napi::Value& value)
     {
         const auto* eventType = static_cast<const char*>(info.Data());
-        if (value.IsFunction())
+        const Napi::Object self{info.This().As<Napi::Object>()};
+        // Per Web IDL [LegacyTreatNonObjectAsNull] callback function semantics
+        // (https://webidl.spec.whatwg.org/#es-callback-function): any object (callable or
+        // non-callable) is preserved, returned by the getter, and retains its registration
+        // position; only non-object primitives (null, undefined, numbers, strings, booleans,
+        // symbols) deactivate the handler.
+        if (!value.IsNull() && (value.IsObject() || value.IsFunction()))
         {
+            SetStoredEventHandler(self, eventType, value);
             auto& listeners = m_eventListeners[eventType];
             for (const auto& entry : listeners)
             {
                 if (entry->IsEventHandler)
                 {
                     // Replacing an active event handler preserves its registration order.
-                    entry->Callback = Napi::Persistent(value.As<Napi::Function>());
                     return;
                 }
             }
 
             auto entry = std::make_shared<EventListenerEntry>();
-            entry->Callback = Napi::Persistent(value.As<Napi::Function>());
             entry->IsEventHandler = true;
             listeners.push_back(std::move(entry));
         }
         else
         {
-            // Assigning null (or anything that is not a function) deactivates the handler so a
-            // later assignment registers anew at the end of the listener list.
+            // Assigning null (or any non-object primitive) deactivates the handler so a later
+            // assignment registers anew at the end of the listener list.
+            ClearStoredEventHandler(self, eventType);
             const auto itType = m_eventListeners.find(eventType);
             if (itType != m_eventListeners.end())
             {
@@ -388,7 +527,6 @@ namespace Babylon::Polyfills::Internal
                     if ((*it)->IsEventHandler)
                     {
                         (*it)->Removed = true;
-                        (*it)->Callback.Reset();
                         listeners.erase(it);
                         break;
                     }
@@ -399,12 +537,18 @@ namespace Babylon::Polyfills::Internal
 
     Napi::Value XMLHttpRequest::GetResponseHeader(const Napi::CallbackInfo& info)
     {
+        if (info.Length() < 1)
+        {
+            throw Napi::TypeError::New(info.Env(), "getResponseHeader requires 1 argument");
+        }
+
+        const auto headerName = info[0].ToString().Utf8Value();
+        // Check m_hasResponse after ToString() because a custom toString() may re-enter JS.
         if (!m_hasResponse)
         {
             return info.Env().Null();
         }
 
-        const auto headerName = info[0].As<Napi::String>().Utf8Value();
         const auto header = m_request.GetResponseHeader(headerName);
         return header ? Napi::Value::From(Env(), header.value()) : info.Env().Null();
     }
@@ -443,12 +587,26 @@ namespace Babylon::Polyfills::Internal
 
     void XMLHttpRequest::SetRequestHeader(const Napi::CallbackInfo& info)
     {
-        m_request.SetRequestHeader(info[0].As<Napi::String>().Utf8Value(), info[1].As<Napi::String>().Utf8Value());
+        if (info.Length() < 2)
+        {
+            throw Napi::TypeError::New(info.Env(), "setRequestHeader requires 2 arguments");
+        }
+        const std::string name = info[0].ToString().Utf8Value();
+        const std::string value = info[1].ToString().Utf8Value();
+        m_request.SetRequestHeader(name, value);
     }
 
     void XMLHttpRequest::AddEventListener(const Napi::CallbackInfo& info)
     {
-        const std::string eventType = info[0].As<Napi::String>().Utf8Value();
+        if (info.Length() < 2)
+        {
+            throw Napi::TypeError::New(info.Env(), "addEventListener requires at least 2 arguments");
+        }
+        const std::string eventType = info[0].ToString().Utf8Value();
+        if (!info[1].IsFunction())
+        {
+            return;
+        }
         const Napi::Function eventHandler = info[1].As<Napi::Function>();
 
         // Read options before mutating or referencing m_eventListeners (getters can re-enter JS).
@@ -477,7 +635,15 @@ namespace Babylon::Polyfills::Internal
 
     void XMLHttpRequest::RemoveEventListener(const Napi::CallbackInfo& info)
     {
-        const std::string eventType = info[0].As<Napi::String>().Utf8Value();
+        if (info.Length() < 2)
+        {
+            throw Napi::TypeError::New(info.Env(), "removeEventListener requires at least 2 arguments");
+        }
+        const std::string eventType = info[0].ToString().Utf8Value();
+        if (!info[1].IsFunction())
+        {
+            return;
+        }
         const Napi::Function eventHandler = info[1].As<Napi::Function>();
         const auto itType = m_eventListeners.find(eventType);
         if (itType != m_eventListeners.end())
@@ -503,17 +669,22 @@ namespace Babylon::Polyfills::Internal
                m_readyState == ReadyState::Loading;
     }
 
-    void XMLHttpRequest::Supersede()
+    uint32_t XMLHttpRequest::Supersede()
     {
-        ++m_generation;
+        const uint32_t generation = ++m_generation;
+        m_sendFlag = false;
+        m_hasResponse = false;
+        m_errorCode.clear();
+        m_errorDetail.clear();
         m_sendStartTime.reset();
-        CancelTimeout();
         if (m_requestSent)
         {
-            // Stop the transfer if it is still running. Its completion is ignored either way,
-            // because it carries the previous generation.
+            // Stop the transfer before CancelTimeout() invokes JS clearTimeout, so reentrant JS
+            // cannot replace m_request before we abort the previous one (nor observe IsInFlight()).
             m_request.Abort();
         }
+        CancelTimeout();
+        return generation;
     }
 
     void XMLHttpRequest::Abort(const Napi::CallbackInfo& info)
@@ -525,8 +696,14 @@ namespace Babylon::Polyfills::Internal
         // then UNSENT again, without another readystatechange.
         if (IsInFlight())
         {
-            Supersede();
-            const uint32_t generation{m_generation};
+            const uint32_t previousGeneration{m_generation};
+            const uint32_t generation = Supersede();
+            m_abortedGeneration = previousGeneration;
+            if (generation != m_generation)
+            {
+                // Reentrant JS inside clearTimeout superseded this abort() call.
+                return;
+            }
             RequestErrorSteps(self, EventType::Abort);
             if (generation != m_generation)
             {
@@ -540,31 +717,29 @@ namespace Babylon::Polyfills::Internal
         {
             m_readyState = ReadyState::Unsent;
             m_hasResponse = false;
+            m_errorCode.clear();
+            m_errorDetail.clear();
         }
     }
 
     void XMLHttpRequest::Open(const Napi::CallbackInfo& info)
     {
-        m_url = info[1].As<Napi::String>();
-
-        // open() abandons whatever the previous open() started.
-        Supersede();
-        if (m_requestSent)
+        if (info.Length() < 2)
         {
-            // A UrlRequest that was sent may still be completing on another thread, and one that
-            // was aborted stays cancelled, so start over with a new one. The transfer that is under
-            // way keeps the previous one alive until it settles.
-            const auto responseType = m_request.ResponseType();
-            m_request = UrlLib::UrlRequest{};
-            m_request.ResponseType(responseType);
-            m_requestSent = false;
+            throw Napi::TypeError::New(info.Env(), "open requires at least 2 arguments");
         }
-        m_sendFlag = false;
-        m_hasResponse = false;
 
+        const std::string methodString = info[0].ToString().Utf8Value();
+        const std::string urlString = info[1].ToString().Utf8Value();
+
+        // Validate method and URL on a fresh UrlRequest before terminating any ongoing transfer
+        // (WHATWG XMLHttpRequest open() steps), so a throwing open() leaves an in-flight request
+        // running to completion.
+        UrlLib::UrlRequest nextRequest{};
+        nextRequest.ResponseType(m_request.ResponseType());
         try
         {
-            m_request.Open(MethodType::StringToEnum(info[0].As<Napi::String>().Utf8Value()), m_url);
+            nextRequest.Open(MethodType::StringToEnum(methodString), urlString);
         }
         catch (const std::exception& e)
         {
@@ -574,6 +749,23 @@ namespace Babylon::Polyfills::Internal
         {
             throw Napi::Error::New(info.Env(), "Unknown error opening URL");
         }
+
+        // open() abandons whatever the previous open() started. The previous UrlRequest stays
+        // alive in its SendAsync() continuation until the platform finishes with it.
+        const uint32_t generation = Supersede();
+        if (generation != m_generation)
+        {
+            // Reentrant JS inside clearTimeout superseded this open() call.
+            return;
+        }
+
+        m_url = urlString;
+        m_request = std::move(nextRequest);
+        m_requestSent = false;
+        m_sendFlag = false;
+        m_hasResponse = false;
+        m_errorCode.clear();
+        m_errorDetail.clear();
 
         if (m_readyState != ReadyState::Opened)
         {
@@ -638,29 +830,37 @@ namespace Babylon::Polyfills::Internal
         // Free the storage without running the destructor instead. On Node-API
         // engines the suppressed destructor would do nothing more; on JSI the
         // engine handle is leaked rather than released into a destroyed runtime.
-        std::shared_ptr<Napi::ObjectReference> anchor{
-            new Napi::ObjectReference{Napi::Persistent(self)},
-            [](Napi::ObjectReference* reference) {
-                const bool referenceEmpty = reference->IsEmpty();
-#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
-                InvokeXMLHttpRequestAnchorReleaseTestHook(referenceEmpty);
-#endif
-                if (referenceEmpty)
-                {
-                    delete reference;
-                    return;
-                }
-
-                reference->SuppressDestruct();
-                ::operator delete(reference);
-            }};
-
-        m_requestSent = true;
-        m_sendStartTime = std::chrono::steady_clock::now();
-        ScheduleTimeout(self);
-
+        std::shared_ptr<Napi::ObjectReference> anchor{};
         try
         {
+            m_errorCode.clear();
+            m_errorDetail.clear();
+            m_sendStartTime = std::chrono::steady_clock::now();
+            ScheduleTimeout(self);
+            if (generation != m_generation || m_readyState != ReadyState::Opened || !m_sendFlag)
+            {
+                // Reentrant JavaScript during timer setup aborted, reopened, or replaced this request.
+                return;
+            }
+
+            anchor = std::shared_ptr<Napi::ObjectReference>{
+                new Napi::ObjectReference{Napi::Persistent(self)},
+                [](Napi::ObjectReference* reference) {
+                    const bool referenceEmpty = reference->IsEmpty();
+#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
+                    InvokeXMLHttpRequestAnchorReleaseTestHook(referenceEmpty);
+#endif
+                    if (referenceEmpty)
+                    {
+                        delete reference;
+                        return;
+                    }
+
+                    reference->SuppressDestruct();
+                    ::operator delete(reference);
+                }};
+
+            m_requestSent = true;
             m_request.SendAsync()
                 .then(arcana::inline_scheduler, arcana::cancellation::none(), [sendRegion{std::move(sendRegion)}]() mutable {
                     sendRegion.reset();
@@ -679,29 +879,39 @@ namespace Babylon::Polyfills::Internal
                         // `request` is the UrlRequest this transfer was started on. Holding it here keeps
                         // it alive until the platform is done with it, also when abort() or open() has
                         // moved m_request on to a new one in the meantime.
-                        static_cast<void>(request);
-
                         // Run on every outcome -- a transport exception as well as a completed transfer --
                         // so the request always reaches DONE and loadend.
-                        OnSettled(selfRef.Value(), generation, result.has_error());
+                        OnSettled(selfRef.Value(), generation, request, result.has_error());
                     });
                 });
         }
         catch (...)
         {
-            // The transfer could not be started, so there is nothing to wait for.
+            // The transfer could not be started, so there is nothing to wait for. Guard state
+            // restoration by generation so a throwing reentrant timer setup that already created a
+            // replacement request does not clobber the replacement request's state.
             if (anchor)
             {
                 anchor->Reset();
             }
-            m_sendFlag = false;
-            m_sendStartTime.reset();
-            CancelTimeout();
+            if (generation == m_generation)
+            {
+                m_sendFlag = false;
+                m_requestSent = false;
+                m_sendStartTime.reset();
+                try
+                {
+                    CancelTimeout();
+                }
+                catch (...)
+                {
+                }
+            }
             throw;
         }
     }
 
-    void XMLHttpRequest::OnSettled(const Napi::Object& self, uint32_t generation, bool transportFailed)
+    void XMLHttpRequest::OnSettled(const Napi::Object& self, uint32_t generation, const UrlLib::UrlRequest& settledRequest, bool transportFailed)
     {
         if (generation != m_generation)
         {
@@ -710,13 +920,29 @@ namespace Babylon::Polyfills::Internal
         }
 
         m_sendStartTime.reset();
-        CancelTimeout();
+        try
+        {
+            CancelTimeout();
+        }
+        catch (const Napi::Error& error)
+        {
+            ReportUnhandledException(error);
+        }
+        if (generation != m_generation)
+        {
+            // Reentrant JavaScript inside clearTimeout aborted or reopened the request.
+            return;
+        }
 
         // A network error: the transport failed, or it finished without a response (UrlLib leaves
         // the status at 0, e.g. for a missing local file). Any HTTP status, including 404 and 500,
         // is a response and ends with load, not error.
-        if (transportFailed || arcana::underlying_cast(m_request.StatusCode()) == 0)
+        if (transportFailed || arcana::underlying_cast(settledRequest.StatusCode()) == 0)
         {
+            // Publish transport-error diagnostics onto JS-thread-owned strings now that the
+            // transport has settled (happens-after SendAsync completion).
+            m_errorCode = std::string{settledRequest.ErrorSymbol()};
+            m_errorDetail = std::string{settledRequest.ErrorString()};
             RequestErrorSteps(self, EventType::Error);
             ReleaseHandlers(generation);
             return;
@@ -726,10 +952,11 @@ namespace Babylon::Polyfills::Internal
         // raised back to back, in the order of the XMLHttpRequest standard: HEADERS_RECEIVED,
         // LOADING if there is a body, one progress event, DONE, load, loadend.
         m_hasResponse = true;
-        const double loaded{static_cast<double>(m_request.ResponseType() == UrlLib::UrlResponseType::String ? m_request.ResponseString().size() : m_request.ResponseBuffer().size())};
-        const double total{TotalLength(m_request, m_url, loaded)};
+        const double loaded{static_cast<double>(settledRequest.ResponseType() == UrlLib::UrlResponseType::String ? settledRequest.ResponseString().size() : settledRequest.ResponseBuffer().size())};
+        const double total{TotalLength(settledRequest, m_url, loaded)};
 
-        // A handler that calls abort() or open() ends this request, which shows as a new generation.
+        // Per the XMLHttpRequest standard, a handler that calls abort() or open() during
+        // HEADERS_RECEIVED or LOADING stops response processing.
         SetReadyState(self, ReadyState::HeadersReceived);
         if (generation != m_generation)
         {
@@ -745,55 +972,50 @@ namespace Babylon::Polyfills::Internal
             }
         }
 
+        // End-of-body terminal sequence (WHATWG XMLHttpRequest section 4.7.5 "handle response end-of-body"):
+        // progress -> DONE readystatechange -> load -> loadend. Reopening during this terminal
+        // sequence must preserve the reopened request's state (no stale state overwrite) while
+        // still delivering load and loadend. If a progress handler called abort() instead, Abort()
+        // already delivered DONE/abort/loadend for this generation and recorded m_abortedGeneration.
         RaiseEvent(self, EventType::Progress, loaded, total);
-        if (generation != m_generation)
+        if (m_abortedGeneration == generation)
         {
             return;
         }
 
-        m_sendFlag = false;
-        SetReadyState(self, ReadyState::Done);
-        if (generation != m_generation)
+        if (generation == m_generation)
         {
-            return;
+            m_sendFlag = false;
+            SetReadyState(self, ReadyState::Done);
         }
 
         RaiseEvent(self, EventType::Load, loaded, total);
-        if (generation != m_generation)
-        {
-            return;
-        }
-
         RaiseEvent(self, EventType::LoadEnd, loaded, total);
         ReleaseHandlers(generation);
     }
 
     void XMLHttpRequest::RequestErrorSteps(const Napi::Object& self, const char* eventType)
     {
-        const uint32_t generation{m_generation};
-
+        // WHATWG XMLHttpRequest "request error steps": set state to DONE, fire readystatechange,
+        // fire eventType (error/abort/timeout), and fire loadend unconditionally even if a handler
+        // reopens the request in between.
         m_sendFlag = false;
         m_hasResponse = false;
         SetReadyState(self, ReadyState::Done);
-        if (generation != m_generation)
-        {
-            return;
-        }
-
         RaiseEvent(self, eventType);
-        if (generation != m_generation)
-        {
-            return;
-        }
-
         RaiseEvent(self, EventType::LoadEnd);
     }
 
     void XMLHttpRequest::ScheduleTimeout(const Napi::Object& self)
     {
+        const uint32_t generation{m_generation};
+        const uint32_t expectedTimeoutGeneration{m_timeoutGeneration + 1};
         CancelTimeout();
 
-        if (m_timeout == 0 || !m_sendStartTime.has_value())
+        // Revalidate after CancelTimeout(): clearTimeout may have aborted, reopened, or changed
+        // xhr.timeout reentrantly.
+        if (generation != m_generation || m_timeoutGeneration != expectedTimeoutGeneration ||
+            m_timeout == 0 || !m_sendStartTime.has_value() || !IsInFlight())
         {
             return;
         }
@@ -801,22 +1023,31 @@ namespace Babylon::Polyfills::Internal
         // The timer comes from the host's setTimeout; without one there is no timeout.
         Napi::Env env{Env()};
         const Napi::Value setTimeout{env.Global().Get("setTimeout")};
+
+        // Revalidate after global property lookup: a setTimeout getter may run arbitrary JS.
+        if (generation != m_generation || m_timeoutGeneration != expectedTimeoutGeneration ||
+            m_timeout == 0 || !m_sendStartTime.has_value() || !IsInFlight())
+        {
+            return;
+        }
         if (!setTimeout.IsFunction())
         {
             return;
         }
 
-        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - *m_sendStartTime);
-        const auto timeoutDuration = std::chrono::milliseconds{m_timeout};
-        const uint32_t remainingMs = elapsed >= timeoutDuration
-                                         ? 0
-                                         : static_cast<uint32_t>((timeoutDuration - elapsed).count());
+        const auto deadline = *m_sendStartTime + std::chrono::milliseconds{static_cast<int64_t>(m_timeout)};
+        const auto now = std::chrono::steady_clock::now();
+        const int64_t remainingMs = now >= deadline
+                                        ? 0
+                                        : std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        // The host setTimeout delay is converted via Int32Value(), so cap each scheduled wait to
+        // INT32_MAX and re-check the original monotonic deadline before emitting timeout.
+        constexpr int64_t kMaxTimerDelayMs = (std::numeric_limits<int32_t>::max)();
+        const int32_t scheduledDelayMs = static_cast<int32_t>(std::min<int64_t>(remainingMs, kMaxTimerDelayMs));
 
         // The callback keeps the JS wrapper alive, like the anchor in Send(), for as long as the
         // timer holds on to it.
         auto anchor = std::make_shared<Napi::ObjectReference>(Napi::Persistent(self));
-        const uint32_t generation{m_generation};
         const uint32_t timeoutGeneration{m_timeoutGeneration};
         const Napi::Function callback = Napi::Function::New(env, [this, anchor{std::move(anchor)}, generation, timeoutGeneration](const Napi::CallbackInfo&) {
             if (anchor->IsEmpty())
@@ -833,13 +1064,55 @@ namespace Babylon::Polyfills::Internal
             }
 
             m_timeoutId.reset();
-            Supersede();
-            const uint32_t timedOutGeneration{m_generation};
+            if (m_timeout == 0 || !m_sendStartTime.has_value())
+            {
+                return;
+            }
+
+            // Re-check the original monotonic deadline before emitting timeout (handles waits
+            // that exceeded kMaxTimerDelayMs as well as early timer callbacks).
+            const auto currentDeadline = *m_sendStartTime + std::chrono::milliseconds{static_cast<int64_t>(m_timeout)};
+            if (std::chrono::steady_clock::now() < currentDeadline)
+            {
+                ScheduleTimeout(selfRef.Value());
+                return;
+            }
+
+            const uint32_t timedOutGeneration = Supersede();
+            if (timedOutGeneration != m_generation)
+            {
+                return;
+            }
             RequestErrorSteps(selfRef.Value(), EventType::Timeout);
             ReleaseHandlers(timedOutGeneration);
         });
 
-        const Napi::Value timeoutId{setTimeout.As<Napi::Function>().Call({callback, Napi::Value::From(env, remainingMs)})};
+        const Napi::Value timeoutId{setTimeout.As<Napi::Function>().Call({callback, Napi::Value::From(env, scheduledDelayMs)})};
+
+        // Revalidate after calling setTimeout: a custom setTimeout may have aborted, reopened,
+        // or updated xhr.timeout reentrantly. Cancel any orphaned timer without touching the
+        // replacement request's m_timeoutId.
+        if (generation != m_generation || timeoutGeneration != m_timeoutGeneration ||
+            m_timeout == 0 || !m_sendStartTime.has_value() || !IsInFlight())
+        {
+            if (timeoutId.IsNumber())
+            {
+                try
+                {
+                    const Napi::Value clearTimeout{env.Global().Get("clearTimeout")};
+                    if (clearTimeout.IsFunction())
+                    {
+                        clearTimeout.As<Napi::Function>().Call({timeoutId});
+                    }
+                }
+                catch (const Napi::Error& error)
+                {
+                    ReportUnhandledException(error);
+                }
+            }
+            return;
+        }
+
         if (timeoutId.IsNumber())
         {
             m_timeoutId = timeoutId.As<Napi::Number>().DoubleValue();
@@ -854,13 +1127,17 @@ namespace Babylon::Polyfills::Internal
             return;
         }
 
+        // Detach the stored timer ID before calling into JS clearTimeout so reentrant JS cannot
+        // observe the stale ID or have a newly scheduled ID cleared on return.
+        const double timeoutId = *m_timeoutId;
+        m_timeoutId.reset();
+
         Napi::Env env{Env()};
         const Napi::Value clearTimeout{env.Global().Get("clearTimeout")};
         if (clearTimeout.IsFunction())
         {
-            clearTimeout.As<Napi::Function>().Call({Napi::Value::From(env, *m_timeoutId)});
+            clearTimeout.As<Napi::Function>().Call({Napi::Value::From(env, timeoutId)});
         }
-        m_timeoutId.reset();
     }
 
     void XMLHttpRequest::ReportUnhandledException(const Napi::Error& error)
@@ -880,7 +1157,11 @@ namespace Babylon::Polyfills::Internal
         std::shared_ptr<Napi::Error> errorRef{
             new Napi::Error{error},
             [](Napi::Error* reference) {
-                if (reference->IsEmpty())
+                const bool referenceEmpty = reference->IsEmpty();
+#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
+                InvokeXMLHttpRequestErrorReleaseTestHook(referenceEmpty);
+#endif
+                if (referenceEmpty)
                 {
                     delete reference;
                     return;
@@ -907,9 +1188,33 @@ namespace Babylon::Polyfills::Internal
             return;
         }
 
-        // Assume the XMLHttpRequest will only be used for a single request and clear the event handlers.
-        // Single use seems to be the standard pattern, and we need to release our strong refs to event handlers.
-        m_eventListeners.clear();
+        // Release addEventListener strong refs when a request ends. Event handler properties
+        // (on<event>) hold no C++ Napi::Reference (values live in the per-env WeakMap) and
+        // persist across requests on the same XMLHttpRequest instance.
+        for (auto it = m_eventListeners.begin(); it != m_eventListeners.end();)
+        {
+            auto& listeners = it->second;
+            listeners.erase(
+                std::remove_if(listeners.begin(), listeners.end(), [](const std::shared_ptr<EventListenerEntry>& entry) {
+                    if (entry->IsEventHandler)
+                    {
+                        return false;
+                    }
+                    entry->Removed = true;
+                    entry->Callback.Reset();
+                    return true;
+                }),
+                listeners.end());
+
+            if (listeners.empty())
+            {
+                it = m_eventListeners.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
     }
 
     void XMLHttpRequest::SetReadyState(const Napi::Object& self, ReadyState readyState)
@@ -949,23 +1254,42 @@ namespace Babylon::Polyfills::Internal
 
         for (const auto& entry : snapshot)
         {
-            if (entry->Removed || entry->Callback.IsEmpty())
+            if (entry->Removed)
             {
                 continue;
             }
 
-            const Napi::Function callback = entry->Callback.Value();
-            if (entry->Once)
+            Napi::Function callback{};
+            if (entry->IsEventHandler)
             {
-                entry->Removed = true;
-                entry->Callback.Reset();
-                if (const auto it = m_eventListeners.find(eventType); it != m_eventListeners.end())
+                const Napi::Value handler = GetStoredEventHandler(self, eventType);
+                if (!handler.IsFunction())
                 {
-                    auto& listeners = it->second;
-                    const auto entryIt = std::find(listeners.begin(), listeners.end(), entry);
-                    if (entryIt != listeners.end())
+                    // Non-callable objects assigned to on<event> remain registered in slot order
+                    // but are not invoked during dispatch.
+                    continue;
+                }
+                callback = handler.As<Napi::Function>();
+            }
+            else
+            {
+                if (entry->Callback.IsEmpty())
+                {
+                    continue;
+                }
+                callback = entry->Callback.Value();
+                if (entry->Once)
+                {
+                    entry->Removed = true;
+                    entry->Callback.Reset();
+                    if (const auto it = m_eventListeners.find(eventType); it != m_eventListeners.end())
                     {
-                        listeners.erase(entryIt);
+                        auto& listeners = it->second;
+                        const auto entryIt = std::find(listeners.begin(), listeners.end(), entry);
+                        if (entryIt != listeners.end())
+                        {
+                            listeners.erase(entryIt);
+                        }
                     }
                 }
             }

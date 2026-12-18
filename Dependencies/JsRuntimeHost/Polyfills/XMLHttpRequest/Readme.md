@@ -25,8 +25,9 @@ failure, refused connection, TLS failure, missing local file, ...), and `status`
 The response is delivered in one piece, so `HEADERS_RECEIVED`, `LOADING` and a single `progress`
 event are raised back to back when it has arrived, not while it downloads.
 
-Listeners and `on<event>` handlers are released when a request has raised `loadend`. Add them
-again before reusing an `XMLHttpRequest` for another request.
+`addEventListener` listeners are released when a request has raised `loadend` (add them again
+before reusing an `XMLHttpRequest` for another request). `on<event>` handler properties remain
+attached across requests on the same instance.
 
 ## Response
 * `status` and `statusText` are `0` and `""` until there is a response, and after a transport
@@ -61,7 +62,7 @@ tell a DNS failure from a refused connection or a missing local asset:
   `"AppResourceNotFound"`)
 * `errorDetail` -- the full normalized `"<domain>:<symbol>(<code>): <detail>"` string
 
-Both are empty strings unless the request failed at the transport layer, and are populated only
-on backends that expose the detail (Apple, Linux) -- empty on Windows/Android until those
-backends populate `UrlLib`'s accessors. Browsers do not expose these properties, so
+Both are empty strings while a request is in flight, after `abort()` or `timeout`, or when the
+request did not fail at the transport layer. They are populated on backends that expose the detail
+(Apple, Linux) and empty on Windows and Android. Browsers do not expose these properties, so
 spec-conformant code is unaffected.

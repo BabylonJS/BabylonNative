@@ -178,7 +178,7 @@ namespace UrlLib
                     const int statusCode = static_cast<int>(responseMessage.StatusCode());
                     if (Http::IsRedirectStatus(statusCode))
                     {
-                        std::string locationValue{};
+                        std::optional<std::string> locationValue{};
                         for (auto&& iter : responseMessage.Headers())
                         {
                             if (Http::ToLower(winrt::to_string(iter.Key())) == "location")
@@ -188,7 +188,7 @@ namespace UrlLib
                             }
                         }
 
-                        if (!locationValue.empty())
+                        if (locationValue.has_value())
                         {
                             if (redirectCount >= Http::MaxRedirects)
                             {
@@ -196,23 +196,38 @@ namespace UrlLib
                                 return arcana::task_from_result<std::exception_ptr>();
                             }
 
-                            const std::string locationScheme = Http::SchemeOf(locationValue);
-                            if (!locationScheme.empty() && locationScheme != "http" && locationScheme != "https")
-                            {
-                                // Reject redirects to non-HTTP(S) schemes such as file://.
-                                return arcana::task_from_result<std::exception_ptr>();
-                            }
-
+                            const std::string previousUrl = winrt::to_string(uri.RawUri());
+                            const std::string trimmedLocation{Http::TrimOws(*locationValue)};
                             Foundation::Uri nextUri{nullptr};
-                            try
+                            if (trimmedLocation.empty())
                             {
-                                nextUri = locationScheme.empty()
-                                    ? uri.CombineUri(winrt::to_hstring(locationValue))
-                                    : Foundation::Uri{winrt::to_hstring(locationValue)};
+                                // RFC 9110 section 15.4 / RFC 3986 section 5.2.2: a present-but-empty
+                                // Location header resolves to the current request URL (without fragment),
+                                // e.g. POST -> 303 (Location: ) -> GET.
+                                const std::string_view withoutFragment = Http::WithoutFragment(previousUrl);
+                                nextUri = withoutFragment.size() == previousUrl.size()
+                                    ? uri
+                                    : Foundation::Uri{winrt::to_hstring(std::string{withoutFragment})};
                             }
-                            catch (const winrt::hresult_error&)
+                            else
                             {
-                                return arcana::task_from_result<std::exception_ptr>();
+                                const std::string locationScheme = Http::SchemeOf(trimmedLocation);
+                                if (!locationScheme.empty() && locationScheme != "http" && locationScheme != "https")
+                                {
+                                    // Reject redirects to non-HTTP(S) schemes such as file://.
+                                    return arcana::task_from_result<std::exception_ptr>();
+                                }
+
+                                try
+                                {
+                                    nextUri = locationScheme.empty()
+                                        ? uri.CombineUri(winrt::to_hstring(trimmedLocation))
+                                        : Foundation::Uri{winrt::to_hstring(trimmedLocation)};
+                                }
+                                catch (const winrt::hresult_error&)
+                                {
+                                    return arcana::task_from_result<std::exception_ptr>();
+                                }
                             }
 
                             const std::string resolvedScheme = Http::ToLower(winrt::to_string(nextUri.SchemeName()));
@@ -221,7 +236,6 @@ namespace UrlLib
                                 return arcana::task_from_result<std::exception_ptr>();
                             }
 
-                            const std::string previousUrl = winrt::to_string(uri.RawUri());
                             const std::string nextUrl = winrt::to_string(nextUri.RawUri());
                             if (!Http::SameOrigin(previousUrl, nextUrl))
                             {

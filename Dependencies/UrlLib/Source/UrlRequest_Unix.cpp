@@ -147,6 +147,7 @@ namespace UrlLib
                 curl_check(curl_easy_setopt(m_curl, CURLOPT_HEADERDATA, this));
                 curl_check(curl_easy_setopt(m_curl, CURLOPT_HEADERFUNCTION, HeaderCallback));
                 curl_check(curl_easy_setopt(m_curl, CURLOPT_FOLLOWLOCATION, 1L));
+                curl_check(curl_easy_setopt(m_curl, CURLOPT_MAXREDIRS, static_cast<long>(Http::MaxRedirects)));
                 // Request-specific failure detail (host/port/path specifics) lands here during
                 // the transfer; see the error handling in PerformAsync.
                 curl_check(curl_easy_setopt(m_curl, CURLOPT_ERRORBUFFER, m_curlErrorBuffer.data()));
