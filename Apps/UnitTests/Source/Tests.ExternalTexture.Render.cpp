@@ -198,7 +198,13 @@ TEST(ExternalTexture, RenderTargetClearAndReplace)
 // If selectLayer is false, the whole array is bound to a sampler2DArray and the shader picks the
 // slice. If it is true, each slice is wrapped on its own with a layerIndex and sampled through a
 // sampler2D, the way a host binds one plane of an NV12 array.
-static void RenderTextureArraySlices(bool selectLayer);
+enum class TextureArrayUpdate
+{
+    None,
+    Replace,
+    RejectMissingLayer,
+};
+static void RenderTextureArraySlices(bool selectLayer, TextureArrayUpdate update = TextureArrayUpdate::None);
 #endif
 
 TEST(ExternalTexture, RenderTextureArray)
@@ -219,16 +225,42 @@ TEST(ExternalTexture, RenderTextureArrayLayerIndex)
 #endif
 }
 
+TEST(ExternalTexture, RenderTextureArrayLayerIndicesSurviveUpdate)
+{
+#if (defined(SKIP_EXTERNAL_TEXTURE_TESTS) && !defined(RUN_EXTERNAL_TEXTURE_ARRAY_TESTS)) || defined(SKIP_RENDER_TESTS) || defined(SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS)
+    GTEST_SKIP();
+#else
+    RenderTextureArraySlices(true, TextureArrayUpdate::Replace);
+#endif
+}
+
+TEST(ExternalTexture, RenderTextureArrayRejectsReplacementMissingSelectedLayer)
+{
+#if (defined(SKIP_EXTERNAL_TEXTURE_TESTS) && !defined(RUN_EXTERNAL_TEXTURE_ARRAY_TESTS)) || defined(SKIP_RENDER_TESTS) || defined(SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS)
+    GTEST_SKIP();
+#else
+    RenderTextureArraySlices(true, TextureArrayUpdate::RejectMissingLayer);
+#endif
+}
+
 #if (!defined(SKIP_EXTERNAL_TEXTURE_TESTS) || defined(RUN_EXTERNAL_TEXTURE_ARRAY_TESTS)) && !defined(SKIP_RENDER_TESTS) && !defined(SKIP_EXTERNAL_TEXTURE_ARRAY_TESTS)
-static void RenderTextureArraySlices(bool selectLayer)
+static void RenderTextureArraySlices(bool selectLayer, TextureArrayUpdate update)
 {
     constexpr uint32_t TEX_SIZE = 64;
     constexpr uint32_t SLICE_COUNT = 3;
+    constexpr uint32_t REPLACEMENT_SLICE_COUNT = 2;
+    const uint32_t sliceCount = update == TextureArrayUpdate::Replace ? REPLACEMENT_SLICE_COUNT : SLICE_COUNT;
+    const bool updateAfterWrapping = update != TextureArrayUpdate::None;
 
     const Helpers::Color sliceColors[SLICE_COUNT] = {
         {255, 0, 0, 255},
         {0, 255, 0, 255},
         {0, 0, 255, 255},
+    };
+    const Helpers::Color replacementSliceColors[SLICE_COUNT] = {
+        {0, 0, 255, 255},
+        {255, 255, 0, 255},
+        {255, 0, 255, 255},
     };
 
 #ifdef HAS_RENDERDOC
@@ -240,7 +272,7 @@ static void RenderTextureArraySlices(bool selectLayer)
     device.StartRenderingCurrentFrame();
 
     auto inputTexture = Helpers::CreateTextureArrayWithData(
-        device.GetPlatformInfo().Device, TEX_SIZE, TEX_SIZE, sliceColors, SLICE_COUNT);
+        device.GetPlatformInfo().Device, TEX_SIZE, TEX_SIZE, sliceColors, sliceCount);
     Babylon::Plugins::ExternalTexture inputExternalTexture{inputTexture};
 
     auto outputTexture = Helpers::CreateTexture(
@@ -272,7 +304,7 @@ static void RenderTextureArraySlices(bool selectLayer)
     loader.LoadScript("app:///Assets/babylon.es5.js");
     loader.LoadScript("app:///Assets/tests.externalTexture.render.js");
 
-    loader.Dispatch([&inputExternalTexture, &outputExternalTexture, &startupDone](Napi::Env env) {
+    loader.Dispatch([&inputExternalTexture, &outputExternalTexture, &startupDone, sliceCount, updateAfterWrapping](Napi::Env env) {
         auto jsInput = inputExternalTexture.CreateForJavaScript(env);
         auto jsOutput = outputExternalTexture.CreateForJavaScript(env);
         env.Global().Get("startup").As<Napi::Function>().Call({
@@ -281,6 +313,15 @@ static void RenderTextureArraySlices(bool selectLayer)
             Napi::Number::New(env, TEX_SIZE),
             Napi::Number::New(env, TEX_SIZE),
         });
+        if (updateAfterWrapping)
+        {
+            auto layers = Napi::Array::New(env, sliceCount);
+            for (uint32_t sliceIndex = 0; sliceIndex < sliceCount; ++sliceIndex)
+            {
+                layers.Set(sliceIndex, inputExternalTexture.CreateForJavaScript(env, static_cast<uint16_t>(sliceIndex)));
+            }
+            env.Global().Set("_externalTextureLayers", layers);
+        }
         startupDone.set_value();
     });
 
@@ -288,7 +329,24 @@ static void RenderTextureArraySlices(bool selectLayer)
 
     device.FinishRenderingCurrentFrame();
 
-    for (uint32_t sliceIndex = 0; sliceIndex < SLICE_COUNT; ++sliceIndex)
+    if (updateAfterWrapping)
+    {
+        device.StartRenderingCurrentFrame();
+        auto replacementInputTexture = Helpers::CreateTextureArrayWithData(
+            device.GetPlatformInfo().Device, TEX_SIZE, TEX_SIZE, replacementSliceColors, REPLACEMENT_SLICE_COUNT);
+        if (update == TextureArrayUpdate::RejectMissingLayer)
+        {
+            EXPECT_THROW(inputExternalTexture.Update(replacementInputTexture, {}, 0), std::runtime_error);
+        }
+        else
+        {
+            EXPECT_NO_THROW(inputExternalTexture.Update(replacementInputTexture, {}, 0));
+        }
+        Helpers::DestroyTexture(replacementInputTexture);
+        device.FinishRenderingCurrentFrame();
+    }
+
+    for (uint32_t sliceIndex = 0; sliceIndex < sliceCount; ++sliceIndex)
     {
 #ifdef HAS_RENDERDOC
         RenderDoc::StartFrameCapture(device.GetPlatformInfo().Device);
@@ -298,10 +356,12 @@ static void RenderTextureArraySlices(bool selectLayer)
 
         std::promise<void> renderDone;
 
-        loader.Dispatch([sliceIndex, selectLayer, &inputExternalTexture, &renderDone](Napi::Env env) {
-            const Napi::Value argument = selectLayer
-                                             ? inputExternalTexture.CreateForJavaScript(env, static_cast<uint16_t>(sliceIndex))
-                                             : Napi::Value{Napi::Number::New(env, sliceIndex)};
+        loader.Dispatch([sliceIndex, selectLayer, updateAfterWrapping, &inputExternalTexture, &renderDone](Napi::Env env) {
+            const Napi::Value argument = !selectLayer
+                                             ? Napi::Value{Napi::Number::New(env, sliceIndex)}
+                                         : updateAfterWrapping
+                                             ? env.Global().Get("_externalTextureLayers").As<Napi::Array>().Get(sliceIndex)
+                                             : inputExternalTexture.CreateForJavaScript(env, static_cast<uint16_t>(sliceIndex));
             auto jsPromise = env.Global().Get(selectLayer ? "renderLayer" : "renderSlice").As<Napi::Function>().Call({argument}).As<Napi::Promise>();
 
             auto jsOnFulfilled = Napi::Function::New(env, [&renderDone](const Napi::CallbackInfo&) {
@@ -330,7 +390,7 @@ static void RenderTextureArraySlices(bool selectLayer)
         auto pixels = Helpers::ReadPixels(
             device.GetPlatformInfo(), outputTexture, TEX_SIZE, TEX_SIZE);
 
-        const auto& expected = sliceColors[sliceIndex];
+        const auto& expected = update == TextureArrayUpdate::Replace ? replacementSliceColors[sliceIndex] : sliceColors[sliceIndex];
         uint32_t matchCount = 0;
         const uint32_t totalPixels = TEX_SIZE * TEX_SIZE;
 

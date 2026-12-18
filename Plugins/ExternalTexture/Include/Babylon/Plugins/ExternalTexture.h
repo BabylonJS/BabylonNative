@@ -50,7 +50,8 @@ namespace Babylon::Plugins
         Napi::Promise AddToContextAsync(Napi::Env, std::optional<uint16_t> layerIndex = {}) const;
 
         // Updates to a new texture, re-evaluating its sampling and render-target capabilities.
-        // If layerIndex is set, views only that array layer (single-slice).
+        // Textures already returned by CreateForJavaScript retain their per-texture layer selection.
+        // The layerIndex argument is retained for source compatibility and is ignored.
         // Do not call this concurrently with JavaScript use or disposal of a texture returned by CreateForJavaScript;
         // Graphics::Texture is not thread-safe, so Update must be serialized with those JavaScript operations.
         void Update(Graphics::TextureT, std::optional<Graphics::TextureFormatT> = {}, std::optional<uint16_t> layerIndex = {});
