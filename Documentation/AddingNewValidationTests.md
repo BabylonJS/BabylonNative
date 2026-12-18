@@ -1,6 +1,7 @@
 # Validation Tests
 Validation tests load playground, perform rendering and compare the results with a reference Image.
 The reference is part of the repo so adding new tests is updating the tests list and commit a new reference image.
+Follow the [visual validation reference policy](VisualValidation.md) for provenance, tolerances, exclusions, review evidence, and artifact retention.
 
 # Playground
 
