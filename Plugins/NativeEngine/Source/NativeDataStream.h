@@ -208,6 +208,12 @@ namespace Babylon
                     }};
         }
 
+        bool HasBufferedData() const
+        {
+            assert(!m_locked);
+            return !m_buffer.empty();
+        }
+
     private:
         std::vector<uint32_t> m_buffer{};
         Napi::FunctionReference m_requestFlushCallback{};
