@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "App.h"
+#include "DeviceImplTestAccess.h"
 #include <Babylon/AppRuntime.h>
 #include <Babylon/Graphics/Device.h>
 #include <Babylon/Graphics/DeviceContext.h>
@@ -22,6 +23,10 @@
 #if defined(_WIN32) && defined(BABYLON_NATIVE_GRAPHICS_API_D3D12)
 #include <d3d12sdklayers.h>
 #include <winrt/base.h>
+#endif
+#if defined(__linux__) && defined(BABYLON_NATIVE_GRAPHICS_API_OPENGL)
+#include <X11/Xlib.h>
+#undef None
 #endif
 
 extern Babylon::Graphics::Configuration g_deviceConfig;
@@ -118,6 +123,28 @@ namespace
         return std::move(captured->value());
     }
 
+    std::vector<uint8_t> ClearAndCaptureWindow(
+        Babylon::Graphics::Device& device, Babylon::Graphics::DeviceContext& context,
+        Babylon::Graphics::DeviceImpl& impl, uint32_t color)
+    {
+        std::optional<std::vector<uint8_t>> captured;
+        device.StartRenderingCurrentFrame();
+        Babylon::Graphics::FrameBuffer backBuffer{context, BGFX_INVALID_HANDLE, 0, 0, true, true, true};
+        backBuffer.Clear(*context.GetActiveEncoder(), BGFX_CLEAR_COLOR,
+            static_cast<uint8_t>(color >> 24) / 255.0f, static_cast<uint8_t>(color >> 16) / 255.0f,
+            static_cast<uint8_t>(color >> 8) / 255.0f, static_cast<uint8_t>(color) / 255.0f, 1.0f, 0);
+        Babylon::Graphics::DeviceImplTestAccess::RequestWindowScreenShot(impl, [&captured](auto result) {
+            ASSERT_FALSE(result.has_error());
+            captured.emplace(std::move(result.value()));
+        });
+        device.FinishRenderingCurrentFrame();
+        if (!captured)
+        {
+            throw std::runtime_error{"Window back-buffer screenshot did not complete."};
+        }
+        return std::move(*captured);
+    }
+
     void ExpectSolidColor(const std::vector<uint8_t>& pixels, uint32_t width, uint32_t height, uint32_t color)
     {
         ASSERT_EQ(pixels.size(), static_cast<size_t>(width) * height * 4);
@@ -134,6 +161,25 @@ namespace
             }
         }
     }
+
+#if defined(__linux__) && defined(BABYLON_NATIVE_GRAPHICS_API_OPENGL)
+    std::pair<uint32_t, uint32_t> GetWindowSize(Window window)
+    {
+        Display* display = XOpenDisplay(nullptr);
+        if (display == nullptr)
+        {
+            throw std::runtime_error{"Failed to open X11 display."};
+        }
+        auto closeDisplay = gsl::finally([display] { XCloseDisplay(display); });
+        XWindowAttributes attributes{};
+        if (XGetWindowAttributes(display, window, &attributes) == 0)
+        {
+            throw std::runtime_error{"Failed to query X11 window attributes."};
+        }
+        return {static_cast<uint32_t>(attributes.width), static_cast<uint32_t>(attributes.height)};
+    }
+
+#endif
 }
 
 TEST(Device, ExplicitDefaultFrameBufferPreservesTarget)
@@ -159,7 +205,8 @@ TEST(Device, ExplicitDefaultFrameBufferPreservesTarget)
 
         ExpectSolidColor(ClearAndCapture(device, context, 0xff0000ff, [&](bgfx::Encoder& encoder) {
             target.Clear(encoder, BGFX_CLEAR_COLOR, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0);
-        }), 32, 24, 0xff0000ff);
+        }),
+            32, 24, 0xff0000ff);
 
         target.Dispose();
         EXPECT_FALSE(bgfx::isValid(target.Handle()));
@@ -169,8 +216,8 @@ TEST(Device, ExplicitDefaultFrameBufferPreservesTarget)
 TEST(Device, SwapChainResizeAndMsaaPreserveCapture)
 {
     for (auto depth : {Babylon::Graphics::DepthStencilFormat::None,
-                      Babylon::Graphics::DepthStencilFormat::Depth32,
-                      Babylon::Graphics::DepthStencilFormat::Depth24Stencil8})
+             Babylon::Graphics::DepthStencilFormat::Depth32,
+             Babylon::Graphics::DepthStencilFormat::Depth24Stencil8})
     {
         auto config = g_deviceConfig;
         config.Width = 64;
@@ -242,6 +289,39 @@ TEST(Device, HardwareScalingIgnoresOnlyX11SurfaceResizeEcho)
 
     EXPECT_EQ(context.GetWidth(), resizeEchoWidth);
     EXPECT_EQ(context.GetHeight(), resizeEchoHeight);
+}
+#endif
+
+#if defined(__linux__) && defined(BABYLON_NATIVE_GRAPHICS_API_OPENGL)
+TEST(Device, HardwareScalingPreservesOpenGLWindowSizeAndReadback)
+{
+    auto config = g_deviceConfig;
+    const auto windowSize = GetWindowSize(config.Window);
+    TestDevice device{config};
+    Babylon::AppRuntime runtime{};
+    auto& context = GetContext(device, runtime);
+    std::promise<Babylon::Graphics::DeviceImpl*> implResult;
+    auto implFuture = implResult.get_future();
+    runtime.Dispatch([&implResult](Napi::Env env) {
+        implResult.set_value(&Babylon::Graphics::DeviceImpl::GetFromJavaScript(env));
+    });
+    auto* impl = implFuture.get();
+    ASSERT_NE(impl, nullptr);
+
+    constexpr float HARDWARE_SCALING_LEVEL{0.5f};
+    context.SetHardwareScalingLevel(HARDWARE_SCALING_LEVEL);
+    auto restoreScaling = gsl::finally([&] {
+        context.SetHardwareScalingLevel(1.0f);
+        device.StartRenderingCurrentFrame();
+        device.FinishRenderingCurrentFrame();
+    });
+
+    const auto renderWidth = static_cast<uint32_t>(config.Width / HARDWARE_SCALING_LEVEL);
+    const auto renderHeight = static_cast<uint32_t>(config.Height / HARDWARE_SCALING_LEVEL);
+    ExpectSolidColor(ClearAndCapture(device, context, 0x2050a0ff), renderWidth, renderHeight, 0x2050a0ff);
+    EXPECT_EQ(GetWindowSize(config.Window), windowSize);
+    ExpectSolidColor(ClearAndCaptureWindow(device, context, *impl, 0x4080c0ff),
+        windowSize.first, windowSize.second, 0x4080c0ff);
 }
 #endif
 
