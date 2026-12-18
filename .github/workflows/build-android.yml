@@ -15,7 +15,7 @@ on:
         default: false
 
 env:
-  NDK_VERSION: '28.2.13676358'
+  NDK_VERSION: '29.0.14206865'
   # Absorb transient npm registry / CDN flakes during `npm install` in Apps/CMakeLists.txt.
   # npm's default fetch-retries is 2; bump to 5 (npm's own exponential backoff handles spacing).
   npm_config_fetch_retries: '5'
@@ -47,10 +47,13 @@ jobs:
       - name: Install Ninja (Hermes host-compiler bootstrap)
         if: inputs.js-engine == 'Hermes'
         run: |
-          if [ "${{ runner.os }}" = "Linux" ]; then
+          # The runner images include Ninja; install it only if an image update drops it.
+          if command -v ninja >/dev/null 2>&1; then
+            ninja --version
+          elif [ "${{ runner.os }}" = "Linux" ]; then
             sudo apt-get update
             sudo apt-get install -y ninja-build
-          elif [ "${{ runner.os }}" = "macOS" ] && ! command -v ninja >/dev/null 2>&1; then
+          elif [ "${{ runner.os }}" = "macOS" ]; then
             brew install ninja
           fi
 
@@ -76,6 +79,11 @@ jobs:
           key: gradle-android-${{ runner.os }}-${{ hashFiles('Apps/Playground/Android/**/*.gradle', 'Apps/Playground/Android/**/gradle*.properties', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/**/*.gradle', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/**/gradle*.properties') }}
           restore-keys: |
             gradle-android-${{ runner.os }}-
+
+      # NDK_VERSION is preinstalled on the runner image. If an image update drops it, install it here,
+      # with retries, rather than letting Gradle download it without retrying.
+      - name: Check Android NDK
+        run: bash .github/scripts/install-android-sdk-packages.sh "ndk;${{ env.NDK_VERSION }}"
 
       - name: Reset compiler cache metrics
         shell: pwsh

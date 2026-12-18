@@ -1,0 +1,22 @@
+name: Mobile visual tests
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-visual-tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    uses: ./.github/workflows/mobile-app-build.yml
+    with:
+      # Android only, which saves scarce hosted macOS runners; the manual workflow builds
+      # and runs iOS. Keep in sync with the matrix in mobile-visual-tests-browserstack.yml.
+      platforms: '["android"]'

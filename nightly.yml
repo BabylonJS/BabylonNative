@@ -17,7 +17,6 @@ pool:
   vmImage: 'windows-latest'
 
 variables:
-  CMAKE_VERSION: 3.30.3
   # Absorb transient npm registry / CDN flakes during `npm install` in Apps/CMakeLists.txt.
   npm_config_fetch_retries: 5
   # Compiler cache for the from-source JS engine and Android jobs. Each job restores the newest
@@ -365,7 +364,7 @@ jobs:
     # TODO(#1970): return to ubuntu-latest once the glslang pin includes the <cstdint> fix.
     vmImage: 'ubuntu-24.04'
   variables:
-    NDK_VERSION: '28.2.13676358'
+    NDK_VERSION: '29.0.14206865'
   steps:
   - checkout: self
 
@@ -375,7 +374,8 @@ jobs:
   - script: |
       set -e
       sudo apt-get update
-      sudo apt-get install -y ninja-build ccache
+      # The runner image includes Ninja; install it only if an image update drops it.
+      sudo apt-get install -y ccache $(command -v ninja >/dev/null 2>&1 || echo ninja-build)
     displayName: Install Ninja (Hermes host compiler bootstrap) and ccache
 
   - task: Cache@2
@@ -453,7 +453,7 @@ jobs:
       echo "##vso[task.setvariable variable=RuntimeTestsStarted]true"
       sudo chmod 0666 /dev/kvm
       export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
-      sdkmanager --install emulator 'system-images;android-33;google_apis;x86_64'
+      bash .github/scripts/install-android-sdk-packages.sh emulator 'system-images;android-33;google_apis;x86_64'
       export ANDROID_AVD_HOME="$(Agent.TempDirectory)/runtime-tests-avd"
       mkdir -p "$ANDROID_AVD_HOME"
       echo "no" | avdmanager --verbose create avd --force --name runtime-tests \
@@ -487,7 +487,7 @@ jobs:
       vmImage: 'macOS-26'
     timeoutInMinutes: 60
     variables:
-      NDK_VERSION: '28.2.13676358'
+      NDK_VERSION: '29.0.14206865'
     steps:
     - checkout: self
 

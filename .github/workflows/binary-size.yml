@@ -169,7 +169,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      NDK_VERSION: '28.2.13676358'
+      NDK_VERSION: '29.0.14206865'
     steps:
       - uses: actions/checkout@v5
         with:
@@ -223,6 +223,12 @@ jobs:
           key: gradle-android-Linux-${{ hashFiles('Apps/Playground/Android/**/*.gradle', 'Apps/Playground/Android/**/gradle*.properties', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/**/*.gradle', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/**/gradle*.properties') }}
           restore-keys: |
             gradle-android-Linux-
+
+      # NDK_VERSION is preinstalled on the runner image. If an image update drops it, install it here,
+      # with retries, rather than letting Gradle download it without retrying. The script is run from
+      # the checkout before the base commit is checked out.
+      - name: Check Android NDK
+        run: bash .github/scripts/install-android-sdk-packages.sh "ndk;$NDK_VERSION"
 
       # The APK contains the stripped library that ships. Keep an unstripped copy from CMake only
       # for attributing changes to symbols with llvm-nm.
