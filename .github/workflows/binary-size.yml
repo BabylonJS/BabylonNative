@@ -124,10 +124,13 @@ jobs:
               $sha = if ($side -eq 'base') { $env:BASE_SHA } else { $env:HEAD_SHA }
               Write-Host "::group::Build $side ($sha)"
               git checkout --quiet --detach $sha
-              # A base older than the bx.cmake C4714 suppression fails to build with Visual Studio
-              # 2026. Disabling the warning doesn't change the generated code. ccache rejects the CL
-              # environment variable, so pass it as a flag.
-              $flags = if ($side -eq 'base') { @('-D', 'CMAKE_CXX_FLAGS_INIT=/wd4714') } else { @() }
+              # A commit older than the bx.cmake C4714 suppression fails to build with Visual Studio
+              # 2026. Disabling the warning doesn't change the generated code. Add it only when bx.cmake
+              # lacks it, so other builds keep the CI compiler options and their ccache hits. ccache
+              # rejects the CL environment variable, so pass it as a flag.
+              $bx = 'Dependencies/bgfx.cmake/cmake/bx/bx.cmake'
+              $suppressed = (Test-Path $bx) -and (Select-String -Quiet -SimpleMatch '/wd4714' $bx)
+              $flags = if ($suppressed) { @() } else { @('-D', 'CMAKE_CXX_FLAGS_INIT=/wd4714') }
               cmake -G "Visual Studio 18 2026" -B build/Win32_x64 -A x64 --fresh @flags `
                   -D "CMAKE_VS_GLOBALS=CLToolExe=cl.exe;CLToolPath=$env:RUNNER_TEMP\ccache-cl;UseMultiToolTask=true" `
                   -D CMAKE_POLICY_DEFAULT_CMP0141=NEW `
