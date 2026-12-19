@@ -1041,10 +1041,11 @@ napi_status napi_env__::call_intrinsic(napi_env env, napi_value recv, napi_value
   return napi_ok;
 }
 
-// napi_typeof treats a BigInt as an object on JavaScriptCore, so the shared tag
-// code must not see one. BigInts are primitives: tagging one succeeds without
-// effect and checking one never matches, as for any other primitive.
-static bool IsBigIntOrOtherNonObject(napi_env env, napi_value value) {
+// As on V8, tagging a primitive other than null or undefined succeeds without
+// effect and checking one never matches. These are filtered here rather than
+// in the shared code because napi_typeof reports a BigInt as an object on
+// JavaScriptCore.
+static bool IsPrimitiveOtherThanNullOrUndefined(napi_env env, napi_value value) {
   const JSValueRef jsValue{ToJSValue(value)};
   return !JSValueIsObject(env->context, jsValue) && !JSValueIsUndefined(env->context, jsValue) &&
          !JSValueIsNull(env->context, jsValue);
@@ -1053,7 +1054,7 @@ static bool IsBigIntOrOtherNonObject(napi_env env, napi_value value) {
 napi_status napi_type_tag_object(napi_env env, napi_value object, const napi_type_tag* type_tag) {
   CHECK_ENV(env);
   CHECK_ARG(env, object);
-  if (type_tag != nullptr && IsBigIntOrOtherNonObject(env, object)) {
+  if (type_tag != nullptr && IsPrimitiveOtherThanNullOrUndefined(env, object)) {
     return napi_clear_last_error(env);
   }
   const napi_status status{
@@ -1069,7 +1070,7 @@ napi_status napi_check_object_type_tag(napi_env env, napi_value object,
   CHECK_ENV(env);
   CHECK_ARG(env, object);
   CHECK_ARG(env, result);
-  if (type_tag != nullptr && IsBigIntOrOtherNonObject(env, object)) {
+  if (type_tag != nullptr && IsPrimitiveOtherThanNullOrUndefined(env, object)) {
     *result = false;
     return napi_clear_last_error(env);
   }
