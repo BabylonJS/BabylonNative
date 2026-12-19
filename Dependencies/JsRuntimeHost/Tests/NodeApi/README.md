@@ -6,7 +6,7 @@ The suite is built with `JSRUNTIMEHOST_TESTS=ON` and `JSRUNTIMEHOST_NODE_API_TES
 
 ## Source
 
-`test/js-native-api` is a copy of `test/js-native-api` from [Node.js v24.13.0](https://github.com/nodejs/node/tree/v24.13.0/test/js-native-api) (released 2026-01-13, commit `def0bdf8abee441cfcbf793a8dc24a6f3b899573`). `test/js-native-api/VENDORED.md` records this provenance for vendoring checks. Every upstream file is byte-identical to that release except the lines marked `[BN patch]`; the `CMakeLists.txt` files and `VENDORED.md` are local:
+`test/js-native-api` is a copy of `test/js-native-api` from [Node.js v24.13.0](https://github.com/nodejs/node/tree/v24.13.0/test/js-native-api) (released 2026-01-13, commit `def0bdf8abee441cfcbf793a8dc24a6f3b899573`). `test/js-native-api/VENDORED.md` records this provenance for vendoring checks. Every upstream file is byte-identical to that release except the lines marked `[BN patch]`; the `CMakeLists.txt` files, `VENDORED.md`, and `test_type_tag` directory are local:
 
 | File | Patch |
 |---|---|
@@ -20,7 +20,7 @@ The suite is built with `JSRUNTIMEHOST_TESTS=ON` and `JSRUNTIMEHOST_NODE_API_TES
 
 ## Enabled tests
 
-The enabled native directories are listed in `JSR_NODE_API_NATIVE_TEST_DIRS` in `CMakeLists.txt`: every vendored directory whose tests need only Node-API version 5. The remaining directories need a newer version or `NAPI_EXPERIMENTAL`, and are enabled only once the shared headers support it:
+The enabled native directories are listed in `JSR_NODE_API_NATIVE_TEST_DIRS` in `CMakeLists.txt`. Most vendored suites require only Node-API version 5; a few directories are added or removed per engine:
 
 | Directory | Needs |
 |---|---|
@@ -30,6 +30,8 @@ The enabled native directories are listed in `JSR_NODE_API_NATIVE_TEST_DIRS` in 
 | `test_object` | 6 and 8 |
 | `test_cannot_run_js`, `test_error`, `test_properties`, `test_reference` | 9 |
 | `test_string` | 10 |
+
+The local `test_type_tag` suite covers the version 8 type-tag API exposed as an extension to version 5. See `Core/Node-API/README.md`.
 
 An addon that imports an API an engine does not implement cannot load, so `CMakeLists.txt` does not build that directory for that engine. Its scripts are still registered, and each must match an entry in `kExclusions` in `test_main.cpp`. Every script that fails because of an engine defect or a runner limitation has an entry there and is reported as skipped with the reason. An engine defect's entry links that engine's tracking issue; remove the entry when the defect is fixed, so the test guards the fix.
 

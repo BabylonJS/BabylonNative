@@ -35,6 +35,61 @@ TEST(NodeApi, CachedHasOwnPropertySurvivesReplacementAndCollection)
     EXPECT_TRUE(result.get_future().get());
 }
 
+TEST(NodeApi, TypeTagCannotBeCopiedWhenWeakMapWasModifiedBeforeAttach)
+{
+    std::packaged_task<int()> lifecycle{[] {
+        JsRuntimeHandle runtime{};
+        JsContextRef context{};
+        JsValueRef ignored{};
+        if (JsCreateRuntime(JsRuntimeAttributeNone, nullptr, &runtime) != JsNoError ||
+            JsCreateContext(runtime, &context) != JsNoError ||
+            JsSetCurrentContext(context) != JsNoError ||
+            JsRunScript(
+                L"var stolenMap; var realSet = WeakMap.prototype.set;"
+                L"WeakMap.prototype.set = function(key, value) {"
+                L"  stolenMap = this; return realSet.call(this, key, value);"
+                L"};",
+                0, L"", &ignored) != JsNoError)
+        {
+            return -1;
+        }
+
+        int outcome{-1};
+        Napi::Env env{Napi::Attach()};
+        {
+            const napi_type_tag tag{123, 456};
+            napi_value global{}, original{}, copy{};
+            bool originalTagged{}, copyTagged{};
+            if (napi_get_global(env, &global) == napi_ok &&
+                napi_create_object(env, &original) == napi_ok &&
+                napi_create_object(env, &copy) == napi_ok &&
+                napi_set_named_property(env, global, "original", original) == napi_ok &&
+                napi_set_named_property(env, global, "copy", copy) == napi_ok &&
+                napi_type_tag_object(env, original, &tag) == napi_ok &&
+                napi_check_object_type_tag(env, original, &tag, &originalTagged) == napi_ok &&
+                originalTagged &&
+                JsRunScript(
+                    L"if (stolenMap) {"
+                    L"  realSet.call(stolenMap, copy, WeakMap.prototype.get.call(stolenMap, original));"
+                    L"}",
+                    0, L"", &ignored) == JsNoError &&
+                napi_check_object_type_tag(env, copy, &tag, &copyTagged) == napi_ok)
+            {
+                outcome = copyTagged ? 1 : 0;
+            }
+        }
+        JsSetCurrentContext(JS_INVALID_REFERENCE);
+        JsDisposeRuntime(runtime);
+        Napi::Detach(env);
+        return outcome;
+    }};
+    auto outcome{lifecycle.get_future()};
+    std::thread worker{std::move(lifecycle)};
+    worker.join();
+    // 0: the copy is rejected; 1: the tag was copied; -1: setup failed.
+    EXPECT_EQ(outcome.get(), 0);
+}
+
 TEST(NodeApi, DirectChakraEmbeddingDisposesBeforeDetach)
 {
     std::packaged_task<bool()> lifecycle{[] {

@@ -9,11 +9,16 @@
 
 namespace
 {
-    std::array<napi_ref*, 6> CachedReferences(napi_env env)
+    std::array<napi_ref*, 11> CachedReferences(napi_env env)
     {
         auto& intrinsics{env->property_name_intrinsics};
         return {&intrinsics.object_constructor, &intrinsics.own_names,
                 &intrinsics.own_descriptor, &intrinsics.prototype,
+                &env->type_tag_intrinsics.weak_map,
+                &env->type_tag_intrinsics.weak_map_has,
+                &env->type_tag_intrinsics.weak_map_set,
+                &env->type_tag_intrinsics.weak_map_get,
+                &env->type_tag_intrinsics.weak_map_delete,
                 &env->has_own_property_reference, &env->wrap_symbol_reference};
     }
 
@@ -72,6 +77,20 @@ namespace Napi
             {
                 throw std::runtime_error{"Napi::Attach: failed to capture property-name intrinsics"};
             }
+            JsContextRef context;
+            JsRuntimeHandle runtime;
+            ThrowIfFailed(JsGetCurrentContext(&context));
+            ThrowIfFailed(JsGetRuntime(context, &runtime));
+            ThrowIfFailed(JsCreateContext(runtime, &env_ptr->intrinsic_context));
+            ThrowIfFailed(JsAddRef(env_ptr->intrinsic_context, nullptr));
+            ThrowIfFailed(JsSetCurrentContext(env_ptr->intrinsic_context));
+            const napi_status typeTagStatus{
+                napi_shared::CaptureWeakMapIntrinsics(env_ptr.get(), env_ptr->type_tag_intrinsics)};
+            ThrowIfFailed(JsSetCurrentContext(context));
+            if (typeTagStatus != napi_ok)
+            {
+                throw std::runtime_error{"Napi::Attach: failed to capture type-tag intrinsics"};
+            }
 
             JsValueRef wrapSymbolDescription;
             ThrowIfFailed(JsPointerToString(L"BabylonNative_External", 22, &wrapSymbolDescription));
@@ -87,6 +106,10 @@ namespace Napi
         }
         catch (...)
         {
+            if (env_ptr->intrinsic_context != JS_INVALID_REFERENCE)
+            {
+                JsRelease(env_ptr->intrinsic_context, nullptr);
+            }
             if (ReleaseCachedReferences(env_ptr.get()) != napi_ok)
             {
                 std::throw_with_nested(std::runtime_error{"Napi::Attach: failed to release cached references"});

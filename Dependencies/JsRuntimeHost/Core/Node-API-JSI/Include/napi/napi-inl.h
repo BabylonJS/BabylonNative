@@ -628,6 +628,89 @@ String String::From(napi_env env, const T& value) {
 // Object class
 ////////////////////////////////////////////////////////////////////////////////
 
+inline TypeTaggable::TypeTaggable()
+    : Value()
+{
+}
+
+inline TypeTaggable::TypeTaggable(napi_env env, jsi::Value value)
+    : Value(env, std::move(value))
+{
+}
+
+namespace details
+{
+    inline const napi_type_tag* FindTypeTag(napi_env env, const jsi::Value& object)
+    {
+        auto& tags{env->type_tags};
+        for (size_t index = 0; index < tags.size();)
+        {
+            auto key = tags[index].object.lock(env->rt);
+            if (key.isUndefined())
+            {
+                // Order does not matter, so collected entries are removed in constant time.
+                tags[index] = std::move(tags.back());
+                tags.pop_back();
+            }
+            else if (jsi::Value::strictEquals(env->rt, key, object))
+            {
+                return &tags[index].tag;
+            }
+            else
+            {
+                ++index;
+            }
+        }
+        return nullptr;
+    }
+
+    // Matches V8, which applies ToObject: null and undefined throw a TypeError,
+    // and any other primitive is a fresh wrapper that never carries a tag.
+    inline bool IsTaggableObject(napi_env env, const jsi::Value& value)
+    {
+        if (value.isNull() || value.isUndefined())
+        {
+            throw TypeError::New(env, "Cannot convert undefined or null to object");
+        }
+        return value.isObject();
+    }
+}
+
+inline void TypeTaggable::TypeTag(const napi_type_tag* type_tag) const
+{
+    if (type_tag == nullptr)
+    {
+        throw Error::New(_env, "Invalid type tag");
+    }
+    if (!details::IsTaggableObject(_env, _value))
+    {
+        return;
+    }
+    if (details::FindTypeTag(_env, _value) != nullptr)
+    {
+        throw Error::New(_env, "Invalid type tag");
+    }
+    _env->type_tags.push_back({jsi::WeakObject{_env->rt, _value.getObject(_env->rt)}, *type_tag});
+}
+
+inline bool TypeTaggable::CheckTypeTag(const napi_type_tag* type_tag) const
+{
+    if (type_tag == nullptr)
+    {
+        throw Error::New(_env, "Invalid type tag");
+    }
+    if (!details::IsTaggableObject(_env, _value))
+    {
+        return false;
+    }
+    const auto* tag = details::FindTypeTag(_env, _value);
+    if (tag == nullptr)
+    {
+        return false;
+    }
+    return tag->lower == type_tag->lower && tag->upper == type_tag->upper;
+}
+
 template <typename Key>
 inline Object::PropertyLValue<Key>::operator Value() const {
   return _object.Get(_key);
@@ -648,10 +731,12 @@ inline Object::Object() {
 }
 
 inline Object::Object(napi_env env, jsi::Value value)
-  : Value{env, std::move(value)} {
-  if (_value.isObject()) {
-    _object = _value.getObject(env->rt);
-  }
+    : TypeTaggable{env, std::move(value)}
+{
+    if (_value.isObject())
+    {
+        _object = _value.getObject(env->rt);
+    }
 }
 
 inline Object::operator jsi::Object&&() && {
@@ -845,9 +930,10 @@ inline External<T> External<T>::New(napi_env env,
   return {env, jsi::Object::createFromHostObject(env->rt, std::make_shared<details::ExternalWithFinalizerAndHint<T, Finalizer, Hint>>(env, data, std::move(finalizeCallback), finalizeHint))};
 }
 
-template <typename T>
+template<typename T>
 inline External<T>::External(napi_env env, jsi::Value value)
-  : Value(env, std::move(value)) {
+    : TypeTaggable(env, std::move(value))
+{
 }
 
 template <typename T>

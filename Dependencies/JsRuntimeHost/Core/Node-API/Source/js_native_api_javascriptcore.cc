@@ -1022,6 +1022,66 @@ napi_status napi_get_property_names(napi_env env,
   return napi_clear_last_error(env);
 }
 
+// napi_call_function routes through the main context's Function.prototype.call,
+// which script may have replaced before attach; the type-tag map must never be
+// passed to it. The receiver here is always the captured WeakMap, so a direct
+// call needs no receiver coercion handling.
+napi_status napi_env__::call_intrinsic(napi_env env, napi_value recv, napi_value func,
+                                       size_t argc, const napi_value* argv, napi_value* result) {
+  JSValueRef exception{};
+  JSValueRef return_value{JSObjectCallAsFunction(
+    env->context,
+    ToJSObject(env, func),
+    ToJSObject(env, recv),
+    argc,
+    reinterpret_cast<const JSValueRef*>(argv),
+    &exception)};
+  CHECK_JSC(env, exception);
+  *result = ToNapi(return_value);
+  return napi_ok;
+}
+
+// As on V8, tagging a primitive other than null or undefined succeeds without
+// effect and checking one never matches. These are filtered here rather than
+// in the shared code because napi_typeof reports a BigInt as an object on
+// JavaScriptCore.
+static bool IsPrimitiveOtherThanNullOrUndefined(napi_env env, napi_value value) {
+  const JSValueRef jsValue{ToJSValue(value)};
+  return !JSValueIsObject(env->context, jsValue) && !JSValueIsUndefined(env->context, jsValue) &&
+         !JSValueIsNull(env->context, jsValue);
+}
+
+napi_status napi_type_tag_object(napi_env env, napi_value object, const napi_type_tag* type_tag) {
+  CHECK_ENV(env);
+  CHECK_ARG(env, object);
+  if (type_tag != nullptr && IsPrimitiveOtherThanNullOrUndefined(env, object)) {
+    return napi_clear_last_error(env);
+  }
+  const napi_status status{
+      napi_shared::TypeTagObject(env, object, type_tag, env->type_tag_intrinsics)};
+  if (status != napi_ok) {
+    return napi_set_last_error(env, status);
+  }
+  return napi_clear_last_error(env);
+}
+
+napi_status napi_check_object_type_tag(napi_env env, napi_value object,
+                                       const napi_type_tag* type_tag, bool* result) {
+  CHECK_ENV(env);
+  CHECK_ARG(env, object);
+  CHECK_ARG(env, result);
+  if (type_tag != nullptr && IsPrimitiveOtherThanNullOrUndefined(env, object)) {
+    *result = false;
+    return napi_clear_last_error(env);
+  }
+  const napi_status status{napi_shared::CheckObjectTypeTag(
+      env, object, type_tag, result, env->type_tag_intrinsics)};
+  if (status != napi_ok) {
+    return napi_set_last_error(env, status);
+  }
+  return napi_clear_last_error(env);
+}
+
 napi_status napi_set_property(napi_env env,
                               napi_value object,
                               napi_value key,

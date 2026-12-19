@@ -11,6 +11,37 @@
 #pragma clang diagnostic pop
 #endif
 
+namespace
+{
+    // Frees the values Attach creates while capturing intrinsics, including on
+    // the paths that throw; captured intrinsics keep their own references.
+    struct AttachHandleScope
+    {
+        napi_env env;
+        napi_handle_scope scope{};
+
+        explicit AttachHandleScope(napi_env env)
+            : env{env}
+        {
+            napi_open_handle_scope(env, &scope);
+        }
+
+        ~AttachHandleScope()
+        {
+            Close();
+        }
+
+        void Close()
+        {
+            if (scope != nullptr)
+            {
+                napi_close_handle_scope(env, scope);
+                scope = nullptr;
+            }
+        }
+    };
+}
+
 namespace Napi
 {
     Env Attach(JSContext* context)
@@ -18,6 +49,7 @@ namespace Napi
         auto env_ptr{std::make_unique<napi_env__>()};
         env_ptr->context = context;
         env_ptr->current_context = env_ptr->context;
+        AttachHandleScope handleScope{env_ptr.get()};
 
         // Cache Object.prototype.hasOwnProperty for napi_has_own_property's
         // fast path. These lookups are fundamental to any valid context, so a
@@ -59,6 +91,27 @@ namespace Napi
             JS_FreeValue(context, hasOwnProperty);
             throw std::runtime_error{"Napi::Attach: failed to capture property-name intrinsics"};
         }
+        env_ptr->intrinsic_context = JS_NewContext(JS_GetRuntime(context));
+        if (env_ptr->intrinsic_context == nullptr)
+        {
+            napi_shared::ReleasePropertyNameIntrinsics(env_ptr.get(), env_ptr->property_name_intrinsics);
+            JS_FreeValue(context, hasOwnProperty);
+            throw std::runtime_error{"Napi::Attach: failed to create the intrinsic context"};
+        }
+        env_ptr->context = env_ptr->intrinsic_context;
+        env_ptr->current_context = env_ptr->intrinsic_context;
+        const napi_status typeTagStatus{
+            napi_shared::CaptureWeakMapIntrinsics(env_ptr.get(), env_ptr->type_tag_intrinsics)};
+        env_ptr->context = context;
+        env_ptr->current_context = context;
+        if (typeTagStatus != napi_ok)
+        {
+            handleScope.Close();
+            JS_FreeContext(env_ptr->intrinsic_context);
+            napi_shared::ReleasePropertyNameIntrinsics(env_ptr.get(), env_ptr->property_name_intrinsics);
+            JS_FreeValue(context, hasOwnProperty);
+            throw std::runtime_error{"Napi::Attach: failed to capture type-tag intrinsics"};
+        }
 
         return {env_ptr.release()};
     }
@@ -68,9 +121,13 @@ namespace Napi
         napi_env env_ptr{env};
         if (env_ptr)
         {
-            if (napi_shared::ReleasePropertyNameIntrinsics(env_ptr, env_ptr->property_name_intrinsics) != napi_ok)
+            const napi_status typeTagStatus{
+                napi_shared::ReleaseWeakMapIntrinsics(env_ptr, env_ptr->type_tag_intrinsics)};
+            const napi_status propertyNameStatus{
+                napi_shared::ReleasePropertyNameIntrinsics(env_ptr, env_ptr->property_name_intrinsics)};
+            if (typeTagStatus != napi_ok || propertyNameStatus != napi_ok)
             {
-                throw std::runtime_error{"Napi::Detach: failed to release property-name intrinsics"};
+                throw std::runtime_error{"Napi::Detach: failed to release Node-API intrinsics"};
             }
             // Release every strong napi_ref still outstanding. This mirrors
             // the V8 impl (napi_env__::DeleteMe) and is essential on QuickJS:
@@ -140,6 +197,9 @@ namespace Napi
             JSRuntime* rt = JS_GetRuntime(env_ptr->context);
             JS_RunGC(rt);
             JS_RunGC(rt);
+
+            JS_FreeContext(env_ptr->intrinsic_context);
+            env_ptr->intrinsic_context = nullptr;
 
             // Drop the initial owner reference taken in Attach. If every
             // ExternalData finalizer already ran during the GC passes above,

@@ -17,9 +17,11 @@ struct napi_reference_tracking_state {
 
 struct napi_env__ {
   JSGlobalContextRef context{};
+  JSGlobalContextRef intrinsic_context{};
   JSValueRef last_exception{};
   napi_extended_error_info last_error{nullptr, nullptr, 0, napi_ok};
   napi_shared::PropertyNameIntrinsics property_name_intrinsics{};
+  napi_shared::WeakMapIntrinsics type_tag_intrinsics{};
   std::shared_ptr<napi_reference_tracking_state> reference_tracking_state{std::make_shared<napi_reference_tracking_state>()};
   std::list<napi_ref> strong_refs{};
 
@@ -49,6 +51,7 @@ struct napi_env__ {
     init_symbol(wrapper_info_symbol, "BabylonNative_WrapperInfo");
     init_function_prototype_call();
     init_to_number_function();
+    type_tag_intrinsics.call = &call_intrinsic;
   }
 
   ~napi_env__() {
@@ -59,6 +62,9 @@ struct napi_env__ {
     deinit_symbol(reference_info_symbol);
     deinit_symbol(function_info_symbol);
     deinit_symbol(constructor_info_symbol);
+    if (intrinsic_context) {
+      JSGlobalContextRelease(intrinsic_context);
+    }
     JSGlobalContextRelease(context);
     napi_envs.erase(context);
   }
@@ -71,6 +77,9 @@ struct napi_env__ {
       return nullptr;
     }
   }
+
+  static napi_status call_intrinsic(napi_env env, napi_value recv, napi_value func,
+                                    size_t argc, const napi_value* argv, napi_value* result);
 
  private:
   static inline std::unordered_map<JSGlobalContextRef, napi_env> napi_envs{};
