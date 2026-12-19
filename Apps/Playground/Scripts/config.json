@@ -3740,12 +3740,16 @@
         {
             "title": "OpenPBR Analytic Lights Anisotropy",
             "playgroundId": "#GRQHVV#61",
-            "referenceImage": "OpenPBR-Analytic-Lights-Anisotropy.png"
+            "referenceImage": "OpenPBR-Analytic-Lights-Anisotropy.png",
+            "excludeFromAutomaticTesting": true,
+            "reason": "All configurations: rendering changes in https://github.com/BabylonJS/Babylon.js/pull/19369 (also contained in https://github.com/BabylonJS/Babylon.js/pull/19371), which fixes the Fresnel and roughness of anisotropic direct specular. Re-enable with the first Babylon.js version that includes #19369, together with its updated reference image. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2308"
         },
         {
             "title": "OpenPBR Analytic Lights Anisotropy Texture",
             "playgroundId": "#GRQHVV#60",
-            "referenceImage": "OpenPBR-Analytic-Lights-Anisotropy-Texture.png"
+            "referenceImage": "OpenPBR-Analytic-Lights-Anisotropy-Texture.png",
+            "excludeFromAutomaticTesting": true,
+            "reason": "All configurations: rendering changes in https://github.com/BabylonJS/Babylon.js/pull/19369 (also contained in https://github.com/BabylonJS/Babylon.js/pull/19371), which fixes the Fresnel and roughness of anisotropic direct specular. Re-enable with the first Babylon.js version that includes #19369, together with its updated reference image. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2308"
         },
         {
             "title": "OpenPBR IBL Anisotropy Metal",
@@ -3962,7 +3966,9 @@
         {
             "title": "OpenPBR Transmission Anisotropy vs Roughness - Analytic Lights",
             "playgroundId": "#GRQHVV#136",
-            "referenceImage": "OpenPBR-Transmission-Anisotropy-vs-Roughness---Analytic-Lights.png"
+            "referenceImage": "OpenPBR-Transmission-Anisotropy-vs-Roughness---Analytic-Lights.png",
+            "excludeFromAutomaticTesting": true,
+            "reason": "All configurations: rendering changes in https://github.com/BabylonJS/Babylon.js/pull/19369 (also contained in https://github.com/BabylonJS/Babylon.js/pull/19371), which fixes the Fresnel and roughness of anisotropic direct specular. Re-enable with the first Babylon.js version that includes #19369, together with its updated reference image. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2308"
         },
         {
             "title": "OpenPBR Transmission Anisotropy vs Roughness - IBL",
@@ -4043,14 +4049,16 @@
         },
         {
             "title": "OpenPBR Subsurface Transmission Blending - IBL",
-            "playgroundId": "#SXXR4T#0",
+            "playgroundId": "#EWIAHT#0",
+            "reason": "Uses the native-authored OpenPBR playground #EWIAHT#0 from https://github.com/BabylonJS/Babylon.js/pull/19070 instead of #SXXR4T#0, which clones the imported glTF material and so changes rendering with https://github.com/BabylonJS/Babylon.js/pull/19232. Remove once Babylon.js uses the same playground, or return to #SXXR4T#0 with its updated reference image once the Babylon.js update includes #19232. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2308",
             "renderCount": 5,
             "referenceImage": "OpenPBR-Subsurface-Transmission-Blending---IBL.png",
             "workarounds": ["wait-for-transmission-helper"]
         },
         {
             "title": "OpenPBR Subsurface Transmission Blending - Analytic Lights",
-            "playgroundId": "#T69TFO#0",
+            "playgroundId": "#RVEIY4#0",
+            "reason": "Uses the native-authored OpenPBR playground #RVEIY4#0 from https://github.com/BabylonJS/Babylon.js/pull/19070 instead of #T69TFO#0, which clones the imported glTF material and so changes rendering with https://github.com/BabylonJS/Babylon.js/pull/19232. Remove once Babylon.js uses the same playground, or return to #T69TFO#0 with its updated reference image once the Babylon.js update includes #19232. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2308",
             "renderCount": 2,
             "referenceImage": "OpenPBR-Subsurface-Transmission-Blending---Analytic-Lights.png",
             "workarounds": ["wait-for-transmission-helper"]
@@ -4101,6 +4109,8 @@
             "playgroundId": "#YWXM7Z#0",
             "renderCount": 5,
             "referenceImage": "OpenPBR-Subsurface-Color-Scaling---IBL.png",
+            "excludeFromAutomaticTesting": true,
+            "reason": "All configurations: rendering changes in https://github.com/BabylonJS/Babylon.js/pull/19232, where OpenPBRMaterial.clone() keeps the glTF material's inputs, including transmissionWeight 1, so #YWXM7Z#0 no longer shows subsurface scattering. Re-enable with the first Babylon.js version that includes it, together with its updated reference image and playgroundId #YWXM7Z#1. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2308",
             "workarounds": ["wait-for-transmission-helper"]
         },
         {
@@ -4160,6 +4170,8 @@
             "title": "OpenPBR Thin Walled Anisotropic Transmission - Analytic Lights",
             "playgroundId": "#GRQHVV#244",
             "referenceImage": "OpenPBR-Thin-Walled-Anisotropic-Transmission---Analytic-Lights.png",
+            "excludeFromAutomaticTesting": true,
+            "reason": "All configurations: rendering changes in https://github.com/BabylonJS/Babylon.js/pull/19369 (also contained in https://github.com/BabylonJS/Babylon.js/pull/19371), which fixes the Fresnel and roughness of anisotropic direct specular. Re-enable with the first Babylon.js version that includes #19369, together with its updated reference image. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2308",
             "workarounds": ["wait-for-import"]
         },
         {
@@ -4199,6 +4211,8 @@
             "title": "OpenPBR Subsurface Transmission Thin-walled Blending with Textures",
             "playgroundId": "#SXXR4T#4",
             "referenceImage": "OpenPBR-Subsurface-Transmission-Thin-walled-Blending-with-Textures.png",
+            "excludeFromAutomaticTesting": true,
+            "reason": "All configurations: rendering changes in https://github.com/BabylonJS/Babylon.js/pull/19232, where OpenPBRMaterial.clone() keeps the glTF material's inputs. Re-enable with the first Babylon.js version that includes it, together with its updated reference image. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2308",
             "workarounds": ["wait-for-transmission-helper"]
         },
         {
