@@ -4045,6 +4045,8 @@
             "title": "OpenPBR Subsurface Transmission Blending - IBL",
             "playgroundId": "#SXXR4T#0",
             "renderCount": 5,
+            "excludeFromAutomaticTesting": true,
+            "reason": "Babylon.js #19232 changed OpenPBR subsurface transmission rendering and regenerated only the web reference; the stale Native reference fails at 4.732% pixel difference (allowed 2.5%) on Windows D3D11. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2310",
             "referenceImage": "OpenPBR-Subsurface-Transmission-Blending---IBL.png",
             "workarounds": ["wait-for-transmission-helper"]
         },
@@ -4052,6 +4054,8 @@
             "title": "OpenPBR Subsurface Transmission Blending - Analytic Lights",
             "playgroundId": "#T69TFO#0",
             "renderCount": 2,
+            "excludeFromAutomaticTesting": true,
+            "reason": "Babylon.js #19232 changed OpenPBR subsurface transmission rendering and regenerated only the web reference; the stale Native reference fails at 6.263% pixel difference (allowed 2.5%) on Windows D3D11. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2310",
             "referenceImage": "OpenPBR-Subsurface-Transmission-Blending---Analytic-Lights.png",
             "workarounds": ["wait-for-transmission-helper"]
         },
@@ -4100,6 +4104,8 @@
             "title": "OpenPBR Subsurface Color Scaling - IBL",
             "playgroundId": "#YWXM7Z#0",
             "renderCount": 5,
+            "excludeFromAutomaticTesting": true,
+            "reason": "Babylon.js #19232 changed OpenPBR subsurface transmission rendering and regenerated only the web reference; the stale Native reference fails at 27.548% pixel difference (allowed 2.5%) on Windows D3D11. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2310",
             "referenceImage": "OpenPBR-Subsurface-Color-Scaling---IBL.png",
             "workarounds": ["wait-for-transmission-helper"]
         },
@@ -4198,6 +4204,8 @@
         {
             "title": "OpenPBR Subsurface Transmission Thin-walled Blending with Textures",
             "playgroundId": "#SXXR4T#4",
+            "excludeFromAutomaticTesting": true,
+            "reason": "Babylon.js #19232 changed OpenPBR subsurface transmission rendering and regenerated only the web reference; the stale Native reference fails at 4.117% pixel difference (allowed 2.5%) on Windows D3D11. Tracking: https://github.com/BabylonJS/BabylonNative/issues/2310",
             "referenceImage": "OpenPBR-Subsurface-Transmission-Thin-walled-Blending-with-Textures.png",
             "workarounds": ["wait-for-transmission-helper"]
         },

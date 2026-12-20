@@ -145,13 +145,13 @@ can also be queued manually.
 
 The live list is
 [`Apps/Playground/Scripts/config.json`](../Apps/Playground/Scripts/config.json).
-It currently contains 947 test entries; 180 entries have at least one visible
+It currently contains 947 test entries; 184 entries have at least one visible
 exclusion field. Counts overlap because one entry can exclude several backends
 or platforms.
 
 | Exclusion field/value | Entries |
 |---|---:|
-| `excludeFromAutomaticTesting: true` | 27 |
+| `excludeFromAutomaticTesting: true` | 31 |
 | Graphics API `WebGPU` | 82 |
 | Graphics API `D3D11` | 47 |
 | Graphics API `OpenGL` | 38 |
