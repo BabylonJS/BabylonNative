@@ -42,8 +42,15 @@ excluded test pass.
 # Runner-specific exclusions
 
 Use `excludedValidationProfiles` when a failure belongs to a specific CI renderer
-rather than every implementation of a graphics API. A runner activates the matching
-profile through `_playgroundOptions.validationProfile`; other runs keep the test enabled.
+or Babylon.js build rather than every implementation of a graphics API. A runner
+activates the matching profile through `_playgroundOptions.validationProfile`; other
+runs keep the test enabled. The profiles in use are:
+
+- `linux-vulkan-lavapipe`: the Linux Vulkan validation job, which renders with Mesa lavapipe.
+- `babylonjs-nightly`: runs against the Babylon.js nightly bundles instead of the pinned
+  npm packages, namely the `Nightly` job in `nightly.yml` and the Babylon.js
+  "Native tests (experimental)" job that consumes its artifact.
+
 Each exclusion must have a `reason` with an issue link. For example:
 
 ```json

@@ -151,7 +151,7 @@ or platforms.
 
 | Exclusion field/value | Entries |
 |---|---:|
-| `excludeFromAutomaticTesting: true` | 31 |
+| `excludeFromAutomaticTesting: true` | 27 |
 | Graphics API `WebGPU` | 82 |
 | Graphics API `D3D11` | 47 |
 | Graphics API `OpenGL` | 38 |
@@ -162,6 +162,7 @@ or platforms.
 | Platform `Unix` | 13 |
 | Platform/engine `Unix/JavaScriptCore` | 7 |
 | Validation profile `linux-vulkan-lavapipe` | 4 |
+| Validation profile `babylonjs-nightly` | 4 |
 
 The reasons remain next to the affected entries in `config.json`; the lists are
 not duplicated here.
