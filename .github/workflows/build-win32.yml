@@ -335,6 +335,19 @@ jobs:
         continue-on-error: true
         run: ./.github/scripts/build-metrics.ps1 Stop -Phase Test
 
+      - name: Measure incremental configure and build
+        if: ${{ inputs.platform == 'x64' && inputs.napi-type == 'V8' && inputs.graphics-api == 'D3D11' && !inputs.enable-sanitizers && !inputs.nativewebgpu }}
+        timeout-minutes: 10
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $parameters = @{
+            BuildDirectory = "build/${{ steps.vars.outputs.solution_name }}"
+            BuildConfiguration = 'RelWithDebInfo'
+            BuildTargets = @('ALL_BUILD')
+          }
+          ./.github/scripts/build-metrics.ps1 MeasureIncremental @parameters
+
       - name: Report build metrics
         if: ${{ always() }}
         shell: pwsh
