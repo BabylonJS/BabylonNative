@@ -4046,6 +4046,8 @@
             "playgroundId": "#SXXR4T#0",
             "renderCount": 5,
             "referenceImage": "OpenPBR-Subsurface-Transmission-Blending---IBL.png",
+            "excludedValidationProfiles": ["babylonjs-nightly"],
+            "reason": "Babylon.js nightly after BabylonJS/Babylon.js#19232 changes OpenPBR subsurface transmission; the reference matches Babylon.js 9.38.1. Windows D3D11 with the Babylon.js snapshot differs by 4.732% (allowed 2.5%); passes with the pinned 9.38.1 packages: https://github.com/BabylonJS/BabylonNative/issues/2310",
             "workarounds": ["wait-for-transmission-helper"]
         },
         {
@@ -4053,6 +4055,8 @@
             "playgroundId": "#T69TFO#0",
             "renderCount": 2,
             "referenceImage": "OpenPBR-Subsurface-Transmission-Blending---Analytic-Lights.png",
+            "excludedValidationProfiles": ["babylonjs-nightly"],
+            "reason": "Babylon.js nightly after BabylonJS/Babylon.js#19232 changes OpenPBR subsurface transmission; the reference matches Babylon.js 9.38.1. Windows D3D11 with the Babylon.js snapshot differs by 6.263% (allowed 2.5%); passes with the pinned 9.38.1 packages: https://github.com/BabylonJS/BabylonNative/issues/2310",
             "workarounds": ["wait-for-transmission-helper"]
         },
         {
@@ -4101,6 +4105,8 @@
             "playgroundId": "#YWXM7Z#0",
             "renderCount": 5,
             "referenceImage": "OpenPBR-Subsurface-Color-Scaling---IBL.png",
+            "excludedValidationProfiles": ["babylonjs-nightly"],
+            "reason": "Babylon.js nightly after BabylonJS/Babylon.js#19232 changes OpenPBR subsurface transmission; the reference matches Babylon.js 9.38.1. Windows D3D11 with the Babylon.js snapshot differs by 27.548% (allowed 2.5%); passes with the pinned 9.38.1 packages: https://github.com/BabylonJS/BabylonNative/issues/2310",
             "workarounds": ["wait-for-transmission-helper"]
         },
         {
@@ -4199,6 +4205,8 @@
             "title": "OpenPBR Subsurface Transmission Thin-walled Blending with Textures",
             "playgroundId": "#SXXR4T#4",
             "referenceImage": "OpenPBR-Subsurface-Transmission-Thin-walled-Blending-with-Textures.png",
+            "excludedValidationProfiles": ["babylonjs-nightly"],
+            "reason": "Babylon.js nightly after BabylonJS/Babylon.js#19232 changes OpenPBR subsurface transmission; the reference matches Babylon.js 9.38.1. Windows D3D11 with the Babylon.js snapshot differs by 4.117% (allowed 2.5%); passes with the pinned 9.38.1 packages: https://github.com/BabylonJS/BabylonNative/issues/2310",
             "workarounds": ["wait-for-transmission-helper"]
         },
         {

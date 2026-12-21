@@ -145,7 +145,7 @@ can also be queued manually.
 
 The live list is
 [`Apps/Playground/Scripts/config.json`](../Apps/Playground/Scripts/config.json).
-It currently contains 947 test entries; 180 entries have at least one visible
+It currently contains 947 test entries; 184 entries have at least one visible
 exclusion field. Counts overlap because one entry can exclude several backends
 or platforms.
 
@@ -162,6 +162,7 @@ or platforms.
 | Platform `Unix` | 13 |
 | Platform/engine `Unix/JavaScriptCore` | 7 |
 | Validation profile `linux-vulkan-lavapipe` | 4 |
+| Validation profile `babylonjs-nightly` | 4 |
 
 The reasons remain next to the affected entries in `config.json`; the lists are
 not duplicated here.
