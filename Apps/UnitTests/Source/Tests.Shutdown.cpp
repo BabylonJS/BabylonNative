@@ -2,19 +2,41 @@
 
 #include <Babylon/AppRuntime.h>
 #include <Babylon/Graphics/Device.h>
+#include <Babylon/Plugins/NativeEncoding.h>
 #include <Babylon/Plugins/NativeEngine.h>
+#include <Babylon/Polyfills/Blob.h>
+#include <Babylon/Polyfills/Canvas.h>
+#include <Babylon/Polyfills/Console.h>
 #include <Babylon/Polyfills/Window.h>
+#include <Babylon/Polyfills/XMLHttpRequest.h>
+#ifdef HAS_NATIVE_DRACO
+#include <Babylon/Plugins/NativeDraco.h>
+#endif
+#ifdef HAS_NATIVE_MESHOPT
+#include <Babylon/Plugins/NativeMeshopt.h>
+#endif
+#ifdef HAS_NATIVE_OPTIMIZATIONS
+#include <Babylon/Plugins/NativeOptimizations.h>
+#endif
+#ifdef HAS_NATIVE_IMAGE_LOADING
+#include <UrlLib/UrlLib.h>
+#endif
 #include <gsl/util>
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <future>
 #include <iostream>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -36,6 +58,31 @@ namespace Babylon::Internal
     // Test-only hook defined in AppRuntime.cpp. It runs inside ~AppRuntime after the dispatch loop
     // is cancelled and before the JavaScript thread is joined.
     void SetAppRuntimeTeardownTestHook(std::function<void()> hook);
+}
+#endif
+
+#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
+namespace Babylon::Internal
+{
+    // Test-only hook defined in JsRuntime.cpp. It runs after work dispatched to a shut down
+    // runtime has been destroyed.
+    void SetDroppedDispatchTestHook(std::function<void()> hook);
+}
+#endif
+
+#if defined(HAS_NATIVE_IMAGE_LOADING) && defined(URLLIB_TEST_HOOKS)
+namespace UrlLib::Internal
+{
+    // Test-only hook defined in UrlRequest_Shared.h. It runs after transport completion but before
+    // the completion is delivered to XMLHttpRequest.
+    void SetUrlRequestCompletionTestHook(std::function<void()> hook);
+}
+
+namespace Babylon::Polyfills::Internal
+{
+    // Test-only hook defined in XMLHttpRequest.cpp. It reports whether the request's JavaScript
+    // anchor was already empty when the completion chain released it.
+    void SetXMLHttpRequestAnchorReleaseTestHook(std::function<void(bool)> hook);
 }
 #endif
 
@@ -108,6 +155,73 @@ namespace
         std::thread m_thread;
         bool m_started{};
     };
+
+    class CycleWatchdog
+    {
+    public:
+        explicit CycleWatchdog(size_t cycle)
+            : m_cycle{cycle}
+            , m_thread{[this] {
+                std::unique_lock lock{m_mutex};
+                if (!m_changed.wait_for(lock, 30s, [this] { return m_finished; }))
+                {
+                    std::cerr << "Lifecycle cycle " << m_cycle
+                              << " did not finish within 30s; exiting instead of hanging." << std::endl;
+                    std::quick_exit(EXIT_FAILURE);
+                }
+            }}
+        {
+        }
+
+        ~CycleWatchdog()
+        {
+            {
+                std::scoped_lock lock{m_mutex};
+                m_finished = true;
+            }
+            m_changed.notify_all();
+            m_thread.join();
+        }
+
+        CycleWatchdog(const CycleWatchdog&) = delete;
+        CycleWatchdog& operator=(const CycleWatchdog&) = delete;
+
+    private:
+        size_t m_cycle;
+        std::mutex m_mutex{};
+        std::condition_variable m_changed{};
+        bool m_finished{};
+        std::thread m_thread;
+    };
+
+    std::string FileUrl(const std::filesystem::path& path)
+    {
+        const auto generic = path.generic_u8string();
+        std::string encoded;
+        encoded.reserve(generic.size());
+        constexpr char HEX_DIGITS[]{"0123456789ABCDEF"};
+        for (const char8_t character : generic)
+        {
+            const auto byte = static_cast<uint8_t>(character);
+            const bool unreserved =
+                (byte >= 'A' && byte <= 'Z') ||
+                (byte >= 'a' && byte <= 'z') ||
+                (byte >= '0' && byte <= '9') ||
+                byte == '-' || byte == '.' || byte == '_' || byte == '~';
+            if (unreserved || byte == '/' || byte == ':')
+            {
+                encoded.push_back(static_cast<char>(byte));
+            }
+            else
+            {
+                encoded.push_back('%');
+                encoded.push_back(HEX_DIGITS[byte >> 4]);
+                encoded.push_back(HEX_DIGITS[byte & 0x0F]);
+            }
+        }
+
+        return encoded.front() == '/' ? "file://" + encoded : "file:///" + encoded;
+    }
 }
 
 TEST(Shutdown, PendingTimers)
@@ -257,23 +371,149 @@ TEST(Shutdown, RuntimeDrainsNativeEngineAsyncWorkDuringOpenFrame)
     EXPECT_TRUE(Babylon::Plugins::NativeEngineDisposeDrainTestTaskFinishedBeforeDisposeReturned());
 }
 
+TEST(Shutdown, DeviceDestroyedWithOpenFrame)
+{
+    CycleWatchdog watchdog{0};
+    Babylon::Graphics::Device device{g_deviceConfig};
+    device.StartRenderingCurrentFrame();
+}
+
+TEST(Shutdown, PendingLocalFileXMLHttpRequest)
+{
+#if !defined(HAS_NATIVE_IMAGE_LOADING)
+    GTEST_SKIP() << "Requires UrlLib to expose the local file transport.";
+#elif !defined(URLLIB_TEST_HOOKS)
+    GTEST_SKIP() << "Requires UrlLib test hooks.";
+#elif !defined(JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS)
+    GTEST_SKIP() << "Requires JsRuntime test hooks.";
+#else
+    struct State
+    {
+        std::promise<void> completionHeld;
+        std::promise<void> releaseCompletion;
+        std::promise<bool> anchorReleased;
+        std::promise<void> dispatchDropped;
+        std::atomic_size_t callbackCount{};
+    };
+
+    EXPECT_EQ(
+        FileUrl(std::filesystem::path{"C:/folder name/a#b?c%d.txt"}),
+        "file:///C:/folder%20name/a%23b%3Fc%25d.txt");
+
+    const auto path = std::filesystem::current_path() /
+                      ("shutdown xhr #% " +
+                          std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                          ".txt");
+    {
+        std::ofstream file{path, std::ios::binary};
+        ASSERT_TRUE(file.is_open());
+        file << "local shutdown request";
+        ASSERT_TRUE(file);
+    }
+    const auto removeFile = gsl::finally([&] {
+        std::error_code error;
+        std::filesystem::remove(path, error);
+        EXPECT_FALSE(error) << error.message();
+    });
+
+    auto state = std::make_shared<State>();
+    auto release = state->releaseCompletion.get_future().share();
+    UrlLib::Internal::SetUrlRequestCompletionTestHook([state, release] {
+        state->completionHeld.set_value();
+        release.wait();
+    });
+    Babylon::Polyfills::Internal::SetXMLHttpRequestAnchorReleaseTestHook([state](bool referenceEmpty) {
+        state->anchorReleased.set_value(referenceEmpty);
+    });
+    Babylon::Internal::SetDroppedDispatchTestHook([state] {
+        state->dispatchDropped.set_value();
+    });
+
+    auto runtime = std::make_unique<Babylon::AppRuntime>(FailOnUnhandledException());
+    TeardownThread teardown{runtime};
+    bool completionReleased{};
+    const auto cleanup = gsl::finally([&] {
+        if (!completionReleased)
+        {
+            completionReleased = true;
+            state->releaseCompletion.set_value();
+        }
+        UrlLib::Internal::SetUrlRequestCompletionTestHook({});
+        Babylon::Polyfills::Internal::SetXMLHttpRequestAnchorReleaseTestHook({});
+        Babylon::Internal::SetDroppedDispatchTestHook({});
+    });
+
+    runtime->Dispatch([state, url = FileUrl(path)](Napi::Env env) {
+        Babylon::Polyfills::XMLHttpRequest::Initialize(env);
+        env.Global().Set("shutdownRequestUrl", Napi::String::New(env, url));
+        env.Global().Set("onShutdownRequestFinished", Napi::Function::New(env, [state](const Napi::CallbackInfo&) {
+            ++state->callbackCount;
+        }));
+        Napi::Eval(env, R"(
+            var pendingShutdownRequest = new XMLHttpRequest();
+            pendingShutdownRequest.addEventListener("loadend", onShutdownRequestFinished);
+            pendingShutdownRequest.open("GET", shutdownRequestUrl);
+            pendingShutdownRequest.send();
+        )",
+            "shutdown-local-file-xhr.js");
+    });
+
+    ASSERT_EQ(state->completionHeld.get_future().wait_for(10s), std::future_status::ready)
+        << "the local file request did not reach its held completion";
+
+    teardown.Join();
+    completionReleased = true;
+    state->releaseCompletion.set_value();
+
+    auto dispatchDropped = state->dispatchDropped.get_future();
+    ASSERT_EQ(dispatchDropped.wait_for(10s), std::future_status::ready)
+        << "the completed local file request was not dropped after runtime shutdown";
+
+    auto anchorReleased = state->anchorReleased.get_future();
+    ASSERT_EQ(anchorReleased.wait_for(10s), std::future_status::ready)
+        << "the dropped XMLHttpRequest completion did not release its anchor";
+    EXPECT_FALSE(anchorReleased.get())
+        << "a completion dropped after runtime shutdown must not release an engine handle";
+    EXPECT_EQ(state->callbackCount.load(), 0u);
+#endif
+}
+
 TEST(Shutdown, RepeatedRuntimeAndDeviceCycles)
 {
     for (size_t cycle = 0; cycle < 10; ++cycle)
     {
         SCOPED_TRACE(cycle);
+        CycleWatchdog watchdog{cycle};
         Babylon::Graphics::Device device{g_deviceConfig};
         device.StartRenderingCurrentFrame();
         const auto finishFrame = gsl::finally([&] { device.FinishRenderingCurrentFrame(); });
 
         auto initialized = std::make_shared<std::promise<void>>();
         auto callbackCount = std::make_shared<std::atomic_size_t>(0u);
+        std::optional<Babylon::Polyfills::Canvas> canvas;
         auto runtime = std::make_unique<Babylon::AppRuntime>(FailOnUnhandledException());
         TeardownThread teardown{runtime};
-        runtime->Dispatch([initialized, callbackCount, &device](Napi::Env env) {
+        runtime->Dispatch([initialized, callbackCount, &device, &canvas](Napi::Env env) {
             device.AddToJavaScript(env);
+            Babylon::Polyfills::XMLHttpRequest::Initialize(env);
+            Babylon::Polyfills::Console::Initialize(env, [](const char*, Babylon::Polyfills::Console::LogLevel) {});
             Babylon::Polyfills::Window::Initialize(env);
+            Babylon::Polyfills::Blob::Initialize(env);
+            canvas.emplace(Babylon::Polyfills::Canvas::Initialize(env));
             Babylon::Plugins::NativeEngine::Initialize(env);
+            Babylon::Plugins::NativeEncoding::Initialize(env);
+#ifdef HAS_NATIVE_DRACO
+            Babylon::Plugins::NativeDraco::Initialize(env);
+#endif
+#ifdef HAS_NATIVE_MESHOPT
+            Babylon::Plugins::NativeMeshopt::Initialize(env);
+#endif
+#ifdef HAS_NATIVE_OPTIMIZATIONS
+            Babylon::Plugins::NativeOptimizations::Initialize(env);
+#endif
+            env.Global().Set(
+                "cycleEngine",
+                env.Global().Get("_native").As<Napi::Object>().Get("Engine").As<Napi::Function>().New({}));
             const auto callback = Napi::Function::New(env, [callbackCount](const Napi::CallbackInfo&) {
                 ++*callbackCount;
             });

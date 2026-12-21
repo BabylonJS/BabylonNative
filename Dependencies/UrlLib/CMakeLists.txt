@@ -106,6 +106,7 @@ else()
 endif()
 
 if(URLLIB_TESTS)
+    target_compile_definitions(UrlLib PUBLIC URLLIB_TEST_HOOKS)
     enable_testing()
     add_subdirectory(Tests)
 endif()
