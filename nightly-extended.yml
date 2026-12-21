@@ -41,6 +41,10 @@ jobs:
       cmake --build build/Win32_x64_V8 --config RelWithDebInfo -- /m
     displayName: 'Build'
 
+  - script: node .github/scripts/report-babylonjs-inputs.mjs --output "build/Win32_x64_V8/Apps/Playground/RelWithDebInfo/babylonjs-inputs.md"
+    displayName: 'Summarize Babylon.js test inputs'
+    continueOnError: true
+
   - task: CopyFiles@2
     inputs:
       sourceFolder: 'build\Win32_x64_V8\Apps\Playground\RelWithDebInfo'
@@ -132,6 +136,14 @@ jobs:
       artifactName: Win32_x64_V8-sanitizer-playground
       targetPath: '$(PlaygroundDirectory)\RelWithDebInfo'
     displayName: 'Download Playground'
+
+  - powershell: |
+      $summary = "$(PlaygroundDirectory)\RelWithDebInfo\babylonjs-inputs.md"
+      if (Test-Path -LiteralPath $summary) {
+        Write-Host "##vso[task.uploadsummary]$summary"
+      }
+    displayName: 'Summarize Babylon.js test inputs'
+    continueOnError: true
 
   - script: |
       reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\Playground.exe" /f
@@ -225,6 +237,10 @@ jobs:
         -D CMAKE_OBJCXX_FLAGS="-fsanitize-ignorelist=$(Build.SourcesDirectory)/.github/ubsan_ignorelist.txt" \
         -D BABYLON_NATIVE_TESTS_USE_NOOP_METAL_DEVICE=ON
     displayName: 'Generate macOS solution'
+
+  - script: node .github/scripts/report-babylonjs-inputs.mjs
+    displayName: 'Summarize Babylon.js test inputs'
+    continueOnError: true
 
   - script: cmake --build build/macOS --target Playground --config RelWithDebInfo
     displayName: 'Build Playground macOS'
@@ -361,6 +377,10 @@ jobs:
       ninja -C build/Linux UnitTests
     displayName: Build UnitTests
 
+  - script: node .github/scripts/report-babylonjs-inputs.mjs
+    displayName: Summarize Babylon.js test inputs
+    continueOnError: true
+
   - script: |
       set -euo pipefail
       sudo sysctl -w kernel.core_pattern=core.%p
@@ -414,6 +434,10 @@ jobs:
         -D ENABLE_THREAD_SANITIZER=ON .
       ninja -C build/Linux UnitTests
     displayName: Build UnitTests
+
+  - script: node .github/scripts/report-babylonjs-inputs.mjs
+    displayName: Summarize Babylon.js test inputs
+    continueOnError: true
 
   - script: xvfb-run --auto-servernum ./UnitTests
     workingDirectory: build/Linux/Apps/UnitTests

@@ -155,6 +155,11 @@ jobs:
         continue-on-error: true
         run: ./.github/scripts/build-metrics.ps1 Stop -Phase Configure
 
+      - name: Summarize Babylon.js test inputs
+        if: ${{ inputs.graphics-api != 'D3D12' }}
+        continue-on-error: true
+        run: node .github/scripts/report-babylonjs-inputs.mjs
+
       - name: Reset compiler cache metrics
         shell: pwsh
         continue-on-error: true
