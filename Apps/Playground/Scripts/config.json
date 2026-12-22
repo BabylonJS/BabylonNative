@@ -3640,14 +3640,16 @@
         {
             "title": "OpenPBR IBL Specular IOR vs Coat IOR",
             "excludedGraphicsApis": ["WebGPU"],
-            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene stalls until the readiness timeout and the device is then lost (DXGI_ERROR_DEVICE_REMOVED) in the surrounding Atmosphere/OpenPBR scenes. It renders in seconds on a hardware GPU.",
+            "excludedValidationProfiles": ["babylonjs-nightly"],
+            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene stalls until the readiness timeout and the device is then lost (DXGI_ERROR_DEVICE_REMOVED) in the surrounding Atmosphere/OpenPBR scenes. It renders in seconds on a hardware GPU. Babylon.js nightly after BabylonJS/Babylon.js#19435 changes how OpenPBR darkens the base under a coat; the reference matches Babylon.js 9.40.0. Windows D3D11 with the Babylon.js snapshot differs by 6.572% (allowed 2.5%); the Native render matches the regenerated web reference: https://github.com/BabylonJS/BabylonNative/issues/2312",
             "playgroundId": "#GRQHVV#39",
             "referenceImage": "OpenPBR-IBL-Specular-IOR-vs-Coat-IOR.png"
         },
         {
             "title": "OpenPBR IBL Metalness vs Coat IOR",
             "excludedGraphicsApis": ["WebGPU"],
-            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene stalls until the readiness timeout and the device is then lost (DXGI_ERROR_DEVICE_REMOVED) in the surrounding Atmosphere/OpenPBR scenes. It renders in seconds on a hardware GPU.",
+            "excludedValidationProfiles": ["babylonjs-nightly"],
+            "reason": "WebGPU: on the CI software adapter (Microsoft Basic Render Driver / WARP) this scene stalls until the readiness timeout and the device is then lost (DXGI_ERROR_DEVICE_REMOVED) in the surrounding Atmosphere/OpenPBR scenes. It renders in seconds on a hardware GPU. Babylon.js nightly after BabylonJS/Babylon.js#19435 changes how OpenPBR darkens the base under a coat; the reference matches Babylon.js 9.40.0. Windows D3D11 with the Babylon.js snapshot differs by 5.983% (allowed 2.5%); the Native render matches the regenerated web reference: https://github.com/BabylonJS/BabylonNative/issues/2312",
             "playgroundId": "#GRQHVV#176",
             "referenceImage": "OpenPBR-IBL-Metalness-vs-Coat-IOR.png"
         },
@@ -3661,7 +3663,9 @@
         {
             "title": "OpenPBR IBL Specular Weight vs Coat Weight",
             "playgroundId": "#GRQHVV#328",
-            "referenceImage": "OpenPBR-IBL-Specular-Weight-vs-Coat-Weight.png"
+            "referenceImage": "OpenPBR-IBL-Specular-Weight-vs-Coat-Weight.png",
+            "excludedValidationProfiles": ["babylonjs-nightly"],
+            "reason": "Babylon.js nightly after BabylonJS/Babylon.js#19435 changes how OpenPBR darkens the base under a coat; the reference matches Babylon.js 9.40.0. Windows D3D11 with the Babylon.js snapshot differs by 5.057% (allowed 2.5%); the Native render matches the regenerated web reference: https://github.com/BabylonJS/BabylonNative/issues/2312"
         },
         {
             "title": "OpenPBR IBL Specular Roughness vs Coat Roughness",
@@ -3690,7 +3694,9 @@
         {
             "title": "OpenPBR Analytic Lights Specular IOR vs Coat IOR",
             "playgroundId": "#GRQHVV#36",
-            "referenceImage": "OpenPBR-Analytic-Lights-Specular-IOR-vs-Coat-IOR.png"
+            "referenceImage": "OpenPBR-Analytic-Lights-Specular-IOR-vs-Coat-IOR.png",
+            "excludedValidationProfiles": ["babylonjs-nightly"],
+            "reason": "Babylon.js nightly after BabylonJS/Babylon.js#19435 changes how OpenPBR darkens the base under a coat; the reference matches Babylon.js 9.40.0. Windows D3D11 with the Babylon.js snapshot differs by 7.321% (allowed 2.5%); the Native render matches the regenerated web reference: https://github.com/BabylonJS/BabylonNative/issues/2312"
         },
         {
             "title": "OpenPBR IBL Normal and Coat Normal Mapping",
@@ -3720,12 +3726,16 @@
         {
             "title": "OpenPBR IBL Coat Color vs Coat Darkening",
             "playgroundId": "#GRQHVV#186",
-            "referenceImage": "OpenPBR-IBL-Coat-Color-vs-Coat-Darkening.png"
+            "referenceImage": "OpenPBR-IBL-Coat-Color-vs-Coat-Darkening.png",
+            "excludedValidationProfiles": ["babylonjs-nightly"],
+            "reason": "Babylon.js nightly after BabylonJS/Babylon.js#19435 changes how OpenPBR darkens the base under a coat; the reference matches Babylon.js 9.40.0. Windows D3D11 with the Babylon.js snapshot differs by 3.810% (allowed 2.5%); the Native render matches the regenerated web reference: https://github.com/BabylonJS/BabylonNative/issues/2312"
         },
         {
             "title": "OpenPBR IBL Coat Color vs Coat IOR",
             "playgroundId": "#GRQHVV#187",
-            "referenceImage": "OpenPBR-IBL-Coat-Color-vs-Coat-IOR.png"
+            "referenceImage": "OpenPBR-IBL-Coat-Color-vs-Coat-IOR.png",
+            "excludedValidationProfiles": ["babylonjs-nightly"],
+            "reason": "Babylon.js nightly after BabylonJS/Babylon.js#19435 changes how OpenPBR darkens the base under a coat; the reference matches Babylon.js 9.40.0. Windows D3D11 with the Babylon.js snapshot differs by 10.262% (allowed 2.5%); the Native render matches the regenerated web reference: https://github.com/BabylonJS/BabylonNative/issues/2312"
         },
         {
             "title": "OpenPBR Analytic Lights Coat Color vs Coat IOR",
@@ -3740,12 +3750,16 @@
         {
             "title": "OpenPBR Analytic Lights Anisotropy",
             "playgroundId": "#GRQHVV#61",
-            "referenceImage": "OpenPBR-Analytic-Lights-Anisotropy.png"
+            "referenceImage": "OpenPBR-Analytic-Lights-Anisotropy.png",
+            "excludedValidationProfiles": ["babylonjs-nightly"],
+            "reason": "Babylon.js nightly after BabylonJS/Babylon.js#19372 changes the OpenPBR analytic-light specular Fresnel; the reference matches Babylon.js 9.40.0. Windows D3D11 with the Babylon.js snapshot differs by 4.165% (allowed 2.5%); the Native render matches the regenerated web reference: https://github.com/BabylonJS/BabylonNative/issues/2312"
         },
         {
             "title": "OpenPBR Analytic Lights Anisotropy Texture",
             "playgroundId": "#GRQHVV#60",
-            "referenceImage": "OpenPBR-Analytic-Lights-Anisotropy-Texture.png"
+            "referenceImage": "OpenPBR-Analytic-Lights-Anisotropy-Texture.png",
+            "excludedValidationProfiles": ["babylonjs-nightly"],
+            "reason": "Babylon.js nightly after BabylonJS/Babylon.js#19372 changes the OpenPBR analytic-light specular Fresnel; the reference matches Babylon.js 9.40.0. Windows D3D11 with the Babylon.js snapshot differs by 3.698% (allowed 2.5%); the Native render matches the regenerated web reference: https://github.com/BabylonJS/BabylonNative/issues/2312"
         },
         {
             "title": "OpenPBR IBL Anisotropy Metal",
@@ -3770,12 +3784,16 @@
         {
             "title": "OpenPBR Coat Anisotropy - IBL",
             "playgroundId": "#GRQHVV#193",
-            "referenceImage": "OpenPBR-Coat-Anisotropy---IBL.png"
+            "referenceImage": "OpenPBR-Coat-Anisotropy---IBL.png",
+            "excludedValidationProfiles": ["babylonjs-nightly"],
+            "reason": "Babylon.js nightly after BabylonJS/Babylon.js#19435 changes how OpenPBR darkens the base under a coat; the reference matches Babylon.js 9.40.0. Windows D3D11 with the Babylon.js snapshot differs by 10.188% (allowed 2.5%); the Native render matches the regenerated web reference: https://github.com/BabylonJS/BabylonNative/issues/2312"
         },
         {
             "title": "OpenPBR Coat Anisotropy - Realtime Filtered IBL",
             "playgroundId": "#GRQHVV#195",
-            "referenceImage": "OpenPBR-Coat-Anisotropy---Realtime-Filtered-IBL.png"
+            "referenceImage": "OpenPBR-Coat-Anisotropy---Realtime-Filtered-IBL.png",
+            "excludedValidationProfiles": ["babylonjs-nightly"],
+            "reason": "Babylon.js nightly after BabylonJS/Babylon.js#19435 changes how OpenPBR darkens the base under a coat; the reference matches Babylon.js 9.40.0. Windows D3D11 with the Babylon.js snapshot differs by 11.312% (allowed 2.5%); the Native render matches the regenerated web reference: https://github.com/BabylonJS/BabylonNative/issues/2312"
         },
         {
             "title": "OpenPBR Coat Anisotropy - Analytic Lights",
@@ -3795,7 +3813,9 @@
         {
             "title": "OpenPBR Coat Roughness vs Coat Ior - IBL",
             "playgroundId": "#GRQHVV#196",
-            "referenceImage": "OpenPBR-Coat-Roughness-vs-Coat-Ior---IBL.png"
+            "referenceImage": "OpenPBR-Coat-Roughness-vs-Coat-Ior---IBL.png",
+            "excludedValidationProfiles": ["babylonjs-nightly"],
+            "reason": "Babylon.js nightly after BabylonJS/Babylon.js#19435 changes how OpenPBR darkens the base under a coat; the reference matches Babylon.js 9.40.0. Windows D3D11 with the Babylon.js snapshot differs by 10.590% (allowed 2.5%); the Native render matches the regenerated web reference: https://github.com/BabylonJS/BabylonNative/issues/2312"
         },
         {
             "title": "OpenPBR Thin Film Weight VS IOR - IBL",
@@ -3962,7 +3982,9 @@
         {
             "title": "OpenPBR Transmission Anisotropy vs Roughness - Analytic Lights",
             "playgroundId": "#GRQHVV#136",
-            "referenceImage": "OpenPBR-Transmission-Anisotropy-vs-Roughness---Analytic-Lights.png"
+            "referenceImage": "OpenPBR-Transmission-Anisotropy-vs-Roughness---Analytic-Lights.png",
+            "excludedValidationProfiles": ["babylonjs-nightly"],
+            "reason": "Babylon.js nightly after BabylonJS/Babylon.js#19372 changes the OpenPBR analytic-light specular Fresnel; the reference matches Babylon.js 9.40.0. Windows D3D11 with the Babylon.js snapshot differs by 4.441% (allowed 2.5%); the Native render matches the regenerated web reference: https://github.com/BabylonJS/BabylonNative/issues/2312"
         },
         {
             "title": "OpenPBR Transmission Anisotropy vs Roughness - IBL",
@@ -4166,6 +4188,8 @@
             "title": "OpenPBR Thin Walled Anisotropic Transmission - Analytic Lights",
             "playgroundId": "#GRQHVV#244",
             "referenceImage": "OpenPBR-Thin-Walled-Anisotropic-Transmission---Analytic-Lights.png",
+            "excludedValidationProfiles": ["babylonjs-nightly"],
+            "reason": "Babylon.js nightly after BabylonJS/Babylon.js#19372 changes the OpenPBR analytic-light specular Fresnel; the reference matches Babylon.js 9.40.0. Windows D3D11 with the Babylon.js snapshot differs by 5.555% (allowed 2.5%); the Native render matches the regenerated web reference: https://github.com/BabylonJS/BabylonNative/issues/2312",
             "workarounds": ["wait-for-import"]
         },
         {
