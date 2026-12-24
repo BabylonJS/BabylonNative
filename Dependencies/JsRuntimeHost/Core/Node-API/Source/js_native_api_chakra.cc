@@ -708,6 +708,36 @@ napi_status napi_get_property_names(napi_env env,
   return napi_ok;
 }
 
+napi_status napi_type_tag_object(napi_env env, napi_value object, const napi_type_tag* type_tag)
+{
+    CHECK_ENV(env);
+    CHECK_ARG(env, object);
+    const napi_status status{
+        napi_shared::TypeTagObject(env, object, type_tag, env->type_tag_intrinsics)};
+    if (status != napi_ok)
+    {
+        return napi_set_last_error(env, status);
+    }
+    napi_clear_last_error(env);
+    return napi_ok;
+}
+
+napi_status napi_check_object_type_tag(napi_env env, napi_value object,
+                                       const napi_type_tag* type_tag, bool* result)
+{
+    CHECK_ENV(env);
+    CHECK_ARG(env, object);
+    CHECK_ARG(env, result);
+    const napi_status status{napi_shared::CheckObjectTypeTag(
+        env, object, type_tag, result, env->type_tag_intrinsics)};
+    if (status != napi_ok)
+    {
+        return napi_set_last_error(env, status);
+    }
+    napi_clear_last_error(env);
+    return napi_ok;
+}
+
 napi_status napi_set_property(napi_env env,
                               napi_value object,
                               napi_value key,

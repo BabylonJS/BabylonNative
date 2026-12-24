@@ -10,4 +10,5 @@
 
 ## Local files
 - `**/CMakeLists.txt`
+- `test_type_tag/**`
 - `VENDORED.md`

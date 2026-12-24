@@ -24,6 +24,7 @@ set(JSR_NODE_API_NATIVE_TEST_DIRS
     test_promise
     test_reference_double_free
     test_symbol
+    test_type_tag
 )
 
 # The harness registers the scripts of every listed directory and requires a skip reason for each
