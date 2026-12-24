@@ -70,6 +70,176 @@ TEST(NativeOptimizations, VertexTransformsAcceptArrayMatricesAndDefaultRanges)
 #endif
 }
 
+TEST(NativeOptimizations, VertexTransformsAndBoundsReadArgumentsBeforeBuffers)
+{
+#ifndef HAS_NATIVE_OPTIMIZATIONS
+    GTEST_SKIP() << "NativeOptimizations is disabled";
+#else
+    std::promise<bool> completed;
+    auto completion = completed.get_future();
+    Babylon::AppRuntime runtime{};
+    runtime.Dispatch([&](Napi::Env env) {
+        try
+        {
+            Babylon::Plugins::NativeOptimizations::Initialize(env);
+            const auto ran = Napi::Eval(env, R"(
+                (function () {
+                    // Reading a matrix or a bounds vector can run JS. A buffer that JS transfers there must not
+                    // be read or written through a pointer taken before the read. Engines without
+                    // ArrayBuffer.prototype.transfer skip this.
+                    if (typeof ArrayBuffer.prototype.transfer !== "function") {
+                        return false;
+                    }
+                    const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+                    for (const [name, input] of [
+                        ["_TransformVector3Coordinates", [1, 2, 3]],
+                        ["_TransformVector3Normals", [1, 2, 3]],
+                        ["_TransformVector4Normals", [1, 2, 3, 4]],
+                    ]) {
+                        const target = new Float32Array(input);
+                        let moved;
+                        const matrix = identity.slice();
+                        matrix[12] = 10;
+                        Object.defineProperty(matrix, 0, {
+                            get() {
+                                moved = target.buffer.transfer();
+                                return 1;
+                            }
+                        });
+                        try {
+                            _native[name](target, { _m: matrix });
+                        } catch (error) {
+                            // Some engines reject the transferred buffer instead of treating it as empty.
+                        }
+                        if (Array.from(new Float32Array(moved)).join(",") !== input.join(",")) {
+                            throw new Error(name + " wrote to a transferred buffer: " + Array.from(new Float32Array(moved)).join(","));
+                        }
+                    }
+                    for (const [name, args] of [
+                        ["extractMinAndMax", [0, 1, 3]],
+                        ["extractMinAndMaxIndexed", [new Uint16Array([0]), 0, 1]],
+                    ]) {
+                        const positions = new Float32Array([1, 2, 3]);
+                        const min = {
+                            get _x() {
+                                new Float32Array(positions.buffer.transfer()).fill(100);
+                                return Infinity;
+                            },
+                            set _x(value) {},
+                            _y: Infinity,
+                            _z: Infinity,
+                        };
+                        const max = { _x: -Infinity, _y: -Infinity, _z: -Infinity };
+                        try {
+                            _native[name](positions, ...args, min, max);
+                        } catch (error) {
+                            // Some engines reject the transferred buffer instead of treating it as empty.
+                        }
+                        if (max._x === 100 || max._y === 100 || max._z === 100) {
+                            throw new Error(name + " read from a transferred buffer");
+                        }
+                    }
+                    return true;
+                })();
+            )",
+                "native-transferred-buffers.js");
+            completed.set_value(ran.ToBoolean().Value());
+        }
+        catch (const Napi::Error& error)
+        {
+            completed.set_exception(std::make_exception_ptr(std::runtime_error{Napi::GetErrorString(error)}));
+        }
+        catch (...)
+        {
+            completed.set_exception(std::current_exception());
+        }
+    });
+    if (completion.wait_for(std::chrono::seconds{30}) != std::future_status::ready)
+    {
+        // AppRuntime teardown joins the worker; returning would hang if that worker is stuck.
+        ADD_FAILURE() << "Timed out waiting for NativeOptimizations transferred buffer regression";
+        std::quick_exit(1);
+    }
+    bool ran{};
+    ASSERT_NO_THROW(ran = completion.get());
+    if (!ran)
+    {
+        GTEST_SKIP() << "ArrayBuffer.prototype.transfer is not available on this engine";
+    }
+#endif
+}
+
+TEST(NativeOptimizations, VertexTransformsAndBoundsRejectRangesOutsideTheArray)
+{
+#ifndef HAS_NATIVE_OPTIMIZATIONS
+    GTEST_SKIP() << "NativeOptimizations is disabled";
+#else
+    std::promise<void> completed;
+    auto completion = completed.get_future();
+    Babylon::AppRuntime runtime{};
+    runtime.Dispatch([&](Napi::Env env) {
+        try
+        {
+            Babylon::Plugins::NativeOptimizations::Initialize(env);
+            Napi::Eval(env, R"(
+                (function () {
+                    const expectRangeError = (label, call) => {
+                        try {
+                            call();
+                        } catch (error) {
+                            if (error instanceof RangeError) {
+                                return;
+                            }
+                            throw new Error(label + " threw " + error);
+                        }
+                        throw new Error(label + " did not throw");
+                    };
+                    const matrix = { _m: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] };
+                    const vector = () => ({ _x: Infinity, _y: Infinity, _z: Infinity });
+                    expectRangeError("_TransformVector3Coordinates", () => _native._TransformVector3Coordinates(new Float32Array(3), matrix, 0, 6));
+                    expectRangeError("_TransformVector3Normals", () => _native._TransformVector3Normals(new Float32Array(3), matrix, 3, 3));
+                    expectRangeError("_TransformVector4Normals", () => _native._TransformVector4Normals(new Float32Array(4), matrix, 0, 5));
+                    expectRangeError("extractMinAndMax", () => _native.extractMinAndMax(new Float32Array(3), 0, 2, 3, vector(), vector()));
+                    expectRangeError("extractMinAndMax start", () => _native.extractMinAndMax(new Float32Array(3), 1, 1, 3, vector(), vector()));
+                    expectRangeError("extractMinAndMaxIndexed index range", () => _native.extractMinAndMaxIndexed(new Float32Array(3), new Uint16Array([0]), 0, 2, vector(), vector()));
+                    expectRangeError("extractMinAndMaxIndexed vertex", () => _native.extractMinAndMaxIndexed(new Float32Array(3), new Uint32Array([1]), 0, 1, vector(), vector()));
+                    expectRangeError("extractMinAndMaxIndexed negative vertex", () => _native.extractMinAndMaxIndexed(new Float32Array(3), new Int32Array([-1]), 0, 1, vector(), vector()));
+
+                    // A range that ends exactly at the end of the array is still accepted.
+                    const min = vector();
+                    const max = { _x: -Infinity, _y: -Infinity, _z: -Infinity };
+                    _native.extractMinAndMaxIndexed(new Float32Array([1, 2, 3, 4, 5, 6]), new Int32Array([1]), 0, 1, min, max);
+                    if (min._x !== 4 || max._z !== 6) {
+                        throw new Error("extractMinAndMaxIndexed rejected the last vertex");
+                    }
+                    const data = new Float32Array([1, 2, 3, 4]);
+                    _native._TransformVector4Normals(data, matrix, 0, 4);
+                    if (Array.from(data).join(",") !== "1,2,3,4") {
+                        throw new Error("_TransformVector4Normals rejected a whole vector");
+                    }
+                })();
+            )",
+                "native-out-of-range.js");
+            completed.set_value();
+        }
+        catch (const Napi::Error& error)
+        {
+            completed.set_exception(std::make_exception_ptr(std::runtime_error{Napi::GetErrorString(error)}));
+        }
+        catch (...)
+        {
+            completed.set_exception(std::current_exception());
+        }
+    });
+    if (completion.wait_for(std::chrono::seconds{30}) != std::future_status::ready)
+    {
+        ADD_FAILURE() << "Timed out waiting for NativeOptimizations range checks";
+        std::quick_exit(1);
+    }
+    EXPECT_NO_THROW(completion.get());
+#endif
+}
+
 TEST(NativeOptimizations, SplatSortingAcceptsTypedAndNumberArrayMatrices)
 {
 #ifndef HAS_NATIVE_OPTIMIZATIONS
