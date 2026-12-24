@@ -1,4 +1,5 @@
 import "./tests.setup";
+import "./tests.globals";
 import "./tests.abortController";
 import "./tests.xmlHttpRequest";
 import "./tests.fetch";

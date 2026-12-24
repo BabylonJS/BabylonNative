@@ -1,5 +1,6 @@
 #define USE_EDGEMODE_JSRT
 #include <Babylon/AppRuntime.h>
+#include <Babylon/JsRuntime.h>
 #include <gtest/gtest.h>
 #include <jsrt.h>
 #include <future>
@@ -74,6 +75,57 @@ TEST(NodeApi, DirectChakraEmbeddingDisposesBeforeDetach)
 
         Napi::Detach(env);
         return finalizer.called && finalizer.envAlive;
+    }};
+    auto outcome{lifecycle.get_future()};
+    std::thread worker{std::move(lifecycle)};
+    worker.join();
+    EXPECT_TRUE(outcome.get());
+}
+
+TEST(NodeApi, GlobalThisFallbackHasStandardDescriptor)
+{
+    std::packaged_task<bool()> lifecycle{[] {
+        JsRuntimeHandle runtime{};
+        JsContextRef context{};
+        if (JsCreateRuntime(JsRuntimeAttributeNone, nullptr, &runtime) != JsNoError ||
+            JsCreateContext(runtime, &context) != JsNoError ||
+            JsSetCurrentContext(context) != JsNoError)
+        {
+            return false;
+        }
+
+        Napi::Env env{Napi::Attach()};
+        bool passed{};
+        try
+        {
+            auto global{env.Global()};
+            if (global.Delete("globalThis") && !global.Has("globalThis"))
+            {
+                Babylon::JsRuntime::CreateForJavaScript(env, [env](std::function<void(Napi::Env)> callback) {
+                    callback(env);
+                });
+                passed = Napi::Eval(env, R"(
+                    (() => {
+                        const descriptor = Object.getOwnPropertyDescriptor(globalThis, "globalThis");
+                        return descriptor.value === globalThis &&
+                            descriptor.writable === true &&
+                            descriptor.enumerable === false &&
+                            descriptor.configurable === true;
+                    })()
+                )",
+                    "")
+                             .As<Napi::Boolean>()
+                             .Value();
+            }
+        }
+        catch (...)
+        {
+        }
+
+        JsSetCurrentContext(JS_INVALID_REFERENCE);
+        JsDisposeRuntime(runtime);
+        Napi::Detach(env);
+        return passed;
     }};
     auto outcome{lifecycle.get_future()};
     std::thread worker{std::move(lifecycle)};

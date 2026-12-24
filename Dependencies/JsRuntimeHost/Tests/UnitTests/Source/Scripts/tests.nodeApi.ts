@@ -74,7 +74,7 @@ describe("napi class prototype isolation (#172)", function () {
 });
 
 describe("napi_get_property_names", function () {
-    // Chakra does not define globalThis; a non-strict function returns the global object.
+    // Retrieve the global object without depending on an engine-provided globalThis.
     const globalObject = Function("return this")();
 
     function forIn(object: any): string[] {
