@@ -170,6 +170,20 @@ jobs:
           platform: Android
           js-engine: ${{ inputs.js-engine }}
 
+      - name: Build UrlLib unit-test artifact
+        if: ${{ !cancelled() && inputs.js-engine == 'JavaScriptCore' && steps.build-unit-test-artifacts.outcome == 'success' }}
+        uses: ./.github/actions/build-mobile-tests
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_MAXSIZE: 500M
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        with:
+          component: UrlLib
+          platform: Android
+          js-engine: ${{ inputs.js-engine }}
+
       - name: Stop unit-test artifact metrics
         if: ${{ always() && steps.artifact-metrics-start.outcome == 'success' }}
         shell: pwsh

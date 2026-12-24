@@ -4,7 +4,7 @@ description: Build a component's platform test project and publish its artifacts
 inputs:
   component:
     required: true
-    description: Component whose test project is built (JsRuntimeHost)
+    description: Component whose test project is built (JsRuntimeHost or UrlLib)
   platform:
     required: true
     description: Android or iOS
@@ -33,6 +33,10 @@ runs:
             project=Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android
             echo "gradle-project=$project" >> "$GITHUB_OUTPUT"
             ;;
+          UrlLib/Android)
+            project=Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android
+            echo "gradle-project=$project" >> "$GITHUB_OUTPUT"
+            ;;
           JsRuntimeHost/iOS)
             build=build/mobile-tests-JsRuntimeHost
             echo "cmake-source=Dependencies/JsRuntimeHost" >> "$GITHUB_OUTPUT"
@@ -53,8 +57,10 @@ runs:
         PROJECT: ${{ steps.project.outputs.gradle-project }}
         JS_ENGINE: ${{ inputs.js-engine }}
         DESTINATION: test-artifacts/${{ inputs.component }}
+        COMPONENT: ${{ inputs.component }}
       run: |
-        bash .github/scripts/build-android-tests.sh "$PROJECT" "$JS_ENGINE" "$DESTINATION"
+        bash .github/scripts/build-android-tests.sh "$PROJECT" "$JS_ENGINE" "$DESTINATION" \
+          "$COMPONENT"
     - name: Configure iOS simulator ${{ inputs.component }} unit tests
       if: inputs.platform == 'iOS'
       shell: bash

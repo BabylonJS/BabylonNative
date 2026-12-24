@@ -1,5 +1,5 @@
-if(ANDROID OR IOS)
-    message(FATAL_ERROR "UrlLib unit tests are supported only on desktop platforms.")
+if(IOS)
+    message(FATAL_ERROR "UrlLib unit tests on iOS are tracked by BabylonJS/BabylonNative#2258.")
 endif()
 
 FetchContent_Declare(googletest
@@ -15,11 +15,21 @@ FetchContent_MakeAvailable(googletest)
 set_property(TARGET gtest PROPERTY FOLDER Dependencies)
 set_property(TARGET gtest_main PROPERTY FOLDER Dependencies)
 
-add_executable(UrlLibTests UrlRequestErrorReporting.cpp SchemeResolver.cpp)
+set(URLLIB_TEST_SOURCES UrlRequestErrorReporting.cpp SchemeResolver.cpp)
+
+if(ANDROID)
+    add_library(UrlLibTests OBJECT ${URLLIB_TEST_SOURCES})
+else()
+    add_executable(UrlLibTests ${URLLIB_TEST_SOURCES})
+endif()
 
 target_link_libraries(UrlLibTests
     PRIVATE UrlLib
-    PRIVATE GTest::gtest_main)
+    PRIVATE GTest::gtest)
+
+if(NOT ANDROID)
+    target_link_libraries(UrlLibTests PRIVATE GTest::gtest_main)
+endif()
 
 if(APPLE)
     # The UrlLib static library's NSURLSession-based backend needs Foundation at link time.
@@ -31,4 +41,6 @@ endif()
 
 set_property(TARGET UrlLibTests PROPERTY FOLDER Tests)
 
-add_test(NAME UrlLibTests COMMAND UrlLibTests)
+if(NOT ANDROID)
+    add_test(NAME UrlLibTests COMMAND UrlLibTests)
+endif()

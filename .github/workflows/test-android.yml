@@ -15,7 +15,7 @@ jobs:
         run: ./.github/scripts/build-metrics.ps1 Initialize -JobName Android-runtime-tests
       - uses: actions/download-artifact@v7
         with:
-          pattern: UnitTests-Android-JsRuntimeHost-*
+          pattern: UnitTests-Android-*
           path: test-artifacts
       - name: Enable emulator acceleration
         run: sudo chmod 0666 /dev/kvm
@@ -73,7 +73,7 @@ jobs:
           avd-name: babylon-native-tests
           force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -no-boot-anim -no-audio -gpu swiftshader_indirect
-          script: bash .github/scripts/run-android-runtime-tests.sh test-artifacts JavaScriptCore V8 QuickJS
+          script: bash .github/scripts/run-android-runtime-tests.sh test-artifacts --require-url-lib JavaScriptCore V8 QuickJS
       - name: Stop test metrics
         if: ${{ always() && steps.test-metrics-start.outcome == 'success' }}
         shell: pwsh
