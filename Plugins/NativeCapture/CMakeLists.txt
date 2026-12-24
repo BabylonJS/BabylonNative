@@ -5,6 +5,10 @@ set(SOURCES
 add_library(NativeCapture ${SOURCES})
 warnings_as_errors(NativeCapture)
 
+if(BABYLON_NATIVE_BUILD_APPS)
+    target_compile_definitions(NativeCapture PUBLIC BABYLON_NATIVE_NATIVECAPTURE_TEST_HOOKS)
+endif()
+
 target_include_directories(NativeCapture PUBLIC
     "Include")
 

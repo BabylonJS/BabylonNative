@@ -1,5 +1,6 @@
 #include <Babylon/Plugins/NativeCapture.h>
 #include <Babylon/JsRuntime.h>
+#include <Babylon/JsRuntimeScheduler.h>
 #include <Babylon/Graphics/DeviceContext.h>
 #include <Babylon/Graphics/FrameBuffer.h>
 
@@ -7,6 +8,9 @@
 
 #include <arcana/containers/ticketed_collection.h>
 
+#include <array>
+#include <exception>
+#include <memory>
 #include <vector>
 
 namespace
@@ -14,6 +18,19 @@ namespace
     using FrameCallback = std::function<void(uint32_t width, uint32_t height, bgfx::TextureFormat::Enum format, bool yFlip, gsl::span<const uint8_t> data)>;
     using FrameProviderCleanup = std::function<void()>;
     using FrameProviderTicket = gsl::final_action<FrameProviderCleanup>;
+
+    void ReportCaptureCallbackError(const Babylon::JsRuntimeScheduler& runtimeScheduler, Napi::Env env, std::exception_ptr exception)
+    {
+        struct JavaScriptState final
+        {
+            Napi::Env Env;
+            std::exception_ptr Exception;
+        };
+        auto jsState = std::make_unique<JavaScriptState>(JavaScriptState{env, std::move(exception)});
+        runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [](JavaScriptState& state) {
+            Napi::Error::New(state.Env, state.Exception).ThrowAsJavaScriptException();
+        });
+    }
 
     FrameProviderTicket BeginFrameCapture(Babylon::Graphics::DeviceContext& graphicsContext, bgfx::FrameBufferHandle frameBufferHandle, FrameCallback callback)
     {
@@ -147,6 +164,21 @@ namespace Babylon::Plugins::Internal
 {
     class NativeCapture : public Napi::ObjectWrap<NativeCapture>
     {
+#ifdef BABYLON_NATIVE_NATIVECAPTURE_TEST_HOOKS
+        friend void NativeCaptureDataReceivedForTest(Napi::Object capture);
+#endif
+
+        struct Callback
+        {
+            explicit Callback(Napi::Function callback)
+                : Function{Napi::Persistent(callback)}
+            {
+            }
+
+            Napi::FunctionReference Function;
+            bool Removed{};
+        };
+
     public:
         static constexpr auto JS_CLASS_NAME = "NativeCapture";
 
@@ -168,6 +200,7 @@ namespace Babylon::Plugins::Internal
         NativeCapture(const Napi::CallbackInfo& info)
             : Napi::ObjectWrap<NativeCapture>{info}
             , m_runtime{JsRuntime::GetFromJavaScript(info.Env())}
+            , m_runtimeScheduler{m_runtime}
             , m_jsData{Napi::Persistent(Napi::Object::New(info.Env()))}
         {
             auto& graphicsContext = Graphics::DeviceContext::GetFromJavaScript(info.Env());
@@ -209,7 +242,7 @@ namespace Babylon::Plugins::Internal
         void AddCallback(const Napi::CallbackInfo& info)
         {
             auto listener = info[0].As<Napi::Function>();
-            m_callbacks.push_back(Napi::Persistent(listener));
+            m_callbacks.push_back(std::make_shared<Callback>(listener));
         }
 
         void CaptureDataReceived(uint32_t width, uint32_t height, bgfx::TextureFormat::Enum format, bool yFlip, gsl::span<const uint8_t> data)
@@ -245,9 +278,23 @@ namespace Babylon::Plugins::Internal
                 std::memcpy(jsBytes.Data(), bytes.data(), bytes.size());
                 bytes.clear();
 
-                for (const auto& callback : m_callbacks)
+                const auto callbacks = m_callbacks;
+                const auto runtimeScheduler = m_runtimeScheduler;
+                for (const auto& callback : callbacks)
                 {
-                    callback.Call({jsData});
+                    if (callback->Removed)
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        callback->Function.Call({jsData});
+                    }
+                    catch (...)
+                    {
+                        ReportCaptureCallbackError(runtimeScheduler, env, std::current_exception());
+                    }
                 }
             });
         }
@@ -255,6 +302,10 @@ namespace Babylon::Plugins::Internal
         void Dispose()
         {
             m_frameProviderTicket.reset();
+            for (const auto& callback : m_callbacks)
+            {
+                callback->Removed = true;
+            }
             m_callbacks.clear();
         }
 
@@ -264,10 +315,19 @@ namespace Babylon::Plugins::Internal
         }
 
         JsRuntime& m_runtime;
-        std::vector<Napi::FunctionReference> m_callbacks{};
+        JsRuntimeScheduler m_runtimeScheduler;
+        std::vector<std::shared_ptr<Callback>> m_callbacks{};
         Napi::ObjectReference m_jsData{};
         std::optional<FrameProviderTicket> m_frameProviderTicket{};
     };
+
+#ifdef BABYLON_NATIVE_NATIVECAPTURE_TEST_HOOKS
+    void NativeCaptureDataReceivedForTest(Napi::Object capture)
+    {
+        constexpr std::array<uint8_t, 4> PIXEL{1, 2, 3, 255};
+        NativeCapture::Unwrap(capture)->CaptureDataReceived(1, 1, bgfx::TextureFormat::RGBA8, false, PIXEL);
+    }
+#endif
 }
 
 namespace Babylon::Plugins::NativeCapture
