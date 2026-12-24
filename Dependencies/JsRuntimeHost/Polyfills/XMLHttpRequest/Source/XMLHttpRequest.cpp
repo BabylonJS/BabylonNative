@@ -90,6 +90,7 @@ namespace Babylon::Polyfills::Internal
         namespace EventType
         {
             constexpr const char* ReadyStateChange = "readystatechange";
+            constexpr const char* Load = "load";
             constexpr const char* LoadEnd = "loadend";
             constexpr const char* Error = "error";
         }
@@ -304,24 +305,47 @@ namespace Babylon::Polyfills::Internal
 
     void XMLHttpRequest::Abort(const Napi::CallbackInfo&)
     {
+        ++m_requestGeneration;
         m_request.Abort();
+        if (m_openErrorSent && m_readyState == ReadyState::Opened)
+        {
+            m_readyState = ReadyState::Unsent;
+        }
     }
 
     void XMLHttpRequest::Open(const Napi::CallbackInfo& info)
     {
-        m_url = info[1].As<Napi::String>();
+        if (info.Length() < 2 || !info[0].IsString() || !info[1].IsString())
+        {
+            throw Napi::TypeError::New(info.Env(), "XMLHttpRequest method and URL must be strings");
+        }
 
+        UrlLib::UrlMethod method;
         try
         {
-            m_request.Open(MethodType::StringToEnum(info[0].As<Napi::String>().Utf8Value()), m_url);
+            method = MethodType::StringToEnum(info[0].As<Napi::String>().Utf8Value());
         }
         catch (const std::exception& e)
         {
-            throw Napi::Error::New(info.Env(), std::string{"Error opening URL: "} + e.what());
+            throw Napi::Error::New(info.Env(), e.what());
+        }
+
+        m_url = info[1].As<Napi::String>();
+        ++m_requestGeneration;
+        m_openError.reset();
+        m_openErrorSent = false;
+
+        try
+        {
+            m_request.Open(method, m_url);
+        }
+        catch (const std::exception& e)
+        {
+            m_openError = std::string{"Error opening URL: "} + e.what();
         }
         catch (...)
         {
-            throw Napi::Error::New(info.Env(), "Unknown error opening URL");
+            m_openError = "Unknown error opening URL";
         }
 
         SetReadyState(ReadyState::Opened);
@@ -332,6 +356,11 @@ namespace Babylon::Polyfills::Internal
         if (m_readyState != ReadyState::Opened)
         {
             throw Napi::Error::New(info.Env(), "XMLHttpRequest must be opened before it can be sent");
+        }
+
+        if (m_openErrorSent)
+        {
+            throw Napi::Error::New(info.Env(), "XMLHttpRequest has already been sent");
         }
 
         if (info.Length() > 0)
@@ -345,6 +374,54 @@ namespace Babylon::Polyfills::Internal
             {
                 m_request.SetRequestBody(info[0].As<Napi::String>().Utf8Value());
             }
+        }
+
+        if (m_openError)
+        {
+            m_openErrorSent = true;
+            const auto requestGeneration = m_requestGeneration;
+            std::shared_ptr<Napi::ObjectReference> anchor{
+                new Napi::ObjectReference{Napi::Persistent(info.This().As<Napi::Object>())},
+                [](Napi::ObjectReference* reference) {
+                    const bool referenceEmpty = reference->IsEmpty();
+#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
+                    InvokeXMLHttpRequestAnchorReleaseTestHook(referenceEmpty);
+#endif
+                    if (referenceEmpty)
+                    {
+                        delete reference;
+                        return;
+                    }
+
+                    reference->SuppressDestruct();
+                    ::operator delete(reference);
+                }};
+
+            m_runtimeScheduler([this, anchor{std::move(anchor)}, requestGeneration]() {
+                const Napi::ObjectReference self{std::move(*anchor)};
+                anchor->Reset();
+                if (requestGeneration != m_requestGeneration)
+                {
+                    return;
+                }
+
+                SetReadyState(ReadyState::Done);
+                if (requestGeneration != m_requestGeneration)
+                {
+                    return;
+                }
+                RaiseEvent(EventType::Error);
+                if (requestGeneration != m_requestGeneration)
+                {
+                    return;
+                }
+                RaiseEvent(EventType::LoadEnd);
+                if (requestGeneration == m_requestGeneration)
+                {
+                    m_eventHandlerRefs.clear();
+                }
+            });
+            return;
         }
 
         std::string traceName = (std::ostringstream{} << "XMLHttpRequest::Send [" << m_url << "]").str();
@@ -399,17 +476,19 @@ namespace Babylon::Polyfills::Internal
                     // source, so explicitly clear the anchor on the JavaScript
                     // thread. Other engines already leave it empty.
                     anchor->Reset();
-                    // Run on every outcome -- transport exception OR underlying request succeeded but ended in a non-2xx
-                    // status (e.g. a missing local file on UWP, where UrlLib silently retains status 0). The previous
-                    // success-only continuation here skipped readyState=Done / loadend / error and let the JS observer
-                    // hang.
+                    // A completed HTTP response is a load even when its status is non-2xx. Status
+                    // zero is UrlLib's sentinel for a request that obtained no response.
                     const auto statusCode = arcana::underlying_cast(m_request.StatusCode());
-                    const bool failed = result.has_error() || statusCode < 200 || statusCode >= 300;
+                    const bool failed = result.has_error() || statusCode == 0;
 
                     SetReadyState(ReadyState::Done);
                     if (failed)
                     {
                         RaiseEvent(EventType::Error);
+                    }
+                    else
+                    {
+                        RaiseEvent(EventType::Load);
                     }
                     RaiseEvent(EventType::LoadEnd);
 
