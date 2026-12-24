@@ -285,7 +285,7 @@ jobs:
   - script: |
       set -euo pipefail
       sudo apt-get update
-      sudo apt-get install -y libjavascriptcoregtk-4.1-dev libcurl4-openssl-dev ninja-build clang
+      sudo apt-get install -y libjavascriptcoregtk-4.1-dev libcurl4-openssl-dev libsoup-3.0-dev ninja-build clang
     displayName: Install runtime dependencies
 
   - script: |
@@ -339,7 +339,7 @@ jobs:
   - script: |
       set -euo pipefail
       sudo apt-get update
-      sudo apt-get install -y libjavascriptcoregtk-4.1-dev libgl1-mesa-dev libcurl4-openssl-dev libwayland-dev libx11-xcb-dev clang ninja-build xvfb xauth
+      sudo apt-get install -y libjavascriptcoregtk-4.1-dev libgl1-mesa-dev libcurl4-openssl-dev libsoup-3.0-dev libwayland-dev libx11-xcb-dev clang ninja-build xvfb xauth
     displayName: Install dependencies
 
   - script: |
@@ -394,7 +394,7 @@ jobs:
   - script: |
       set -euo pipefail
       sudo apt-get update
-      sudo apt-get install -y libgl1-mesa-dev libcurl4-openssl-dev libwayland-dev libx11-xcb-dev clang ninja-build xvfb xauth
+      sudo apt-get install -y libgl1-mesa-dev libcurl4-openssl-dev libsoup-3.0-dev libwayland-dev libx11-xcb-dev clang ninja-build xvfb xauth
     displayName: Install dependencies
 
   - script: |

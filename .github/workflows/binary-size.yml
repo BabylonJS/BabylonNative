@@ -317,7 +317,7 @@ jobs:
       - name: Install packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y binutils libjavascriptcoregtk-4.1-dev libgl1-mesa-dev libcurl4-openssl-dev libwayland-dev clang ninja-build ccache
+          sudo apt-get install -y binutils libjavascriptcoregtk-4.1-dev libgl1-mesa-dev libcurl4-openssl-dev libsoup-3.0-dev libwayland-dev clang ninja-build ccache
 
       - name: Test ELF reporting
         shell: pwsh

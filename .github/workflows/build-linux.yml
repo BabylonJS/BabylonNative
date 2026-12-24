@@ -61,7 +61,7 @@ jobs:
       - name: Install packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y libjavascriptcoregtk-4.1-dev libgl1-mesa-dev libcurl4-openssl-dev libwayland-dev clang ninja-build ccache
+          sudo apt-get install -y libjavascriptcoregtk-4.1-dev libgl1-mesa-dev libcurl4-openssl-dev libsoup-3.0-dev libwayland-dev clang ninja-build ccache
           if [ "${{ inputs.graphics-api }}" = "Vulkan" ] || [ "${{ inputs.nativewebgpu }}" = "true" ]; then
             sudo apt-get install -y libvulkan-dev mesa-vulkan-drivers xvfb xauth
           fi

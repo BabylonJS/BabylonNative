@@ -297,7 +297,7 @@ jobs:
   - script: |
       set -e
       sudo apt-get update
-      sudo apt-get install -y libjavascriptcoregtk-4.1-dev libgl1-mesa-dev libcurl4-openssl-dev libwayland-dev clang ninja-build xvfb xauth ccache
+      sudo apt-get install -y libjavascriptcoregtk-4.1-dev libgl1-mesa-dev libcurl4-openssl-dev libsoup-3.0-dev libwayland-dev clang ninja-build xvfb xauth ccache
     displayName: Install packages
 
   - task: Cache@2
