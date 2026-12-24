@@ -65,14 +65,13 @@ namespace
 
         const bool depth = depthStencil && format != bgfx::TextureFormat::D0S8;
         const bool stencil = format == bgfx::TextureFormat::D24S8 ||
-            format == bgfx::TextureFormat::D32FS8 || format == bgfx::TextureFormat::D0S8;
-        const uint16_t clearFlags = depthStencil ?
-            (depth ? BGFX_CLEAR_DEPTH : 0) | (stencil ? BGFX_CLEAR_STENCIL : 0) : BGFX_CLEAR_COLOR;
+                             format == bgfx::TextureFormat::D32FS8 || format == bgfx::TextureFormat::D0S8;
+        const uint16_t clearFlags = depthStencil ? (depth ? BGFX_CLEAR_DEPTH : 0) | (stencil ? BGFX_CLEAR_STENCIL : 0) : BGFX_CLEAR_COLOR;
         bgfx::TextureInfo info{};
         bgfx::calcTextureSize(info, width, height, /*depth*/ 1, /*cubeMap*/ false, hasMips, numLayers, format);
         // BGFX_TEXTURE_MSAA_SAMPLE keeps the sampled image multisampled, so it has no resolve mip chain.
         const bool resolveMipChain = multisampled && !depthStencil && info.numMips > 1 &&
-            (flags & BGFX_TEXTURE_MSAA_SAMPLE) == 0;
+                                     (flags & BGFX_TEXTURE_MSAA_SAMPLE) == 0;
         // Cube faces are attached as layer * 6 + face.
         const uint32_t numSlices = uint32_t{info.numLayers} * (cubeMap ? 6 : 1);
         auto scope = context.AcquireFrameCompletionScope();
@@ -128,6 +127,112 @@ namespace
 
 namespace Babylon::Graphics
 {
+    NativeTextureOwnerState::NativeTextureOwnerState(
+        std::shared_ptr<void> owner,
+        std::shared_ptr<NativeTextureOwnerCompletion> completion,
+        bgfx::TextureHandle handle)
+        : m_owner{std::move(owner)}
+        , m_completion{std::move(completion)}
+        , m_handle{handle}
+    {
+    }
+
+    bgfx::TextureHandle NativeTextureOwnerState::InvalidateTextureHandle()
+    {
+        std::scoped_lock lock{m_mutex};
+        const auto handle = m_handle;
+        m_handle = BGFX_INVALID_HANDLE;
+        return handle;
+    }
+
+    bool NativeTextureOwnerState::IsTextureHandleValid() const
+    {
+        std::scoped_lock lock{m_mutex};
+        return bgfx::isValid(m_handle);
+    }
+
+    void NativeTextureOwnerState::TransferOwnerToStore(NativeTextureOwnerStore& store)
+    {
+        std::scoped_lock lock{m_mutex};
+        if (m_owner)
+        {
+            m_storeEntry = store.Add(std::move(m_owner));
+            m_store = &store;
+        }
+    }
+
+    bool NativeTextureOwnerState::RetireAfterGpuSubmission()
+    {
+        std::shared_ptr<NativeTextureOwnerCompletion> completion;
+        {
+            std::scoped_lock lock{m_mutex};
+            if ((!m_owner && !m_store) || m_retired)
+            {
+                return false;
+            }
+            m_retired = true;
+            completion = m_completion;
+        }
+
+        if (completion)
+        {
+            completion->RetireAfterGpuSubmission();
+            return true;
+        }
+
+        Release();
+        return false;
+    }
+
+    bool NativeTextureOwnerState::IsComplete() const
+    {
+        std::shared_ptr<NativeTextureOwnerCompletion> completion;
+        {
+            std::scoped_lock lock{m_mutex};
+            completion = m_completion;
+        }
+        return !completion || completion->IsComplete();
+    }
+
+    void NativeTextureOwnerState::Wait() const
+    {
+        std::shared_ptr<NativeTextureOwnerCompletion> completion;
+        {
+            std::scoped_lock lock{m_mutex};
+            completion = m_completion;
+        }
+        if (completion)
+        {
+            completion->Wait();
+        }
+    }
+
+    void NativeTextureOwnerState::Release()
+    {
+        NativeTextureOwnerStore* store{};
+        NativeTextureOwnerStore::Entry entry{};
+        {
+            std::scoped_lock lock{m_mutex};
+            store = std::exchange(m_store, nullptr);
+            entry = std::exchange(m_storeEntry, 0);
+            m_owner.reset();
+            m_completion.reset();
+        }
+        if (store)
+        {
+            store->Remove(entry);
+        }
+    }
+
+    void NativeTextureOwnerState::Abandon()
+    {
+        std::scoped_lock lock{m_mutex};
+        m_store = nullptr;
+        m_storeEntry = 0;
+        m_owner.reset();
+        m_completion.reset();
+    }
+
     Texture::Texture(DeviceContext& deviceContext)
         : m_deviceID{deviceContext.GetDeviceId()}
         , m_deviceContext{deviceContext}
@@ -145,20 +250,26 @@ namespace Babylon::Graphics
         {
             m_externalBinding->Value = nullptr;
         }
-        if (m_ownsHandle && bgfx::isValid(m_handle) && m_deviceID == m_deviceContext.GetDeviceId())
+        auto nativeTextureOwnerState = std::move(m_nativeTextureOwnerState);
+        const auto handle = nativeTextureOwnerState
+                                ? nativeTextureOwnerState->InvalidateTextureHandle()
+                                : m_handle;
+        if (m_ownsHandle && bgfx::isValid(handle) && m_deviceID == m_deviceContext.GetDeviceId())
         {
-            bgfx::destroy(m_handle);
-            m_handle = BGFX_INVALID_HANDLE;
-            m_ownsHandle = false;
+            bgfx::destroy(handle);
         }
+        m_handle = BGFX_INVALID_HANDLE;
+        m_ownsHandle = false;
 
-        if (m_nativeTextureOwner)
+        if (nativeTextureOwnerState)
         {
             // Cross a full render boundary, even when Dispose is called from AfterRender.
             // Only the native owner is deferred; the Texture wrapper is never accessed.
             arcana::make_task(m_deviceContext.BeforeRenderScheduler(), arcana::cancellation::none(), [] {})
                 .then(m_deviceContext.AfterRenderScheduler(), arcana::cancellation::none(),
-                    [owner = std::move(m_nativeTextureOwner)] { (void)owner; });
+                    [state = std::move(nativeTextureOwnerState), &context = m_deviceContext]() mutable {
+                        context.RetireNativeTextureOwnerAfterGpuCompletion(std::move(state));
+                    });
         }
 
         m_layerDepthStencils.clear();
@@ -166,7 +277,8 @@ namespace Babylon::Graphics
 
     bool Texture::IsValid() const
     {
-        return bgfx::isValid(m_handle);
+        return bgfx::isValid(m_handle) &&
+               (!m_nativeTextureOwnerState || m_nativeTextureOwnerState->IsTextureHandleValid());
     }
 
     void Texture::GenerateMipMaps()
@@ -250,7 +362,8 @@ namespace Babylon::Graphics
         uintptr_t nativeTextureHandle,
         std::shared_ptr<void> nativeTextureOwner,
         bgfx::TextureFormat::Enum blitFormat,
-        uint64_t blitFlags)
+        uint64_t blitFlags,
+        std::shared_ptr<NativeTextureOwnerCompletion> nativeTextureOwnerCompletion)
     {
         Dispose();
 
@@ -264,7 +377,12 @@ namespace Babylon::Graphics
         }
 
         m_ownsHandle = true;
-        m_nativeTextureOwner = std::move(nativeTextureOwner);
+        if (nativeTextureOwner)
+        {
+            m_nativeTextureOwnerState = std::make_shared<NativeTextureOwnerState>(
+                std::move(nativeTextureOwner), std::move(nativeTextureOwnerCompletion), m_handle);
+            m_deviceContext.RegisterNativeTextureOwnerState(m_nativeTextureOwnerState);
+        }
         if (nativeTextureHandle != 0 && !m_externalBinding)
         {
             m_externalBinding = std::make_shared<ExternalBinding>();
@@ -327,7 +445,8 @@ namespace Babylon::Graphics
     {
         // Keep the padding identical, including partial updates, for normalized filtering.
         const auto padding = m_depth == 1 && mip == 0 && z == 0 && depth == 1
-            ? bgfx::copy(mem->data, mem->size) : nullptr;
+                                 ? bgfx::copy(mem->data, mem->size)
+                                 : nullptr;
         bgfx::updateTexture3D(m_handle, mip, x, y, z, width, height, depth, mem);
         if (padding)
         {
@@ -372,7 +491,11 @@ namespace Babylon::Graphics
 
     bgfx::TextureHandle Texture::Handle() const
     {
-        return m_handle;
+        if (IsValid())
+        {
+            return m_handle;
+        }
+        return BGFX_INVALID_HANDLE;
     }
 
     uint16_t Texture::Width() const

@@ -11,6 +11,7 @@
 #include <bgfx/bgfx.h>
 
 #include <array>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 
@@ -18,6 +19,7 @@ namespace Babylon::Graphics
 {
     class DeviceContext;
     class DeviceImpl;
+    class NativeTextureOwnerState;
 
     struct TextureInfo final
     {
@@ -116,6 +118,9 @@ namespace Babylon::Graphics
         size_t GetHeight() const;
         uint32_t GetLastSubmittedFrameNumber() const;
         float GetDevicePixelRatio();
+
+        void RegisterNativeTextureOwnerState(const std::shared_ptr<NativeTextureOwnerState>& state);
+        void RetireNativeTextureOwnerAfterGpuCompletion(std::shared_ptr<NativeTextureOwnerState> state);
 
         //Note: This is an index that changes when bgfx gets reset. It should be used to validate that resource handles created using bgfx remain valid on destruction.
         uintptr_t GetDeviceId() const;

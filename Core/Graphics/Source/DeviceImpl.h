@@ -16,6 +16,7 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -30,6 +31,9 @@
 
 namespace Babylon::Graphics
 {
+    class NativeTextureOwnerState;
+    class NativeTextureOwnerStore;
+
     class DeviceImpl
     {
     public:
@@ -52,7 +56,6 @@ namespace Babylon::Graphics
         // Move semantics
         DeviceImpl(DeviceImpl&&) noexcept = delete;
         DeviceImpl& operator=(DeviceImpl&&) noexcept = delete;
-
 
         /* ********** BEGIN DEVICE CONTRACT ********** */
         void UpdateWindow(WindowT window);
@@ -100,6 +103,8 @@ namespace Babylon::Graphics
         size_t GetWidth() const { return m_state.Resolution.Width; }
         size_t GetHeight() const { return m_state.Resolution.Height; }
         uint32_t GetLastSubmittedFrameNumber() const { return m_lastSubmittedFrameNumber.load(); }
+        void RegisterNativeTextureOwnerState(const std::shared_ptr<NativeTextureOwnerState>& state);
+        void RetireNativeTextureOwnerAfterGpuCompletion(std::shared_ptr<NativeTextureOwnerState> state);
 
         continuation_scheduler<>& BeforeRenderScheduler();
         continuation_scheduler<>& AfterRenderScheduler();
@@ -154,6 +159,7 @@ namespace Babylon::Graphics
         friend void ReleaseWindowReference(WindowT window);
 
         static const bgfx::RendererType::Enum s_bgfxRenderType;
+        static std::unique_ptr<NativeTextureOwnerStore> CreateNativeTextureOwnerStore();
         void ConfigureBgfxSwapChain(bgfx::SwapChain& swapChain, WindowT window);
         static void ConfigureBgfxRenderType(bgfx::Init& init);
 
@@ -203,6 +209,12 @@ namespace Babylon::Graphics
         void Frame();
         void ResetClearPalette();
         void CompleteReadTextureRequests(uint32_t frameNumber);
+        void InvalidateNativeTextureOwnerHandles(bool destroyHandles);
+        void RetireRegisteredNativeTextureOwners();
+        void PrepareNativeTextureOwnersForShutdown();
+        void ReleaseNativeTextureOwnersAfterDeviceLoss();
+        void ReleaseCompletedNativeTextureOwners();
+        void WaitForNativeTextureOwners();
         void PerformMidFrameViewFlush();
         void CaptureCallback(const BgfxCallback::CaptureData&);
 
@@ -321,7 +333,7 @@ namespace Babylon::Graphics
 
             struct
             {
-                size_t Width{}; // in device-independent pixels
+                size_t Width{};  // in device-independent pixels
                 size_t Height{}; // in device-independent pixels
                 float HardwareScalingLevel{1.0f};
                 float DevicePixelRatio{1.0f};
@@ -394,6 +406,10 @@ namespace Babylon::Graphics
 
         std::queue<std::pair<uint32_t, arcana::task_completion_source<void, std::exception_ptr>>> m_readTextureRequests{};
         std::atomic<uint32_t> m_lastSubmittedFrameNumber{};
+        std::vector<std::weak_ptr<NativeTextureOwnerState>> m_nativeTextureOwnerStates{};
+        std::deque<std::shared_ptr<NativeTextureOwnerState>> m_retiredNativeTextureOwners{};
+        std::recursive_mutex m_nativeTextureOwnerMutex{};
+        std::unique_ptr<NativeTextureOwnerStore> m_nativeTextureOwnerStore{};
 
         DeviceContext m_context;
         uintptr_t m_bgfxId = 0;

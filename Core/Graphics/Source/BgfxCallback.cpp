@@ -11,9 +11,9 @@
 #include <system_error>
 
 #if BX_PLATFORM_WINDOWS
-#   ifndef WIN32_LEAN_AND_MEAN
-#       define WIN32_LEAN_AND_MEAN
-#   endif // WIN32_LEAN_AND_MEAN
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif // WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #endif
 
@@ -38,6 +38,16 @@ namespace Babylon::Graphics
     void BgfxCallback::ClearDeviceLost()
     {
         m_deviceLost.store(false);
+    }
+
+    void BgfxCallback::SimulateDeviceLost()
+    {
+        m_deviceLost.store(true);
+    }
+
+    void BgfxCallback::SetDeviceLostCallback(std::function<void()> callback)
+    {
+        m_deviceLostCallback = std::move(callback);
     }
 
     void BgfxCallback::AddScreenShotCallback(ScreenShotCallback callback)
@@ -85,15 +95,19 @@ namespace Babylon::Graphics
         // optional console hook -- write to stderr too so CI captures it.
         trace(filePath, line, "BGFX FATAL 0x%08x: %s\n", code, str);
         std::fprintf(stderr, "[BgfxCallback] FATAL 0x%08x at %s(%u): %s\n",
-                     static_cast<unsigned>(code),
-                     filePath != nullptr ? filePath : "(null)",
-                     static_cast<unsigned>(line),
-                     str != nullptr ? str : "(null)");
+            static_cast<unsigned>(code),
+            filePath != nullptr ? filePath : "(null)",
+            static_cast<unsigned>(line),
+            str != nullptr ? str : "(null)");
         std::fflush(stderr);
 
         if (code == bgfx::Fatal::DeviceLost)
         {
             m_deviceLost.store(true);
+            if (m_deviceLostCallback)
+            {
+                m_deviceLostCallback();
+            }
             return;
         }
 
