@@ -13,7 +13,7 @@ env:
 
 jobs:
   test-install:
-    runs-on: windows-2022
+    runs-on: windows-2025-vs2026
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -22,7 +22,7 @@ jobs:
       - name: Configure
         shell: cmd
         run: |
-          cmake -B build/Win32 -G "Visual Studio 17 2022" ^
+          cmake -B build/Win32 -G "Visual Studio 18 2026" ^
             -D BABYLON_NATIVE_BUILD_APPS=OFF ^
             -D BABYLON_DEBUG_TRACE=ON
 
@@ -37,7 +37,7 @@ jobs:
       - name: Test Install
         shell: cmd
         run: |
-          cmake Install/Test -B build/TestInstall -D INSTALL_DIR=%GITHUB_WORKSPACE%\build\Win32\Install
+          cmake Install/Test -B build/TestInstall -G "Visual Studio 18 2026" -D INSTALL_DIR=%GITHUB_WORKSPACE%\build\Win32\Install
           cmake --build build/TestInstall --config RelWithDebInfo
 
       # Run the consumer binaries so a mismatch between the installed headers and
@@ -59,7 +59,7 @@ jobs:
             ''
             '| Setting | Coverage |'
             '| --- | --- |'
-            '| Generator | Visual Studio 17 2022 |'
+            '| Generator | Visual Studio 18 2026 |'
             '| Build configuration | RelWithDebInfo |'
             '| JavaScript engine | Chakra |'
             '| Graphics API | D3D11 |'

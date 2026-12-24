@@ -116,6 +116,10 @@ target_compile_options(bx PUBLIC $<$<CXX_COMPILER_ID:MSVC>:/Zc:__cplusplus /Zc:p
 # which disables C4201 for everything it builds. PUBLIC so /W4 /WX consumers compile them.
 target_compile_options(bx PUBLIC $<$<CXX_COMPILER_ID:MSVC>:/wd4201>)
 
+# VS 2026 can decline to inline bx's debug allocator despite its __forceinline
+# annotation, triggering C4714 in consumers that instantiate it.
+target_compile_options(bx PUBLIC "$<$<AND:$<CXX_COMPILER_ID:MSVC>,$<VERSION_GREATER_EQUAL:$<CXX_COMPILER_VERSION>,19.50>,$<OR:$<CONFIG:Debug>,$<BOOL:${BX_CONFIG_DEBUG}>>>:/wd4714>")
+
 # bx's SIMD path (bx/inline/simd128_sse.inl) uses SSE4.1 intrinsics on x86, matching the
 # SSE4.2 minspec bx's own scripts/toolchain.lua sets. GCC-style drivers need the flag
 # explicitly or the build fails with "needs target feature sse4.1"; MSVC's cl.exe does not.
