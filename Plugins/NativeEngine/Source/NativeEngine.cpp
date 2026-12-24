@@ -1996,10 +1996,7 @@ namespace Babylon
         // Queued draws snapshot instance data when decoded, so drain them
         // before updating. Keep this outside the update error handler so
         // command errors propagate like an explicit submitCommands call.
-        if (m_commandStream)
-        {
-            SubmitCommands(info);
-        }
+        SubmitCommandsIfPending(info);
 
         try
         {
@@ -2033,10 +2030,7 @@ namespace Babylon
             throw Napi::Error::New(info.Env(), "readTransformFeedbackBuffer requires transform feedback support");
         }
 
-        if (m_commandStream)
-        {
-            SubmitCommands(info);
-        }
+        SubmitCommandsIfPending(info);
 
         StorageBuffer& storage = vertexBuffer->PromoteToGpuStorage();
         if (targetByteLength > storage.ByteLength())
@@ -2834,10 +2828,7 @@ void main() {
         }
         const auto bytes{upload.data()};
 
-        if (m_commandStream)
-        {
-            SubmitCommands(info);
-        }
+        SubmitCommandsIfPending(info);
 
         bimg::ImageContainer* image{bimg::imageAlloc(&Graphics::DeviceContext::GetDefaultAllocator(), format, width, height, /*depth*/ 0, 1, false, false, bytes)};
 
@@ -4847,8 +4838,44 @@ void main() {
     void NativeEngine::SetCommandDataStream(const Napi::CallbackInfo& info)
     {
         // TODO: This should be moved to the constructor once multi-update is available.
-        Napi::Object jsCommandStream = info[0].ToObject();
-        m_commandStream = Napi::ObjectWrap<NativeDataStream>::Unwrap(jsCommandStream.Get("_nativeDataStream").As<Napi::Object>());
+        if (info.Length() < 1 || !info[0].IsObject())
+        {
+            throw Napi::TypeError::New(info.Env(), "setCommandDataStream requires a command stream object");
+        }
+
+        Napi::Object jsCommandStream = info[0].As<Napi::Object>();
+        Napi::Value nativeCommandStreamValue = jsCommandStream.Get("_nativeDataStream");
+        if (!nativeCommandStreamValue.IsObject())
+        {
+            throw Napi::TypeError::New(info.Env(), "setCommandDataStream requires a native data stream");
+        }
+
+        Napi::Object nativeCommandStream = nativeCommandStreamValue.As<Napi::Object>();
+        NativeDataStream* commandStream = Napi::ObjectWrap<NativeDataStream>::Unwrap(nativeCommandStream);
+        if (!commandStream)
+        {
+            throw Napi::TypeError::New(info.Env(), "setCommandDataStream requires a valid native data stream");
+        }
+
+        m_commandStream = commandStream;
+        m_jsCommandStream = Napi::Persistent(jsCommandStream);
+        m_nativeCommandStream = Napi::Persistent(nativeCommandStream);
+    }
+
+    void NativeEngine::SubmitCommandsIfPending(const Napi::CallbackInfo& info)
+    {
+        if (!m_commandStream)
+        {
+            return;
+        }
+
+        // Babylon.js exposes its staged word count as _position. Missing or non-numeric state
+        // falls back to the legacy flush, while native-buffered words always require decoding.
+        const auto position = m_jsCommandStream.Value().Get("_position");
+        if (m_commandStream->HasBufferedData() || !position.IsNumber() || position.As<Napi::Number>().DoubleValue() != 0)
+        {
+            SubmitCommands(info);
+        }
     }
 
     void NativeEngine::SubmitCommands(const Napi::CallbackInfo& info)
