@@ -72,7 +72,7 @@ namespace Babylon::Plugins
 
         // Recreates every registered Graphics::Texture with a fresh bgfx handle backed by
         // `ptr`. Caller must hold m_mutex (called from the locked region of Impl::Update).
-        void UpdateTextures(Graphics::TextureT ptr, std::optional<uint16_t> layerIndex)
+        void UpdateTextures(Graphics::TextureT ptr)
         {
             for (auto it = m_textures.begin(); it != m_textures.end();)
             {
@@ -94,8 +94,6 @@ namespace Babylon::Plugins
                     {},
                     BlitFormat(),
                     BlitFlags());
-                texture->ViewFirstLayer(layerIndex.value_or(0));
-                texture->ViewNumLayers(layerIndex.has_value() ? 1 : 0);
                 ++it;
             }
         }
@@ -123,6 +121,17 @@ namespace Babylon::Plugins
             {
                 GetTextureFlags(info.Format, info.Flags);
                 GetTextureFlags(info.BlitFormat, info.BlitFlags);
+            }
+
+            for (const auto* texture : m_textures)
+            {
+                const uint16_t viewNumLayers = texture->ViewNumLayers();
+                const uint16_t viewFirstLayer = texture->ViewFirstLayer();
+                if (texture->IsValid() && viewNumLayers != 0 &&
+                    (viewFirstLayer >= info.NumLayers || viewNumLayers > info.NumLayers - viewFirstLayer))
+                {
+                    throw std::runtime_error{"External texture replacement does not contain a selected array layer"};
+                }
             }
         }
 

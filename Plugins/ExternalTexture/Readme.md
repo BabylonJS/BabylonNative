@@ -68,7 +68,7 @@ function YOUR_JS_FUNCTION(externalTexture, width, height) {
 
 Sampling and render-target access are inferred from the native texture, with no additional constructor or `Update` arguments. Direct3D 11 render targets without `D3D11_BIND_SHADER_RESOURCE` are imported without a shader-resource view. Metal uses the texture's declared usage and framebuffer-only restriction; `MTLTextureUsageUnknown` permits sampling. Metal render-target access also requires framebuffer support for the mapped format on the device, since Metal can expand unknown usage to include render-target access for sampled-only formats. Direct3D 12 color render targets and OpenGL textures remain sampleable. Vulkan does not yet support `ExternalTexture` imports. A texture without shader-read access cannot be sampled or used for automatic mip generation.
 
-`Update` re-evaluates the replacement texture's capabilities and updates existing JavaScript wrappers. Replacing a sampled texture with a render-target-only texture makes subsequent sampling fail, including draws that still have the texture bound.
+`Update` re-evaluates the replacement texture's capabilities and updates existing JavaScript wrappers while preserving the array-layer selection made by each `CreateForJavaScript` call. Replacing a sampled texture with a render-target-only texture makes subsequent sampling fail, including draws that still have the texture bound.
 
 `Update` does not rebuild existing framebuffers. After replacement, pass a new `CreateForJavaScript` value to `engine.updateWrappedNativeTexture` when supported, or dispose and re-wrap the render target if its size changes.
 
