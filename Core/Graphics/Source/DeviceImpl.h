@@ -16,6 +16,7 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -52,7 +53,6 @@ namespace Babylon::Graphics
         // Move semantics
         DeviceImpl(DeviceImpl&&) noexcept = delete;
         DeviceImpl& operator=(DeviceImpl&&) noexcept = delete;
-
 
         /* ********** BEGIN DEVICE CONTRACT ********** */
         void UpdateWindow(WindowT window);
@@ -199,6 +199,14 @@ namespace Babylon::Graphics
         void UpdateBgfxResolution();
         void UpdateBackBufferState();
         void DestroyBackBuffer();
+#if defined(__linux__) && (defined(OPENGL) || defined(BABYLON_NATIVE_GRAPHICS_API_OPENGL))
+        void UpdateScaledBackBuffer(bgfx::SwapChain& swapChain);
+        void DestroyScaledBackBuffer();
+        void PrepareScaledBackBufferReadback(bgfx::Encoder& encoder);
+        bool RequestScaledBackBufferReadback();
+        void CompleteScaledBackBufferReadbacks(uint32_t frameNumber);
+        void PresentScaledBackBuffer(bgfx::Encoder& encoder);
+#endif
         bool RequestScreenShots();
         void Frame();
         void ResetClearPalette();
@@ -254,6 +262,33 @@ namespace Babylon::Graphics
         bgfx::FrameBufferHandle m_windowFrameBuffer{bgfx::kInvalidHandle};
         void* m_windowHandle{};
         void* m_displayHandle{};
+#if defined(__linux__) && (defined(OPENGL) || defined(BABYLON_NATIVE_GRAPHICS_API_OPENGL))
+        struct
+        {
+            bgfx::FrameBufferHandle FrameBuffer{bgfx::kInvalidHandle};
+            bgfx::ProgramHandle Program{bgfx::kInvalidHandle};
+            bgfx::UniformHandle Sampler{bgfx::kInvalidHandle};
+            bgfx::VertexBufferHandle VertexBuffer{bgfx::kInvalidHandle};
+            uint16_t RenderWidth{};
+            uint16_t RenderHeight{};
+            uint16_t WindowWidth{};
+            uint16_t WindowHeight{};
+            uint32_t Flags{};
+            bgfx::TextureFormat::Enum ColorFormat{bgfx::TextureFormat::Count};
+            bgfx::TextureFormat::Enum DepthStencilFormat{bgfx::TextureFormat::Count};
+        } m_scaledBackBuffer;
+
+        struct ScaledBackBufferReadback
+        {
+            bgfx::TextureHandle Texture{bgfx::kInvalidHandle};
+            std::vector<uint8_t> Data{};
+            uint32_t FrameNumber{UINT32_MAX};
+            uint16_t Width{};
+            uint16_t Height{};
+            bgfx::TextureFormat::Enum Format{bgfx::TextureFormat::Count};
+        };
+        std::deque<ScaledBackBufferReadback> m_scaledBackBufferReadbacks{};
+#endif
 #ifdef GRAPHICS_BACK_BUFFER_SUPPORT
         void CreateExternalBackBuffer(const bgfx::SwapChain& descriptor);
         void DestroyExternalBackBuffer();
@@ -321,14 +356,14 @@ namespace Babylon::Graphics
 
             struct
             {
-                size_t Width{}; // in device-independent pixels
+                size_t Width{};  // in device-independent pixels
                 size_t Height{}; // in device-independent pixels
                 float HardwareScalingLevel{1.0f};
                 float DevicePixelRatio{1.0f};
             } Resolution{};
 
             // Physical X11 sizes requested by ResizeRenderSurface whose ConfigureNotify has not
-            // yet been consumed.
+            // yet been consumed by the Vulkan backend.
             std::vector<std::pair<uint32_t, uint32_t>> PendingRenderSurfaceResizes{};
         } m_state;
 
