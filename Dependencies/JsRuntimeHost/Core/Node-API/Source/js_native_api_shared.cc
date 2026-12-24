@@ -84,6 +84,57 @@ namespace napi_shared {
     return napi_ok;
   }
 
+  napi_status ReleaseWeakMapIntrinsics(napi_env env, WeakMapIntrinsics& intrinsics) {
+    napi_status firstError{napi_ok};
+    for (napi_ref* ref : {&intrinsics.weak_map, &intrinsics.weak_map_has,
+                          &intrinsics.weak_map_set, &intrinsics.weak_map_get,
+                          &intrinsics.weak_map_delete}) {
+      if (*ref != nullptr) {
+        const napi_status status{napi_delete_reference(env, *ref)};
+        if (status == napi_ok) {
+          *ref = nullptr;
+        } else if (firstError == napi_ok) {
+          firstError = status;
+        }
+      }
+    }
+    return firstError;
+  }
+
+  napi_status CaptureWeakMapIntrinsics(napi_env env, WeakMapIntrinsics& intrinsics) {
+    napi_value global{};
+    napi_value weak_map_constructor{};
+    napi_value weak_map{};
+    napi_value methods[4]{};
+    RETURN_IF_NOT_OK(napi_get_global(env, &global));
+    RETURN_IF_NOT_OK(napi_get_named_property(env, global, "WeakMap", &weak_map_constructor));
+    RETURN_IF_NOT_OK(napi_new_instance(env, weak_map_constructor, 0, nullptr, &weak_map));
+    RETURN_IF_NOT_OK(napi_get_named_property(env, weak_map, "has", &methods[0]));
+    RETURN_IF_NOT_OK(napi_get_named_property(env, weak_map, "set", &methods[1]));
+    RETURN_IF_NOT_OK(napi_get_named_property(env, weak_map, "get", &methods[2]));
+    RETURN_IF_NOT_OK(napi_get_named_property(env, weak_map, "delete", &methods[3]));
+    for (const napi_value method : methods) {
+      napi_valuetype type{};
+      RETURN_IF_NOT_OK(napi_typeof(env, method, &type));
+      if (type != napi_function) {
+        return napi_function_expected;
+      }
+    }
+
+    const napi_value values[]{weak_map, methods[0], methods[1], methods[2], methods[3]};
+    napi_ref* refs[]{&intrinsics.weak_map, &intrinsics.weak_map_has,
+                     &intrinsics.weak_map_set, &intrinsics.weak_map_get,
+                     &intrinsics.weak_map_delete};
+    for (size_t index = 0; index < 5; ++index) {
+      const napi_status status{napi_create_reference(env, values[index], 1, refs[index])};
+      if (status != napi_ok) {
+        const napi_status cleanupStatus{ReleaseWeakMapIntrinsics(env, intrinsics)};
+        return cleanupStatus == napi_ok ? status : cleanupStatus;
+      }
+    }
+    return napi_ok;
+  }
+
   napi_status GetEnumerablePropertyNames(napi_env env, napi_value object, napi_value* result,
                                          const PropertyNameIntrinsics& intrinsics) {
     // Take one own-key snapshot per prototype level, then inspect each

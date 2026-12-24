@@ -24,7 +24,7 @@ namespace {
 static JSClassID js_external_class_id = 0;
 static JSClassID js_callback_class_id = 0;
 static JSClassID js_wrap_class_id = 0;
-static JSClassID js_proto_wrap_class_id = 0;
+static JSClassID js_map_wrap_class_id = 0;
 static bool class_ids_allocated = false;
 
 // Adapter for external data + finalize callback
@@ -74,8 +74,8 @@ class ExternalData {
     }
   }
 
-  static void FinalizeProtoWrap(JSRuntime *rt, JSValue val) {
-    void* opaque = JS_GetOpaque(val, js_proto_wrap_class_id);
+  static void FinalizeMapWrap(JSRuntime *rt, JSValue val) {
+    void* opaque = JS_GetOpaque(val, js_map_wrap_class_id);
     ExternalData* externalData = reinterpret_cast<ExternalData*>(opaque);
     if (externalData != nullptr) {
       RunCallback(externalData);
@@ -273,7 +273,7 @@ void InitClassIds(JSRuntime* rt) {
     JS_NewClassID(rt, &js_external_class_id);
     JS_NewClassID(rt, &js_callback_class_id);
     JS_NewClassID(rt, &js_wrap_class_id);
-    JS_NewClassID(rt, &js_proto_wrap_class_id);
+    JS_NewClassID(rt, &js_map_wrap_class_id);
     class_ids_allocated = true;
   }
 
@@ -305,14 +305,14 @@ void InitClassIds(JSRuntime* rt) {
   };
   JS_NewClass(rt, js_wrap_class_id, &wrap_class_def);
 
-  JSClassDef proto_wrap_class_def = {
-    "NapiPrototypeWrap",
-    ExternalData::FinalizeProtoWrap,
+  JSClassDef map_wrap_class_def = {
+    "NapiMapWrap",
+    ExternalData::FinalizeMapWrap,
     nullptr,
     nullptr,
     nullptr
   };
-  JS_NewClass(rt, js_proto_wrap_class_id, &proto_wrap_class_def);
+  JS_NewClass(rt, js_map_wrap_class_id, &map_wrap_class_def);
 }
 
 // Helper to convert napi_value to JSValue
@@ -2483,71 +2483,84 @@ napi_status napi_run_script(napi_env env, napi_value script, const char* source_
 // gives them an opaque slot plus the NapiWrap finalizer. In that case (the only
 // one exercised in this codebase, since node-addon-api's ObjectWrap always
 // wraps the constructor's `this`) we store the native pointer directly on the
-// instance, so nothing is observable from JS: the prototype is untouched and no
-// own-property is added. For any other object, a dedicated wrapper object is
-// spliced in as its immediate prototype. Unwrap only accepts the instance's own
-// slot or that immediate wrapper, so an object that merely inherits from a
-// wrapped object (e.g. Object.create(instance)) is rejected as never wrapped.
+// instance. Any other object gets a NapiMapWrap object holding the pointer,
+// keyed by the object in an environment-private WeakMap, so script can neither
+// reach the wrapper nor attach it to a different object.
+static napi_status CallWrapperMap(napi_env env, napi_ref method, size_t argc,
+                                  const napi_value* argv, napi_value* result) {
+  napi_value map{};
+  napi_value function{};
+  CHECK_NAPI(napi_get_reference_value(env, env->wrapper_intrinsics.weak_map, &map));
+  CHECK_NAPI(napi_get_reference_value(env, method, &function));
+  return napi_call_function(env, map, function, argc, argv, result);
+}
 
-// Returns the wrapper spliced in as the object's immediate prototype by
-// napi_wrap, or false. The caller owns *wrapper on success.
-static bool FindProtoWrapper(JSContext* ctx, JSValue object, JSValue* wrapper) {
-  JSValue proto = JS_GetPrototype(ctx, object);
-  if (JS_GetClassID(proto) != js_proto_wrap_class_id) {
-    JS_FreeValue(ctx, proto);
-    return false;
+// Returns the object's map wrapper, or nullptr when it has none.
+static napi_status FindMapWrapper(napi_env env, napi_value object, ExternalData** externalData,
+                                  napi_value* wrapper = nullptr) {
+  *externalData = nullptr;
+  napi_value value{};
+  CHECK_NAPI(CallWrapperMap(env, env->wrapper_intrinsics.weak_map_get, 1, &object, &value));
+  const JSValue jsValue = ToJSValue(value);
+  if (JS_IsObject(jsValue) && JS_GetClassID(jsValue) == js_map_wrap_class_id) {
+    *externalData = reinterpret_cast<ExternalData*>(JS_GetOpaque(jsValue, js_map_wrap_class_id));
+    if (wrapper != nullptr) {
+      *wrapper = value;
+    }
   }
-  *wrapper = proto;
-  return true;
+  return napi_ok;
 }
 
 napi_status napi_wrap(napi_env env, napi_value js_object, void* native_object, napi_finalize finalize_cb, void* finalize_hint, napi_ref* result) {
   CHECK_ENV(env);
   CHECK_ARG(env, js_object);
-  
+
   JSRuntime* rt = JS_GetRuntime(env->context);
   InitClassIds(rt);
-  
+
   JSValue jsObject = ToJSValue(js_object);
-  
-  ExternalData* externalData = new ExternalData(env, native_object, finalize_cb, finalize_hint);
-  
+  if (!JS_IsObject(jsObject)) {
+    return napi_set_last_error(env, napi_object_expected);
+  }
+
   if (JS_GetClassID(jsObject) == js_wrap_class_id) {
     // Fast path: the instance itself owns the opaque slot. Reject a double wrap
     // rather than leaking the previously stored ExternalData.
     if (JS_GetOpaque(jsObject, js_wrap_class_id) != nullptr) {
-      delete externalData;
       return napi_set_last_error(env, napi_invalid_arg);
     }
-    JS_SetOpaque(jsObject, externalData);
+    JS_SetOpaque(jsObject, new ExternalData(env, native_object, finalize_cb, finalize_hint));
   } else {
-    // Fallback: create a wrapper object carrying the opaque slot and splice it
-    // into the prototype chain. Not reached by ObjectWrap-based classes.
-    JSValue protoWrapper{};
-    if (FindProtoWrapper(env->context, jsObject, &protoWrapper)) {
-      const bool wrapped = JS_GetOpaque(protoWrapper, js_proto_wrap_class_id) != nullptr;
-      JS_FreeValue(env->context, protoWrapper);
-      if (wrapped) {
-        delete externalData;
-        return napi_set_last_error(env, napi_invalid_arg);
-      }
+    napi_value hasResult{};
+    CHECK_NAPI(CallWrapperMap(env, env->wrapper_intrinsics.weak_map_has, 1, &js_object, &hasResult));
+    bool alreadyWrapped{};
+    CHECK_NAPI(napi_get_value_bool(env, hasResult, &alreadyWrapped));
+    if (alreadyWrapped) {
+      return napi_set_last_error(env, napi_invalid_arg);
     }
 
-    JSValue wrapper = JS_NewObjectClass(env->context, js_proto_wrap_class_id);
+    JSValue wrapper = JS_NewObjectClass(env->context, js_map_wrap_class_id);
+    if (JS_IsException(wrapper)) {
+      return napi_set_last_error(env, napi_pending_exception);
+    }
+    ExternalData* externalData = new ExternalData(env, native_object, finalize_cb, finalize_hint);
     JS_SetOpaque(wrapper, externalData);
-
-    JSValue prototype = JS_GetPrototype(env->context, jsObject);
-    JS_SetPrototype(env->context, wrapper, prototype);
-    JS_SetPrototype(env->context, jsObject, wrapper);
-
-    JS_FreeValue(env->context, wrapper);
-    JS_FreeValue(env->context, prototype);
+    napi_value setArgs[]{js_object, FromJSValue(env, wrapper)};
+    napi_value ignored{};
+    const napi_status setStatus{
+        CallWrapperMap(env, env->wrapper_intrinsics.weak_map_set, 2, setArgs, &ignored)};
+    if (setStatus != napi_ok) {
+      // Clear the opaque so the wrapper's finalizer does not free externalData too.
+      JS_SetOpaque(ToJSValue(setArgs[1]), nullptr);
+      delete externalData;
+      return setStatus;
+    }
   }
-  
+
   if (result != nullptr) {
     CHECK_NAPI(napi_create_reference(env, js_object, 0, result));
   }
-  
+
   napi_clear_last_error(env);
   return napi_ok;
 }
@@ -2556,14 +2569,14 @@ napi_status napi_unwrap(napi_env env, napi_value js_object, void** result) {
   CHECK_ENV(env);
   CHECK_ARG(env, js_object);
   CHECK_ARG(env, result);
-  
+
   JSValue jsObject = ToJSValue(js_object);
+  *result = nullptr;
 
   // Fast path: native pointer stored on the instance itself.
   if (JS_GetClassID(jsObject) == js_wrap_class_id) {
     ExternalData* externalData = reinterpret_cast<ExternalData*>(JS_GetOpaque(jsObject, js_wrap_class_id));
     if (externalData == nullptr) {
-      *result = nullptr;
       return napi_set_last_error(env, napi_invalid_arg);
     }
     *result = externalData->Data();
@@ -2571,21 +2584,18 @@ napi_status napi_unwrap(napi_env env, napi_value js_object, void** result) {
     return napi_ok;
   }
 
-  JSValue wrapper{};
-  if (!FindProtoWrapper(env->context, jsObject, &wrapper)) {
-    *result = nullptr;
+  if (!JS_IsObject(jsObject)) {
     return napi_set_last_error(env, napi_invalid_arg);
   }
 
-  // The wrapper's finalizer owns the ExternalData, so keep our handle to it
-  // alive until the data has been read.
-  ExternalData* externalData = reinterpret_cast<ExternalData*>(JS_GetOpaque(wrapper, js_proto_wrap_class_id));
-  *result = externalData ? externalData->Data() : nullptr;
-  JS_FreeValue(env->context, wrapper);
-
+  // The wrapper stays alive in the map, which owns the ExternalData through
+  // the wrapper's finalizer, while the data is read.
+  ExternalData* externalData{};
+  CHECK_NAPI(FindMapWrapper(env, js_object, &externalData));
   if (externalData == nullptr) {
     return napi_set_last_error(env, napi_invalid_arg);
   }
+  *result = externalData->Data();
   napi_clear_last_error(env);
   return napi_ok;
 }
@@ -2612,28 +2622,26 @@ napi_status napi_remove_wrap(napi_env env, napi_value js_object, void** result) 
     return napi_ok;
   }
 
-  // Otherwise the wrap lives on a wrapper object spliced in as the immediate
-  // prototype; splice it back out.
-  JSValue wrapper{};
-  if (!FindProtoWrapper(env->context, jsObject, &wrapper)) {
-    if (result != nullptr) {
-      *result = nullptr;
-    }
+  if (result != nullptr) {
+    *result = nullptr;
+  }
+  if (!JS_IsObject(jsObject)) {
     return napi_set_last_error(env, napi_invalid_arg);
   }
 
-  ExternalData* externalData = reinterpret_cast<ExternalData*>(JS_GetOpaque(wrapper, js_proto_wrap_class_id));
+  ExternalData* externalData{};
+  napi_value wrapper{};
+  CHECK_NAPI(FindMapWrapper(env, js_object, &externalData, &wrapper));
+  if (externalData == nullptr) {
+    return napi_set_last_error(env, napi_invalid_arg);
+  }
   if (result != nullptr) {
-    *result = externalData ? externalData->Data() : nullptr;
+    *result = externalData->Data();
   }
 
-  JS_SetOpaque(wrapper, nullptr);
-
-  JSValue wrapperProto = JS_GetPrototype(env->context, wrapper);
-  JS_SetPrototype(env->context, jsObject, wrapperProto);
-  JS_FreeValue(env->context, wrapperProto);
-  JS_FreeValue(env->context, wrapper);
-
+  napi_value deleted{};
+  CHECK_NAPI(CallWrapperMap(env, env->wrapper_intrinsics.weak_map_delete, 1, &js_object, &deleted));
+  JS_SetOpaque(ToJSValue(wrapper), nullptr);
   delete externalData;
 
   napi_clear_last_error(env);
