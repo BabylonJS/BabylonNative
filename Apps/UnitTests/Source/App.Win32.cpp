@@ -19,6 +19,15 @@ std::filesystem::path GetExecutableDirectory()
     return std::filesystem::path{buffer}.parent_path();
 }
 
+void RestoreUnitTestDebugTrace()
+{
+    Babylon::DebugTrace::EnableDebugTrace(true);
+    Babylon::DebugTrace::SetTraceOutput([](const char* trace) {
+        OutputDebugStringA(trace);
+        OutputDebugStringA("\n");
+    });
+}
+
 bool ResizeWindowClientArea(Babylon::Graphics::WindowT window, size_t width, size_t height)
 {
     RECT rect{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
@@ -36,6 +45,55 @@ bool ResizeWindowClientArea(Babylon::Graphics::WindowT window, size_t width, siz
     }
 
     return true;
+}
+
+Babylon::Graphics::WindowT CreateEmbeddingTestWindow()
+{
+    static constexpr const char* ClassName = "BabylonNativeEmbeddingLifecycleTests";
+    static const auto instance = ::GetModuleHandle(nullptr);
+    static const bool registered = [] {
+        WNDCLASSEXA windowClass{sizeof(WNDCLASSEXA)};
+        windowClass.lpfnWndProc = ::DefWindowProcA;
+        windowClass.hInstance = instance;
+        windowClass.lpszClassName = ClassName;
+        return ::RegisterClassExA(&windowClass) != 0 || ::GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+    }();
+    if (!registered)
+    {
+        throw std::runtime_error{"Failed to register embedding test window class."};
+    }
+
+    auto window = ::CreateWindowExA(
+        0,
+        ClassName,
+        "Embedding lifecycle test",
+        WS_POPUP,
+        0,
+        0,
+        1,
+        1,
+        nullptr,
+        nullptr,
+        instance,
+        nullptr);
+    if (window == nullptr)
+    {
+        throw std::runtime_error{"Failed to create embedding test window."};
+    }
+    return window;
+}
+
+void DestroyEmbeddingTestWindow(Babylon::Graphics::WindowT window)
+{
+    if (window != nullptr)
+    {
+        ::DestroyWindow(window);
+    }
+}
+
+bool ResizeEmbeddingTestWindow(Babylon::Graphics::WindowT window, size_t width, size_t height)
+{
+    return ResizeWindowClientArea(window, width, height);
 }
 
 int main(int argc, char* argv[])
@@ -68,11 +126,7 @@ int main(int argc, char* argv[])
     config.Width = width;
     config.Height = height;
 
-    Babylon::DebugTrace::EnableDebugTrace(true);
-    Babylon::DebugTrace::SetTraceOutput([](const char* trace) {
-        OutputDebugStringA(trace);
-        OutputDebugStringA("\n");
-    });
+    RestoreUnitTestDebugTrace();
 
     return RunTests(config, argc, argv);
 }

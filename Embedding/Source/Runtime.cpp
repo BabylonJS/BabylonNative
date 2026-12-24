@@ -130,8 +130,9 @@ namespace Babylon::Embedding
 
     RuntimeImpl::~RuntimeImpl()
     {
-        // Host owns the ordering: destroy Views before their Runtime.
-        assert(m_currentView == nullptr && "View must be destroyed before its Runtime.");
+        // A View retains this implementation if the outer Runtime is destroyed
+        // first, so the implementation itself is always torn down after ViewImpl.
+        assert(m_currentView == nullptr && "View must be destroyed before its Runtime implementation.");
 
         // Teardown order:
         //   1. SaveShaderCache: ~ViewImpl already ran ViewImpl::Suspend, so
@@ -410,9 +411,23 @@ namespace Babylon::Embedding
     {
     }
 
-    Runtime::~Runtime() = default;
+    Runtime::~Runtime()
+    {
+        if (m_impl && m_impl->m_currentView)
+        {
+            m_impl->m_currentView->RetainRuntime(std::move(m_impl));
+        }
+    }
     Runtime::Runtime(Runtime&&) noexcept = default;
-    Runtime& Runtime::operator=(Runtime&&) noexcept = default;
+    Runtime& Runtime::operator=(Runtime&& other) noexcept
+    {
+        if (this != &other)
+        {
+            assert(!m_impl || m_impl->m_currentView == nullptr);
+            m_impl = std::move(other.m_impl);
+        }
+        return *this;
+    }
 
     void Runtime::LoadScript(std::string_view url)
     {
