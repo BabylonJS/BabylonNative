@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <string>
 #include <utility>
 
 #if defined(__APPLE__)
@@ -48,6 +49,8 @@ namespace
 namespace Babylon::Graphics
 {
     std::function<void(DeviceImpl::CallerObject)> DeviceImpl::s_releasedByCallerHook{};
+    DeviceImpl::RendererTypeGetter DeviceImpl::s_rendererTypeGetter = &bgfx::getRendererType;
+    DeviceImpl::InitializationHook DeviceImpl::s_afterBackBufferStateUpdateHook{};
 
     DeviceImpl::DeviceImpl(const Configuration& config)
         : m_bgfxCallback{[this](const auto& data) { CaptureCallback(data); }}
@@ -419,16 +422,33 @@ namespace Babylon::Graphics
             }
 
             m_state.Bgfx.Initialized = true;
+            const auto rendererType = s_rendererTypeGetter();
+            const bool usingFallbackNoop =
+                init.type != bgfx::RendererType::Noop &&
+                rendererType == bgfx::RendererType::Noop;
+            const bool deviceStillLost = m_bgfxCallback.IsDeviceLost() && usingFallbackNoop;
+            if (usingFallbackNoop && !deviceStillLost)
+            {
+                throw std::runtime_error{
+                    "bgfx could not initialize the " +
+                    std::string{bgfx::getRendererName(init.type)} +
+                    " renderer."};
+            }
+
             ResetClearPalette();
             UpdateBackBufferState();
+            if (s_afterBackBufferStateUpdateHook)
+            {
+                s_afterBackBufferStateUpdateHook(*this);
+            }
 
             m_cancellationSource.emplace();
 
-            const bool deviceStillLost =
+            const bool deviceStillLostAfterBackBufferUpdate =
                 m_bgfxCallback.IsDeviceLost() &&
                 init.type != bgfx::RendererType::Noop &&
-                bgfx::getRendererType() == bgfx::RendererType::Noop;
-            if (m_bgfxId != 0 && !deviceStillLost)
+                s_rendererTypeGetter() == bgfx::RendererType::Noop;
+            if (m_bgfxId != 0 && !deviceStillLostAfterBackBufferUpdate)
             {
                 if (m_renderResetCallback)
                 {
@@ -437,7 +457,7 @@ namespace Babylon::Graphics
             }
             m_state.Bgfx.Dirty = false;
             ready = true;
-            if (!deviceStillLost)
+            if (!deviceStillLostAfterBackBufferUpdate)
             {
                 m_bgfxCallback.ClearDeviceLost();
             }
