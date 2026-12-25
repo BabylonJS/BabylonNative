@@ -876,6 +876,44 @@ void napi_env__::init_to_number_function() {
   JSValueProtect(context, to_number_function);
 }
 
+// Lazily create an unexposed context in the same JSContextGroupRef so Date
+// extraction uses the intrinsic Date.prototype.getTime regardless of any
+// mutations made to env->context before or after Napi::Attach.
+bool napi_env__::ensure_date_prototype_get_time() {
+  if (date_prototype_get_time != nullptr) {
+    return true;
+  }
+
+  JSContextGroupRef group{JSContextGetGroup(context)};
+  if (group == nullptr) {
+    return false;
+  }
+
+  JSGlobalContextRef helper_context{JSGlobalContextCreateInGroup(group, nullptr)};
+  if (helper_context == nullptr) {
+    return false;
+  }
+
+  JSValueRef exception{};
+  JSObjectRef global{JSContextGetGlobalObject(helper_context)};
+  JSValueRef date_ctor{global != nullptr ? JSObjectGetProperty(helper_context, global, JSString("Date"), &exception) : nullptr};
+  JSObjectRef date_ctor_obj{(exception == nullptr && date_ctor != nullptr) ? JSValueToObject(helper_context, date_ctor, &exception) : nullptr};
+  JSValueRef prototype{(exception == nullptr && date_ctor_obj != nullptr) ? JSObjectGetProperty(helper_context, date_ctor_obj, JSString("prototype"), &exception) : nullptr};
+  JSObjectRef prototype_obj{(exception == nullptr && prototype != nullptr) ? JSValueToObject(helper_context, prototype, &exception) : nullptr};
+  JSValueRef get_time{(exception == nullptr && prototype_obj != nullptr) ? JSObjectGetProperty(helper_context, prototype_obj, JSString("getTime"), &exception) : nullptr};
+  JSObjectRef get_time_obj{(exception == nullptr && get_time != nullptr) ? JSValueToObject(helper_context, get_time, &exception) : nullptr};
+
+  if (exception != nullptr || get_time_obj == nullptr || !JSObjectIsFunction(helper_context, get_time_obj)) {
+    JSGlobalContextRelease(helper_context);
+    return false;
+  }
+
+  date_helper_context = helper_context;
+  date_prototype_get_time = get_time_obj;
+  JSValueProtect(date_helper_context, date_prototype_get_time);
+  return true;
+}
+
 // Warning: Keep in-sync with napi_status enum
 static const char* error_messages[] = {
   nullptr,
@@ -896,6 +934,12 @@ static const char* error_messages[] = {
   "Thread-safe function queue is full",
   "Thread-safe function handle is closing",
   "A bigint was expected",
+  "A date was expected",
+  "An arraybuffer was expected",
+  "A detachable arraybuffer was expected",
+  "Main thread would deadlock",
+  "External buffers are not allowed",
+  "Cannot run JavaScript",
 };
 
 napi_status napi_get_last_error_info(napi_env env,
@@ -908,9 +952,9 @@ napi_status napi_get_last_error_info(napi_env env,
   // We don't have a napi_status_last as this would result in an ABI
   // change each time a message was added.
   static_assert(
-    std::size(error_messages) == napi_bigint_expected + 1,
+    std::size(error_messages) == napi_cannot_run_js + 1,
     "Count of error messages must match count of error values");
-  assert(env->last_error.error_code <= napi_callback_scope_mismatch);
+  assert(env->last_error.error_code <= napi_cannot_run_js);
 
   // Wait until someone requests the last error information to fetch the error
   // message string
@@ -2812,4 +2856,61 @@ napi_status napi_adjust_external_memory(napi_env env,
   *adjusted_value = change_in_bytes;
 
   return napi_ok;
+}
+
+napi_status napi_create_date(napi_env env,
+                             double time,
+                             napi_value* result) {
+  CHECK_ENV(env);
+  CHECK_ARG(env, result);
+
+  JSValueRef arg{JSValueMakeNumber(env->context, time)};
+  JSValueRef exception{};
+  JSObjectRef date{JSObjectMakeDate(env->context, 1, &arg, &exception)};
+  CHECK_JSC(env, exception);
+  RETURN_STATUS_IF_FALSE(env, date != nullptr, napi_generic_failure);
+
+  *result = ToNapi(date);
+  return napi_clear_last_error(env);
+}
+
+napi_status napi_is_date(napi_env env,
+                         napi_value value,
+                         bool* is_date) {
+  CHECK_ENV(env);
+  CHECK_ARG(env, value);
+  CHECK_ARG(env, is_date);
+
+  *is_date = JSValueIsDate(env->context, ToJSValue(value));
+  return napi_clear_last_error(env);
+}
+
+napi_status napi_get_date_value(napi_env env,
+                                napi_value value,
+                                double* result) {
+  CHECK_ENV(env);
+  CHECK_ARG(env, value);
+  CHECK_ARG(env, result);
+
+  if (!JSValueIsDate(env->context, ToJSValue(value))) {
+    return napi_set_last_error(env, napi_date_expected);
+  }
+
+  if (!env->ensure_date_prototype_get_time()) {
+    return napi_set_last_error(env, napi_generic_failure);
+  }
+
+  JSValueRef exception{};
+  JSValueRef timeValue{JSObjectCallAsFunction(
+    env->date_helper_context,
+    env->date_prototype_get_time,
+    ToJSObject(env, value),
+    0,
+    nullptr,
+    &exception)};
+  CHECK_JSC(env, exception);
+
+  *result = JSValueToNumber(env->date_helper_context, timeValue, &exception);
+  CHECK_JSC(env, exception);
+  return napi_clear_last_error(env);
 }
