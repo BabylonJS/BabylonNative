@@ -57,6 +57,28 @@ namespace Babylon::Polyfills::Internal
             Napi::Function defineProperty{object.Get("defineProperty").As<Napi::Function>()};
             defineProperty.Call(object, {global, Napi::String::New(env, name), descriptor});
         }
+
+        bool ShouldInstallWindowSelfAccessor(Napi::Env env, Napi::Object global)
+        {
+            Napi::Object object{global.Get("Object").As<Napi::Object>()};
+            Napi::Function getOwnPropertyDescriptor{object.Get("getOwnPropertyDescriptor").As<Napi::Function>()};
+            Napi::Value descValue{getOwnPropertyDescriptor.Call(object, {global, Napi::String::New(env, JS_SELF_NAME)})};
+            if (descValue.IsUndefined())
+            {
+                return true;
+            }
+
+            // If JsRuntime already initialized a default `self = globalThis` data property
+            // (see BabylonJS/BabylonNative#2277), upgrade it to the HTML Window [Replaceable]
+            // accessor while preserving any custom host binding or non-default descriptor.
+            Napi::Object desc{descValue.As<Napi::Object>()};
+            Napi::Value currentValue{desc.Get("value")};
+            const bool isDefaultValue{currentValue.IsUndefined() || currentValue.StrictEquals(global)};
+            return isDefaultValue &&
+                   desc.Get("writable").ToBoolean().Value() &&
+                   desc.Get("enumerable").ToBoolean().Value() &&
+                   desc.Get("configurable").ToBoolean().Value();
+        }
     }
 
     void Window::Initialize(Napi::Env env)
@@ -76,7 +98,7 @@ namespace Babylon::Polyfills::Internal
 
         Scheduling::Initialize(env);
 
-        if (global.Get(JS_SELF_NAME).IsUndefined())
+        if (ShouldInstallWindowSelfAccessor(env, global))
         {
             // HTML declares Window.self as [Replaceable]: configurable,
             // enumerable accessor returning the global Window object whose

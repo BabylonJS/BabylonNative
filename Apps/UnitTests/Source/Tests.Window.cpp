@@ -114,6 +114,40 @@ TEST(WindowPolyfill, SelfAliasesGlobalThisAndPreservesExistingBinding)
     });
     ASSERT_EQ(future.wait_for(std::chrono::seconds{30}), std::future_status::ready);
     EXPECT_EQ(future.get(), "");
+
+    // When the runtime pre-populates a default `self = globalThis` data property before
+    // Window::Initialize runs (BabylonJS/BabylonNative#2277), Window::Initialize upgrades it
+    // to the HTML Window [Replaceable] accessor rather than leaving a plain data property.
+    std::promise<std::string> upgradedCompleted;
+    auto upgradedFuture = upgradedCompleted.get_future();
+    Babylon::AppRuntime upgradedRuntime{};
+    upgradedRuntime.Dispatch([&](Napi::Env env) {
+        try
+        {
+            auto global = env.Global();
+            global.Set("self", global);
+            Babylon::Polyfills::Window::Initialize(env);
+            Napi::Eval(
+                env,
+                R"JS(
+                "use strict";
+                const root = Function("return this")();
+                const desc = Object.getOwnPropertyDescriptor(root, "self");
+                if (self !== root || !desc || desc.enumerable !== true || desc.configurable !== true ||
+                    typeof desc.get !== "function" || typeof desc.set !== "function") {
+                    throw new Error("Expected Window::Initialize to upgrade default self=global data property to [Replaceable] accessor");
+                }
+            )JS",
+                "window_test.js");
+            upgradedCompleted.set_value("");
+        }
+        catch (const std::exception& ex)
+        {
+            upgradedCompleted.set_value(ex.what());
+        }
+    });
+    ASSERT_EQ(upgradedFuture.wait_for(std::chrono::seconds{30}), std::future_status::ready);
+    EXPECT_EQ(upgradedFuture.get(), "");
 }
 
 // CSSOM View ([Replaceable] readonly attribute double devicePixelRatio).
