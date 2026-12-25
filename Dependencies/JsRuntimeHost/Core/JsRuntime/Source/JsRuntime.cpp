@@ -101,7 +101,7 @@ namespace Babylon
     namespace
     {
         static constexpr auto JS_RUNTIME_NAME = "runtime";
-        static constexpr auto JS_BABYLON_NAME = "_babylon";
+        static constexpr auto JS_WINDOW_NAME = "window";
     }
 
     JsRuntime::JsRuntime(Napi::Env env, DispatchFunctionT dispatchFunction)
@@ -109,18 +109,16 @@ namespace Babylon
     {
         auto global = env.Global();
 
-        if (global.Get(NativeObject::JS_NATIVE_NAME).IsUndefined())
+        if (global.Get(JS_WINDOW_NAME).IsUndefined())
         {
-            auto nativeObject = Napi::Object::New(env);
-            global.Set(NativeObject::JS_NATIVE_NAME, nativeObject);
+            global.Set(JS_WINDOW_NAME, global);
         }
 
-        auto babylon = Napi::Object::New(env);
-        global.Set(JS_BABYLON_NAME, babylon);
+        auto jsNative = Napi::Object::New(env);
+        env.Global().Set(NativeObject::JS_NATIVE_NAME, jsNative);
 
-        auto value = Napi::External<JsRuntime>::New(env, this, [](Napi::Env, JsRuntime* runtime) { delete runtime; });
-        auto prop = Napi::PropertyDescriptor::Value(JS_RUNTIME_NAME, value, napi_default);
-        babylon.DefineProperty(prop);
+        Napi::Value jsRuntime = Napi::External<JsRuntime>::New(env, this, [](Napi::Env, JsRuntime* runtime) { delete runtime; });
+        jsNative.Set(JS_RUNTIME_NAME, jsRuntime);
 
         DEBUG_TRACE("JsRuntime created");
     }
@@ -144,10 +142,9 @@ namespace Babylon
         return *runtime;
     }
 
-    JsRuntime& JsRuntime::GetFromJavaScript(Napi::Env env)
+    JsRuntime& BABYLON_API JsRuntime::GetFromJavaScript(Napi::Env env)
     {
-        return *env.Global()
-                    .Get(JS_BABYLON_NAME)
+        return *NativeObject::GetFromJavaScript(env)
                     .As<Napi::Object>()
                     .Get(JS_RUNTIME_NAME)
                     .As<Napi::External<JsRuntime>>()

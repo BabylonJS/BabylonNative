@@ -243,7 +243,6 @@ namespace Babylon::Polyfills::Internal
             return ReadFile(ResolveWithinRoot(options.ScriptRoot, url));
         }
 
-#if NAPI_VERSION >= 7
         void ThrowStatus(Napi::Env env, napi_status status, const char* operation)
         {
             if (status == napi_pending_exception && env.IsExceptionPending())
@@ -263,12 +262,10 @@ namespace Babylon::Polyfills::Internal
                                            Napi::String::New(env, "DataCloneError")});
             throw Napi::Error{env, exception};
         }
-#endif
 
         // Validates every transfer target, then detaches them.
         void CompleteTransfers(Napi::Env env, const Napi::Array& transferBuffers)
         {
-#if NAPI_VERSION >= 7
             // Validate all transferables before detaching any of them.
             // Some engines do not expose detached state as a JavaScript property,
             // so the Node-API check is the portable source of truth.
@@ -285,7 +282,6 @@ namespace Babylon::Polyfills::Internal
                     ThrowDataCloneError(env, "An ArrayBuffer in the transfer list is already detached");
                 }
             }
-#endif
 
             // Duplicate and invalid entries were rejected by the JS serializer;
             // after validation, detach each original transfer target. Callers
@@ -294,16 +290,11 @@ namespace Babylon::Polyfills::Internal
             // standards-track transfer() implementation detaches it.
             for (std::uint32_t i = 0; i < transferBuffers.Length(); ++i)
             {
-#if NAPI_VERSION >= 7
                 const napi_status status = napi_detach_arraybuffer(env, transferBuffers.Get(i));
                 if (status != napi_ok)
                 {
                     ThrowStatus(env, status, "napi_detach_arraybuffer");
                 }
-#else
-                (void)i;
-                throw Napi::Error::New(env, "Transferable ArrayBuffers require N-API v7");
-#endif
             }
         }
 
