@@ -56,16 +56,30 @@ namespace Babylon
 
         void NativeXr::Impl::SetSessionStateChangedCallback(std::function<void(bool)> callback)
         {
+            bool isSessionActive{false};
+            std::function<void(bool)> callbackToNotify{};
             {
                 std::lock_guard<std::mutex> lock{m_sessionStateChangedCallbackMutex};
                 m_sessionStateChangedCallback = std::move(callback);
+                isSessionActive = m_isSessionActive;
+                callbackToNotify = m_sessionStateChangedCallback;
             }
-            NotifySessionStateChanged(m_sessionState != nullptr);
+#ifdef BABYLON_NATIVE_NATIVEXR_TEST_HOOKS
+            if (m_afterSessionStateSnapshotTestHook)
+            {
+                m_afterSessionStateSnapshotTestHook();
+            }
+#endif
+            if (callbackToNotify)
+            {
+                callbackToNotify(isSessionActive);
+            }
         }
 
         void NativeXr::Impl::NotifySessionStateChanged(bool isSessionActive)
         {
             std::unique_lock<std::mutex> lock{m_sessionStateChangedCallbackMutex};
+            m_isSessionActive = isSessionActive;
             auto sessionStateChangedCallback{m_sessionStateChangedCallback};
             lock.unlock();
 
@@ -84,16 +98,16 @@ namespace Babylon
 
             Graphics::DeviceContext& context = Graphics::DeviceContext::GetFromJavaScript(m_env);
 
-            // Don't try to start a session while it is still ending.
-            m_beginTask.emplace(m_endTask.then(context.AfterRenderScheduler(), arcana::cancellation::none(),
-                [this, thisRef{shared_from_this()}, &context]() {
-                    assert(m_sessionState == nullptr);
+            assert(m_sessionState == nullptr);
+            m_sessionState = std::make_unique<SessionState>(context);
 
-                    m_sessionState = std::make_unique<SessionState>(context);
-                    m_sessionEnding = false;
+            arcana::task_completion_source<void, std::exception_ptr> beginCompletion{};
+            m_beginTask.emplace(beginCompletion.as_task());
 
-                    if (!m_system.IsInitialized() &&
-                        !m_system.TryInitialize())
+            // Don't try to start a session while a previous session is still ending.
+            m_endTask
+                .then(context.AfterRenderScheduler(), arcana::cancellation::none(), [this, thisRef{shared_from_this()}](const arcana::expected<void, std::exception_ptr>&) {
+                    if (!m_system.IsInitialized() && !m_system.TryInitialize())
                     {
                         throw std::runtime_error{"Failed to initialize xr system."};
                     }
@@ -101,9 +115,34 @@ namespace Babylon
                     return xr::System::Session::CreateAsync(m_system, bgfx::getInternalData()->context, bgfx::getInternalData()->queue, [this, thisRef{shared_from_this()}] { return m_windowPtr; })
                         .then(m_sessionState->GraphicsContext.AfterRenderScheduler(), arcana::cancellation::none(), [this, thisRef{shared_from_this()}](std::shared_ptr<xr::System::Session> session) {
                             m_sessionState->Session = std::move(session);
-                            NotifySessionStateChanged(true);
+                            try
+                            {
+                                NotifySessionStateChanged(true);
+                            }
+                            catch (...)
+                            {
+                                {
+                                    std::lock_guard<std::mutex> lock{m_sessionStateChangedCallbackMutex};
+                                    m_isSessionActive = false;
+                                }
+                                m_sessionState->Session.reset();
+                                throw;
+                            }
                         });
-                }));
+                })
+                .then(arcana::inline_scheduler, arcana::cancellation::none(), [runtimeScheduler{m_runtimeScheduler}, this, thisRef{shared_from_this()}, beginCompletion](arcana::expected<void, std::exception_ptr> result) mutable {
+                    auto completion = std::make_shared<arcana::task_completion_source<void, std::exception_ptr>>(std::move(beginCompletion));
+                    auto finishBegin = [this, thisRef{std::move(thisRef)}, completion{std::move(completion)}, result{std::move(result)}]() {
+                        if (result.has_error() && !m_sessionEnding)
+                        {
+                            m_sessionState.reset();
+                            m_beginTask.reset();
+                        }
+                        completion->complete(result);
+                    };
+                    static_assert(std::is_invocable_v<const decltype(finishBegin)&>);
+                    runtimeScheduler(std::move(finishBegin));
+                });
 
             return m_beginTask.value();
         }
@@ -116,59 +155,176 @@ namespace Babylon
             }
 
             assert(m_beginTask);
-            assert(m_sessionState != nullptr);
 
             // Publish the shared task before cancellation can synchronously request another end.
             arcana::task_completion_source<void, std::exception_ptr> endCompletion{};
             m_endTask = endCompletion.as_task();
             m_sessionEnding = true;
 
-            m_sessionState->Ended->store(true);
-            m_sessionState->CancellationSource.cancel();
+            if (m_sessionState)
+            {
+                m_sessionState->Ended->store(true);
+                m_sessionState->CancellationSource.cancel();
+            }
 
-            m_sessionState->ActiveViewConfigurations.clear();
-            m_sessionState->ViewConfigurationStartViewIdx.clear();
-            m_sessionState->TextureToViewConfigurationMap.clear();
-            m_sessionState->ScheduleFrameCallbacks.clear();
-            m_sessionState->CreateRenderTexture.Reset();
+            Graphics::DeviceContext& context = Graphics::DeviceContext::GetFromJavaScript(m_env);
 
-            // Don't try to end the session while it is still starting.
-            m_beginTask->then(arcana::inline_scheduler, arcana::cancellation::none(), [this, thisRef{shared_from_this()}] {
-                                       // Also don't try to end the session while a frame is in progress.
-                                       return m_sessionState->FrameTask;
-                                   })
-                            .then(m_sessionState->GraphicsContext.AfterRenderScheduler(), arcana::cancellation::none(), [this, thisRef{shared_from_this()}](const arcana::expected<void, std::exception_ptr>&) {
-                                assert(m_sessionState != nullptr);
-                                assert(m_sessionState->Session != nullptr);
-                                assert(m_sessionState->Frame == nullptr);
+            // Don't try to end the session while it is still starting, and wait for any
+            // in-flight frame to finish before mutating JS render-target maps or releasing
+            // N-API references on the JS thread.
+            m_beginTask
+                ->then(arcana::inline_scheduler, arcana::cancellation::none(), [this, thisRef{shared_from_this()}](const arcana::expected<void, std::exception_ptr>&) -> arcana::task<void, std::exception_ptr> {
+                    if (!m_sessionState)
+                    {
+                        return arcana::task_from_result<std::exception_ptr>();
+                    }
+                    m_sessionState->Ended->store(true);
+                    m_sessionState->CancellationSource.cancel();
+                    auto previousFrameTask = m_sessionState->PreviousFrameTask;
+                    auto frameTask = m_sessionState->FrameTask;
+                    return previousFrameTask.then(arcana::inline_scheduler, arcana::cancellation::none(), [frameTask](const arcana::expected<void, std::exception_ptr>&) {
+                        return frameTask;
+                    });
+                })
+                .then(arcana::inline_scheduler, arcana::cancellation::none(), [runtimeScheduler{m_runtimeScheduler}, this, thisRef{shared_from_this()}](const arcana::expected<void, std::exception_ptr>&) -> arcana::task<void, std::exception_ptr> {
+                    auto jsCleanupCompletion = std::make_shared<arcana::task_completion_source<void, std::exception_ptr>>();
+                    auto jsCleanupTask = jsCleanupCompletion->as_task();
+                    auto cleanupJsState = [this, thisRef{std::move(thisRef)}, jsCleanupCompletion{std::move(jsCleanupCompletion)}]() {
+                        if (!m_sessionState)
+                        {
+                            jsCleanupCompletion->complete();
+                            return;
+                        }
+                        auto textureMap{std::move(m_sessionState->TextureToViewConfigurationMap)};
+                        auto destroyRenderTexture{std::move(m_sessionState->DestroyRenderTexture)};
+                        m_sessionState->ActiveViewConfigurations.clear();
+                        m_sessionState->ViewConfigurationStartViewIdx.clear();
+                        m_sessionState->TextureToViewConfigurationMap.clear();
+                        m_sessionState->ScheduleFrameCallbacks.clear();
+                        m_sessionState->CreateRenderTexture.Reset();
+                        m_sessionState->DestroyRenderTexture.Reset();
 
-                                m_sessionState->Session->RequestEndSession();
-
-                                bool shouldEndSession{};
-                                bool shouldRestartSession{};
-                                do
+                        std::exception_ptr firstError{};
+                        if (!destroyRenderTexture.IsEmpty())
+                        {
+                            for (auto& entry : textureMap)
+                            {
+                                auto& viewConfig = entry.second;
+                                for (const auto& frameBuffer : viewConfig.FrameBuffers)
                                 {
-                                    // Block and burn frames until XR successfully shuts down.
-                                    m_sessionState->Frame = m_sessionState->Session->GetNextFrame(shouldEndSession, shouldRestartSession);
+                                    const auto itJs = viewConfig.JsTextures.find(frameBuffer);
+                                    if (itJs != viewConfig.JsTextures.end() && !itJs->second.IsEmpty())
+                                    {
+                                        try
+                                        {
+                                            destroyRenderTexture.Call({itJs->second.Value()});
+                                        }
+                                        catch (const Napi::Error& error)
+                                        {
+                                            if (!firstError)
+                                            {
+                                                // Convert on the JS thread so no Napi::ObjectReference crosses to the render thread.
+                                                firstError = std::make_exception_ptr(std::runtime_error{error.Message()});
+                                            }
+                                        }
+                                        catch (...)
+                                        {
+                                            if (!firstError)
+                                            {
+                                                firstError = std::current_exception();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (firstError)
+                        {
+                            jsCleanupCompletion->complete(arcana::make_unexpected(firstError));
+                        }
+                        else
+                        {
+                            jsCleanupCompletion->complete();
+                        }
+                    };
+                    static_assert(std::is_invocable_v<const decltype(cleanupJsState)&>);
+                    runtimeScheduler(std::move(cleanupJsState));
+                    return jsCleanupTask;
+                })
+                .then(context.AfterRenderScheduler(), arcana::cancellation::none(), [this, thisRef{shared_from_this()}](const arcana::expected<void, std::exception_ptr>& jsCleanupResult) -> arcana::expected<void, std::exception_ptr> {
+                    std::exception_ptr renderError{};
+                    if (m_sessionState && m_sessionState->Session)
+                    {
+                        assert(m_sessionState->Frame == nullptr);
+                        try
+                        {
+                            m_sessionState->Session->RequestEndSession();
+
+                            bool shouldEndSession{};
+                            bool shouldRestartSession{};
+                            do
+                            {
+                                // Block and burn frames until XR successfully shuts down.
+                                m_sessionState->Frame = m_sessionState->Session->GetNextFrame(shouldEndSession, shouldRestartSession);
+                                if (m_sessionState->Frame)
+                                {
                                     m_sessionState->Frame->Render();
                                     m_sessionState->Frame.reset();
                                 }
-                                while (!shouldEndSession);
+                            }
+                            while (!shouldEndSession);
+                        }
+                        catch (...)
+                        {
+                            renderError = std::current_exception();
+                        }
 
-                                m_sessionState.reset();
-                                m_beginTask.reset();
-                                NotifySessionStateChanged(false);
-                            })
-                            .then(arcana::inline_scheduler, arcana::cancellation::none(), [endCompletion](const arcana::expected<void, std::exception_ptr>& result) mutable {
-                                endCompletion.complete(result);
-                            });
+                        m_sessionState->Frame.reset();
+                        m_sessionState->Session.reset();
+                    }
+
+                    try
+                    {
+                        NotifySessionStateChanged(false);
+                    }
+                    catch (...)
+                    {
+                        if (!renderError)
+                        {
+                            renderError = std::current_exception();
+                        }
+                    }
+
+                    if (jsCleanupResult.has_error())
+                    {
+                        return jsCleanupResult;
+                    }
+                    if (renderError)
+                    {
+                        return arcana::make_unexpected(renderError);
+                    }
+                    return arcana::expected<void, std::exception_ptr>::make_valid();
+                })
+                .then(arcana::inline_scheduler, arcana::cancellation::none(), [runtimeScheduler{m_runtimeScheduler}, this, thisRef{shared_from_this()}, endCompletion](arcana::expected<void, std::exception_ptr> result) mutable {
+                    auto completion = std::make_shared<arcana::task_completion_source<void, std::exception_ptr>>(std::move(endCompletion));
+                    auto finishEnd = [this, thisRef{std::move(thisRef)}, completion{std::move(completion)}, result{std::move(result)}]() {
+                        m_sessionState.reset();
+                        m_beginTask.reset();
+                        m_sessionEnding = false;
+                        m_endTask = arcana::task_from_result<std::exception_ptr>();
+                        completion->complete(result);
+                    };
+                    static_assert(std::is_invocable_v<const decltype(finishEnd)&>);
+                    runtimeScheduler(std::move(finishEnd));
+                });
 
             return m_endTask;
         }
 
         void NativeXr::Impl::ScheduleFrame(std::function<void(const std::shared_ptr<const xr::System::Session::Frame>&)>&& callback)
         {
-            if (m_sessionState->FrameScheduled)
+            if (!m_sessionState || m_sessionEnding || m_sessionState->FrameScheduled)
             {
                 return;
             }
@@ -179,6 +335,7 @@ namespace Babylon
             // reason requestAnimationFrame is being called twice when starting XR.
             m_sessionState->ScheduleFrameCallbacks.emplace_back(callback);
 
+            m_sessionState->PreviousFrameTask = std::move(m_sessionState->FrameTask);
             m_sessionState->FrameTask = arcana::make_task(m_sessionState->GraphicsContext.FrameStartScheduler(), m_sessionState->CancellationSource, [this, thisRef{shared_from_this()}] {
                 BeginFrame();
 
@@ -222,24 +379,57 @@ namespace Babylon
 
             arcana::trace_region beginFrameRegion{"NativeXR::BeginFrame"};
 
+            auto& graphicsContext = m_sessionState->GraphicsContext;
             bool shouldEndSession{};
             bool shouldRestartSession{};
-            m_sessionState->Frame = m_sessionState->Session->GetNextFrame(shouldEndSession, shouldRestartSession, [this](void* texturePointer) {
-                return arcana::make_task(m_runtimeScheduler, arcana::cancellation::none(), [this, texturePointer]() {
+            m_sessionState->Frame = m_sessionState->Session->GetNextFrame(shouldEndSession, shouldRestartSession, [this, thisRef{shared_from_this()}, &graphicsContext](void* texturePointer) {
+                return arcana::make_task(m_runtimeScheduler, arcana::cancellation::none(), [this, texturePointer, thisRef]() -> arcana::expected<void, std::exception_ptr> {
+                    if (!m_sessionState)
+                    {
+                        return arcana::expected<void, std::exception_ptr>::make_valid();
+                    }
                     const auto itViewConfig{m_sessionState->TextureToViewConfigurationMap.find(texturePointer)};
                     if (itViewConfig != m_sessionState->TextureToViewConfigurationMap.end())
                     {
-                        auto& viewConfig = itViewConfig->second;
-                        auto& frameBuffers = viewConfig.FrameBuffers;
-                        for (const auto& frameBuffer : frameBuffers)
+                        auto viewConfig{std::move(itViewConfig->second)};
+                        m_sessionState->TextureToViewConfigurationMap.erase(itViewConfig);
+                        if (!m_sessionState->DestroyRenderTexture.IsEmpty())
                         {
-                            auto& jsTexture = viewConfig.JsTextures[frameBuffer];
-                            m_sessionState->DestroyRenderTexture.Call({jsTexture.Value()});
+                            std::exception_ptr firstError{};
+                            for (const auto& frameBuffer : viewConfig.FrameBuffers)
+                            {
+                                const auto itJs{viewConfig.JsTextures.find(frameBuffer)};
+                                if (itJs != viewConfig.JsTextures.end() && !itJs->second.IsEmpty())
+                                {
+                                    try
+                                    {
+                                        m_sessionState->DestroyRenderTexture.Call({itJs->second.Value()});
+                                    }
+                                    catch (const Napi::Error& error)
+                                    {
+                                        if (!firstError)
+                                        {
+                                            // Convert on the JS thread so no Napi::ObjectReference crosses to the render thread.
+                                            firstError = std::make_exception_ptr(std::runtime_error{error.Message()});
+                                        }
+                                    }
+                                    catch (...)
+                                    {
+                                        if (!firstError)
+                                        {
+                                            firstError = std::current_exception();
+                                        }
+                                    }
+                                }
+                            }
+                            if (firstError)
+                            {
+                                return arcana::make_unexpected(firstError);
+                            }
                         }
-
-                        m_sessionState->TextureToViewConfigurationMap.erase(texturePointer);
                     }
-                }).then(m_sessionState->GraphicsContext.AfterRenderScheduler(), arcana::cancellation::none(), [] {}); // Ensure continuations run on the render thread if they use inline_scheduler.
+                    return arcana::expected<void, std::exception_ptr>::make_valid();
+                }).then(graphicsContext.AfterRenderScheduler(), arcana::cancellation::none(), [] {}); // Ensure continuations run on the render thread if they use inline_scheduler.
             });
 
             // Ending a session outside of calls to EndSessionAsync() is currently not supported.
@@ -319,7 +509,7 @@ namespace Babylon
                             auto publishFrameBuffers = [this, thisRef{std::move(thisRef)}, sessionEnded{std::move(sessionEnded)}, colorTexture, depthTexture, colorTextureFormat, requiresAppClear, &viewConfig, result{std::move(result)}]() {
                                 try
                                 {
-                                    if (sessionEnded->load())
+                                    if (sessionEnded->load() || !m_sessionState || m_sessionState->CancellationSource.cancelled())
                                     {
                                         return;
                                     }
