@@ -5,6 +5,10 @@
 
 #include <libplatform/libplatform.h>
 
+#ifdef __ANDROID__
+#include "AndroidV8WorkerPool.h"
+#endif
+
 #ifdef ENABLE_V8_INSPECTOR
 #include <V8InspectorAgent.h>
 #endif
@@ -69,7 +73,12 @@ namespace Babylon
             {
                 v8::V8::InitializeICUDefaultLocation(executablePath);
                 v8::V8::InitializeExternalStartupData(executablePath);
-                m_platform = std::make_unique<Internal::V8Platform>(v8::platform::NewDefaultPlatform());
+#ifdef __ANDROID__
+                auto platform = Internal::CreateAndroidV8WorkerPool([] { return v8::platform::NewDefaultPlatform(); });
+#else
+                auto platform = v8::platform::NewDefaultPlatform();
+#endif
+                m_platform = std::make_unique<Internal::V8Platform>(std::move(platform));
                 v8::V8::InitializePlatform(m_platform.get());
                 v8::V8::Initialize();
             }
