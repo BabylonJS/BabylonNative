@@ -57,6 +57,340 @@ TEST(NodeApi, ObjectDeleteReturnsResultAndRemovesProperty)
     EXPECT_TRUE(passed[9]);
 }
 
+TEST(NodeApi, ArrayBufferDetachContract)
+{
+    Babylon::AppRuntime runtime{};
+
+    struct Observed
+    {
+        bool emptyLiveNotDetached{};
+        bool liveNotDetached{};
+        size_t lengthBefore{};
+        bool detached{};
+        std::string errorCode;
+        bool isDetachedAfter{};
+        size_t lengthAfter{};
+        bool hasDataAfter{};
+        bool noPendingException{};
+        bool jsViewConsistent{};
+        bool bytesIntactAndUsable{};
+    };
+    std::promise<Observed> result;
+
+    runtime.Dispatch([&result](Napi::Env env) {
+        Observed observed{};
+
+        // A live zero-length ArrayBuffer must never report as detached.
+        Napi::ArrayBuffer empty{Napi::ArrayBuffer::New(env, 0)};
+        observed.emptyLiveNotDetached = empty.ByteLength() == 0 && !empty.IsDetached();
+
+        Napi::ArrayBuffer buffer{Napi::ArrayBuffer::New(env, 16)};
+        env.Global().Set("ab", buffer);
+        Napi::Eval(env, R"(
+            var view = new Uint8Array(ab);
+            for (var i = 0; i < view.length; ++i) {
+                view[i] = i + 1;
+            }
+        )",
+            "");
+
+        // Query ByteLength before Detach without calling Data() first so engines that
+        // pin backing stores on pointer access still detach cleanly.
+        observed.lengthBefore = buffer.ByteLength();
+        observed.liveNotDetached = !buffer.IsDetached();
+
+        try
+        {
+            buffer.Detach();
+            observed.detached = true;
+            observed.isDetachedAfter = buffer.IsDetached();
+            observed.lengthAfter = buffer.ByteLength();
+            observed.hasDataAfter = buffer.Data() != nullptr;
+            observed.noPendingException = !env.IsExceptionPending();
+            observed.jsViewConsistent = Napi::Eval(env, "ab.byteLength === 0 && view.byteLength === 0", "").As<Napi::Boolean>().Value();
+            observed.bytesIntactAndUsable = true;
+        }
+        catch (const Napi::Error& error)
+        {
+            observed.detached = false;
+            Napi::Value codeValue{error.Get("code")};
+            if (codeValue.IsString())
+            {
+                observed.errorCode = codeValue.As<Napi::String>().Utf8Value();
+            }
+            observed.isDetachedAfter = buffer.IsDetached();
+            observed.lengthAfter = buffer.ByteLength();
+            const auto* bytes{static_cast<const uint8_t*>(buffer.Data())};
+            observed.hasDataAfter = bytes != nullptr;
+            observed.noPendingException = !env.IsExceptionPending();
+
+            bool intact{bytes != nullptr && observed.lengthAfter == 16};
+            if (intact)
+            {
+                for (size_t i = 0; i < 16; ++i)
+                {
+                    if (bytes[i] != static_cast<uint8_t>(i + 1))
+                    {
+                        intact = false;
+                        break;
+                    }
+                }
+            }
+            const bool jsUsable{Napi::Eval(env, R"(
+                (function () {
+                    if (ab.byteLength !== 16 || view.byteLength !== 16) return false;
+                    for (var i = 0; i < 16; ++i) {
+                        if (view[i] !== i + 1) return false;
+                    }
+                    view[0] = 90;
+                    return view[0] === 90;
+                })()
+            )",
+                "")
+                    .As<Napi::Boolean>()
+                    .Value()};
+            observed.jsViewConsistent = jsUsable;
+            observed.bytesIntactAndUsable = intact && jsUsable && bytes != nullptr && bytes[0] == 90;
+        }
+
+        result.set_value(std::move(observed));
+    });
+
+    const Observed observed{result.get_future().get()};
+    EXPECT_TRUE(observed.emptyLiveNotDetached);
+    EXPECT_EQ(observed.lengthBefore, 16u);
+    EXPECT_TRUE(observed.liveNotDetached);
+    EXPECT_TRUE(observed.noPendingException);
+    EXPECT_TRUE(observed.jsViewConsistent);
+    if (observed.detached)
+    {
+        EXPECT_TRUE(observed.isDetachedAfter);
+        EXPECT_EQ(observed.lengthAfter, 0u);
+        EXPECT_FALSE(observed.hasDataAfter);
+    }
+    else
+    {
+        EXPECT_EQ(observed.errorCode, "ENOTSUP");
+        EXPECT_FALSE(observed.isDetachedAfter);
+        EXPECT_EQ(observed.lengthAfter, 16u);
+        EXPECT_TRUE(observed.hasDataAfter);
+        EXPECT_TRUE(observed.bytesIntactAndUsable);
+    }
+}
+
+#if !defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+static_assert(NAPI_VERSION == 5, "ArrayBuffer detach must be available with NAPI_VERSION 5");
+
+TEST(NodeApi, ArrayBufferDetachCApiEdgeCases)
+{
+    Babylon::AppRuntime runtime{};
+
+    struct Observed
+    {
+        bool nullArgsRejected{};
+        bool nonBuffersReportFalseAndRejectDetach{};
+        bool lastErrorMessagePresent{};
+        bool patchedIntrinsicsIgnored{};
+        bool liveZeroLengthNotDetached{};
+        bool noPendingException{};
+        bool supported{};
+        std::string errorCode;
+        bool detachedAfter{};
+        size_t lengthAfter{};
+        bool hasDataAfter{};
+        bool bytesUsableAfterUnsupported{};
+    };
+    std::promise<Observed> result;
+
+    runtime.Dispatch([&result](Napi::Env env) {
+        napi_env nenv{env};
+        Observed observed{};
+
+        napi_value buffer{};
+        void* initialData{};
+        if (napi_create_arraybuffer(nenv, 16, &initialData, &buffer) != napi_ok)
+        {
+            result.set_value(observed);
+            return;
+        }
+
+        bool detached{true};
+        observed.nullArgsRejected =
+            napi_detach_arraybuffer(nenv, nullptr) == napi_invalid_arg &&
+            napi_is_detached_arraybuffer(nenv, nullptr, &detached) == napi_invalid_arg &&
+            napi_is_detached_arraybuffer(nenv, buffer, nullptr) == napi_invalid_arg;
+
+        observed.nonBuffersReportFalseAndRejectDetach = true;
+        observed.lastErrorMessagePresent = true;
+        for (const char* source : {"undefined", "null", "2", "'foo'", "({})", "new Uint8Array(8)"})
+        {
+            napi_value value{Napi::Eval(env, source, "")};
+            detached = true;
+            const napi_status queryStatus{napi_is_detached_arraybuffer(nenv, value, &detached)};
+            const napi_status detachStatus{napi_detach_arraybuffer(nenv, value)};
+            const napi_extended_error_info* errorInfo{nullptr};
+            const napi_status infoStatus{napi_get_last_error_info(nenv, &errorInfo)};
+            const bool infoValid{
+                infoStatus == napi_ok && errorInfo != nullptr &&
+                errorInfo->error_code == napi_arraybuffer_expected && errorInfo->error_message != nullptr};
+            bool pending{true};
+            napi_is_exception_pending(nenv, &pending);
+            if (queryStatus != napi_ok || detached || detachStatus != napi_arraybuffer_expected || pending)
+            {
+                observed.nonBuffersReportFalseAndRejectDetach = false;
+            }
+            if (!infoValid)
+            {
+                observed.lastErrorMessagePresent = false;
+            }
+        }
+
+        // Monkey-patch ArrayBuffer.prototype methods/getters after attach and ensure
+        // the C API uses the captured intrinsics rather than live properties.
+        auto restore{Napi::Eval(env, R"(
+            (function () {
+                var origTransfer = ArrayBuffer.prototype.transfer;
+                var origSlice = ArrayBuffer.prototype.slice;
+                var origDetachedDesc = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'detached');
+                ArrayBuffer.prototype.transfer = function () { throw new Error('patched transfer'); };
+                ArrayBuffer.prototype.slice = function () { throw new Error('patched slice'); };
+                Object.defineProperty(ArrayBuffer.prototype, 'detached', {
+                    get: function () { return true; },
+                    configurable: true
+                });
+                return function () {
+                    if (origTransfer === undefined) {
+                        delete ArrayBuffer.prototype.transfer;
+                    } else {
+                        ArrayBuffer.prototype.transfer = origTransfer;
+                    }
+                    ArrayBuffer.prototype.slice = origSlice;
+                    if (origDetachedDesc === undefined) {
+                        delete ArrayBuffer.prototype.detached;
+                    } else {
+                        Object.defineProperty(ArrayBuffer.prototype, 'detached', origDetachedDesc);
+                    }
+                };
+            })()
+        )",
+            "")
+                .As<Napi::Function>()};
+
+        napi_value jsBuffer{Napi::Eval(env, R"(
+            var __detachTestBuffer = new ArrayBuffer(16);
+            var __detachTestView = new Uint8Array(__detachTestBuffer);
+            for (var i = 0; i < 16; ++i) __detachTestView[i] = i + 10;
+            Object.defineProperty(__detachTestBuffer, 'detached', {value: true, configurable: true});
+            __detachTestBuffer.transfer = function () { throw new Error('own transfer'); };
+            __detachTestBuffer.slice = function () { throw new Error('own slice'); };
+            __detachTestBuffer;
+        )",
+            "")};
+        napi_value emptyJsBuffer{Napi::Eval(env, "new ArrayBuffer(0)", "")};
+
+        bool beforeDetached{true};
+        bool emptyDetached{true};
+        const bool queriedLive{
+            napi_is_detached_arraybuffer(nenv, jsBuffer, &beforeDetached) == napi_ok && !beforeDetached};
+        const bool queriedEmpty{
+            napi_is_detached_arraybuffer(nenv, emptyJsBuffer, &emptyDetached) == napi_ok && !emptyDetached};
+        observed.patchedIntrinsicsIgnored = queriedLive;
+        observed.liveZeroLengthNotDetached = queriedEmpty;
+
+        const napi_status detachStatus{napi_detach_arraybuffer(nenv, jsBuffer)};
+        if (detachStatus == napi_ok)
+        {
+            observed.supported = true;
+            napi_is_detached_arraybuffer(nenv, jsBuffer, &observed.detachedAfter);
+            void* data{&observed};
+            size_t length{99};
+            napi_get_arraybuffer_info(nenv, jsBuffer, &data, &length);
+            observed.hasDataAfter = data != nullptr;
+            observed.lengthAfter = length;
+            observed.bytesUsableAfterUnsupported = true;
+        }
+        else if (detachStatus == napi_pending_exception)
+        {
+            observed.supported = false;
+            napi_value pending{nullptr};
+            napi_get_and_clear_last_exception(nenv, &pending);
+            if (pending != nullptr)
+            {
+                napi_value code{nullptr};
+                if (napi_get_named_property(nenv, pending, "code", &code) == napi_ok)
+                {
+                    char codeBuf[32]{};
+                    size_t written{0};
+                    if (napi_get_value_string_utf8(nenv, code, codeBuf, sizeof(codeBuf), &written) == napi_ok)
+                    {
+                        observed.errorCode.assign(codeBuf, written);
+                    }
+                }
+            }
+            napi_is_detached_arraybuffer(nenv, jsBuffer, &observed.detachedAfter);
+            void* data{nullptr};
+            size_t length{0};
+            napi_get_arraybuffer_info(nenv, jsBuffer, &data, &length);
+            observed.hasDataAfter = data != nullptr;
+            observed.lengthAfter = length;
+            bool intact{data != nullptr && length == 16};
+            if (intact)
+            {
+                const auto* bytes{static_cast<const uint8_t*>(data)};
+                for (size_t i = 0; i < 16; ++i)
+                {
+                    if (bytes[i] != static_cast<uint8_t>(i + 10))
+                    {
+                        intact = false;
+                        break;
+                    }
+                }
+            }
+            const bool jsStillUsable{Napi::Eval(env, R"(
+                (function () {
+                    if (__detachTestBuffer.byteLength !== 16 || __detachTestView.byteLength !== 16) return false;
+                    __detachTestView[3] = 77;
+                    return __detachTestView[3] === 77;
+                })()
+            )",
+                "")
+                    .As<Napi::Boolean>()
+                    .Value()};
+            observed.bytesUsableAfterUnsupported =
+                intact && jsStillUsable && data != nullptr && static_cast<const uint8_t*>(data)[3] == 77;
+        }
+
+        bool pendingAfter{true};
+        napi_is_exception_pending(nenv, &pendingAfter);
+        observed.noPendingException = !pendingAfter;
+
+        restore.Call({});
+        result.set_value(std::move(observed));
+    });
+
+    const Observed observed{result.get_future().get()};
+    EXPECT_TRUE(observed.nullArgsRejected);
+    EXPECT_TRUE(observed.nonBuffersReportFalseAndRejectDetach);
+    EXPECT_TRUE(observed.lastErrorMessagePresent);
+    EXPECT_TRUE(observed.patchedIntrinsicsIgnored);
+    EXPECT_TRUE(observed.liveZeroLengthNotDetached);
+    EXPECT_TRUE(observed.noPendingException);
+    if (observed.supported)
+    {
+        EXPECT_TRUE(observed.detachedAfter);
+        EXPECT_EQ(observed.lengthAfter, 0u);
+        EXPECT_FALSE(observed.hasDataAfter);
+    }
+    else
+    {
+        EXPECT_EQ(observed.errorCode, "ENOTSUP");
+        EXPECT_FALSE(observed.detachedAfter);
+        EXPECT_EQ(observed.lengthAfter, 16u);
+        EXPECT_TRUE(observed.hasDataAfter);
+        EXPECT_TRUE(observed.bytesUsableAfterUnsupported);
+    }
+}
+#endif
 #if defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
 TEST(NodeApi, ThrownHostErrorClearsPendingException)
 {
@@ -897,5 +1231,69 @@ TEST(NodeApi, UnwrapRejectsObjectsThatWereNeverWrapped)
     });
 
     EXPECT_EQ(failures.get_future().get(), "");
+}
+#endif
+
+// napi_define_properties defines own properties, like Object.defineProperty with a descriptor that
+// has only the requested fields (ECMA-262 ToPropertyDescriptor reads them through the prototype
+// chain). Accessors that script puts on Object.prototype must neither intercept the definition nor
+// add fields to it. The JSI Node-API shim does not expose C napi_define_properties, so this test
+// builds only on the C Node-API engines.
+#if !defined(JSRUNTIMEHOST_NAPI_ENGINE_JSI)
+TEST(NodeApi, DefinePropertiesIgnoresObjectPrototypeAccessors)
+{
+    Babylon::AppRuntime runtime{};
+    std::promise<void> done;
+    struct
+    {
+        napi_status status{napi_generic_failure};
+        int32_t value{0};
+        int32_t inheritedCalls{-1};
+    } observed;
+
+    runtime.Dispatch([&done, &observed](Napi::Env env) {
+        Napi::Eval(env, R"(
+            // A global var rather than globalThis, which the in-box Chakra lacks.
+            var __inheritedCalls = 0;
+            for (const name of ["value", "get", "set", "writable", "enumerable", "configurable"]) {
+                // A null-prototype descriptor, so the accessors defined so far are not read back.
+                const descriptor = Object.create(null);
+                descriptor.configurable = true;
+                descriptor.get = function () { ++__inheritedCalls; return undefined; };
+                descriptor.set = function (_) { ++__inheritedCalls; };
+                Object.defineProperty(Object.prototype, name, descriptor);
+            }
+        )",
+            "");
+
+        napi_env nenv{env};
+        napi_value object{nullptr};
+        napi_value value{nullptr};
+        napi_create_object(nenv, &object);
+        napi_create_int32(nenv, 42, &value);
+        napi_property_descriptor descriptor{"answer", nullptr, nullptr, nullptr, nullptr, value, napi_default, nullptr};
+        observed.status = napi_define_properties(nenv, object, 1, &descriptor);
+        if (observed.status != napi_ok)
+        {
+            napi_value pending{nullptr};
+            napi_get_and_clear_last_exception(nenv, &pending);
+        }
+
+        napi_value answer{nullptr};
+        napi_get_named_property(nenv, object, "answer", &answer);
+        napi_get_value_int32(nenv, answer, &observed.value);
+        napi_value calls{nullptr};
+        napi_value global{nullptr};
+        napi_get_global(nenv, &global);
+        napi_get_named_property(nenv, global, "__inheritedCalls", &calls);
+        napi_get_value_int32(nenv, calls, &observed.inheritedCalls);
+
+        done.set_value();
+    });
+
+    done.get_future().get();
+    EXPECT_EQ(napi_ok, observed.status);
+    EXPECT_EQ(42, observed.value);
+    EXPECT_EQ(0, observed.inheritedCalls);
 }
 #endif

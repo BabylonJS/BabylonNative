@@ -11,6 +11,7 @@ set(JSR_NODE_API_NATIVE_TEST_DIRS
     7_factory_wrap
     8_passing_wrapped
     test_array
+    test_arraybuffer_detach
     test_constructor
     test_conversions
     test_dataview

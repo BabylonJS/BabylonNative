@@ -9,12 +9,13 @@
 
 namespace
 {
-    std::array<napi_ref*, 6> CachedReferences(napi_env env)
+    std::array<napi_ref*, 7> CachedReferences(napi_env env)
     {
         auto& intrinsics{env->property_name_intrinsics};
         return {&intrinsics.object_constructor, &intrinsics.own_names,
                 &intrinsics.own_descriptor, &intrinsics.prototype,
-                &env->has_own_property_reference, &env->wrap_symbol_reference};
+                &env->has_own_property_reference, &env->arraybuffer_slice_reference,
+                &env->wrap_symbol_reference};
     }
 
     void ThrowIfFailed(JsErrorCode errorCode)
@@ -57,6 +58,37 @@ namespace Napi
             JsValueRef global;
             ThrowIfFailed(JsGetGlobalObject(&global));
             JsPropertyIdRef propertyId;
+
+            // The Windows 10 Chakra predates ES2020 and has no `globalThis`; scripts written against
+            // browsers (and the polyfills in this repo) reference it. Define it as a plain, writable,
+            // configurable property of the global object, exactly as the spec describes.
+            ThrowIfFailed(JsGetPropertyIdFromName(L"globalThis", &propertyId));
+            JsValueRef existingGlobalThis;
+            ThrowIfFailed(JsGetProperty(global, propertyId, &existingGlobalThis));
+            JsValueType existingType;
+            ThrowIfFailed(JsGetValueType(existingGlobalThis, &existingType));
+            if (existingType == JsUndefined)
+            {
+                // { value: globalThis, writable: true, enumerable: false, configurable: true } -- the
+                // spec's own data property; plain assignment would make it enumerable.
+                JsValueRef descriptor;
+                ThrowIfFailed(JsCreateObject(&descriptor));
+                JsValueRef trueValue;
+                ThrowIfFailed(JsGetTrueValue(&trueValue));
+                JsValueRef falseValue;
+                ThrowIfFailed(JsGetFalseValue(&falseValue));
+                JsPropertyIdRef descriptorPropertyId;
+                ThrowIfFailed(JsGetPropertyIdFromName(L"value", &descriptorPropertyId));
+                ThrowIfFailed(JsSetProperty(descriptor, descriptorPropertyId, global, true));
+                ThrowIfFailed(JsGetPropertyIdFromName(L"writable", &descriptorPropertyId));
+                ThrowIfFailed(JsSetProperty(descriptor, descriptorPropertyId, trueValue, true));
+                ThrowIfFailed(JsGetPropertyIdFromName(L"enumerable", &descriptorPropertyId));
+                ThrowIfFailed(JsSetProperty(descriptor, descriptorPropertyId, falseValue, true));
+                ThrowIfFailed(JsGetPropertyIdFromName(L"configurable", &descriptorPropertyId));
+                ThrowIfFailed(JsSetProperty(descriptor, descriptorPropertyId, trueValue, true));
+                bool defined;
+                ThrowIfFailed(JsDefineProperty(global, propertyId, descriptor, &defined));
+            }
             ThrowIfFailed(JsGetPropertyIdFromName(L"Object", &propertyId));
             JsValueRef object;
             ThrowIfFailed(JsGetProperty(global, propertyId, &object));
@@ -67,6 +99,18 @@ namespace Napi
             if (napi_create_reference(env_ptr.get(), reinterpret_cast<napi_value>(env_ptr->has_own_property_function), 1, &env_ptr->has_own_property_reference) != napi_ok)
             {
                 throw std::runtime_error{"Napi::Attach: failed to retain hasOwnProperty"};
+            }
+            JsValueRef arrayBuffer;
+            ThrowIfFailed(JsGetPropertyIdFromName(L"ArrayBuffer", &propertyId));
+            ThrowIfFailed(JsGetProperty(global, propertyId, &arrayBuffer));
+            JsValueRef arrayBufferPrototype;
+            ThrowIfFailed(JsGetPropertyIdFromName(L"prototype", &propertyId));
+            ThrowIfFailed(JsGetProperty(arrayBuffer, propertyId, &arrayBufferPrototype));
+            ThrowIfFailed(JsGetPropertyIdFromName(L"slice", &propertyId));
+            ThrowIfFailed(JsGetProperty(arrayBufferPrototype, propertyId, &env_ptr->arraybuffer_slice_function));
+            if (napi_create_reference(env_ptr.get(), reinterpret_cast<napi_value>(env_ptr->arraybuffer_slice_function), 1, &env_ptr->arraybuffer_slice_reference) != napi_ok)
+            {
+                throw std::runtime_error{"Napi::Attach: failed to retain ArrayBuffer.prototype.slice"};
             }
             if (napi_shared::CapturePropertyNameIntrinsics(env_ptr.get(), env_ptr->property_name_intrinsics) != napi_ok)
             {

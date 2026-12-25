@@ -1,9 +1,8 @@
 #include "JsRuntime.h"
 #include "Babylon/DebugTrace.h"
 
-#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
 #include <mutex>
-#endif
+#include <utility>
 
 namespace Babylon
 {
@@ -42,10 +41,10 @@ namespace Babylon
 
     namespace
     {
-        void OnDispatchDropped([[maybe_unused]] std::function<void BABYLON_API(Napi::Env)>& function)
+        void OnDispatchDropped(std::function<void BABYLON_API(Napi::Env)>& function)
         {
-#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
             function = nullptr;
+#ifdef JSRUNTIMEHOST_JSRUNTIME_TEST_HOOKS
             Internal::InvokeDroppedDispatchTestHook();
 #endif
         }
@@ -61,6 +60,8 @@ namespace Babylon
         void Dispatch(std::function<void BABYLON_API(Napi::Env)> function)
         {
             {
+                // Keep the host enqueue and Shutdown mutually exclusive: copying the dispatch
+                // function out of the lock would allow it to run after the host is gone.
                 std::scoped_lock lock{Mutex};
                 if (DispatchFunction)
                 {
@@ -86,8 +87,11 @@ namespace Babylon
         void Shutdown()
         {
             DispatchFunctionT dispatchFunction{};
-            std::scoped_lock lock{Mutex};
-            std::swap(dispatchFunction, DispatchFunction);
+            {
+                std::scoped_lock lock{Mutex};
+                std::swap(dispatchFunction, DispatchFunction);
+            }
+            // Captured objects may dispatch from their destructors. Release them unlocked.
         }
 
         DispatchFunctionT DispatchFunction;
@@ -121,7 +125,15 @@ namespace Babylon
 
     JsRuntime::~JsRuntime()
     {
-        m_state->Shutdown();
+        Close(m_state);
+    }
+
+    void JsRuntime::Close(const std::shared_ptr<InternalState>& state)
+    {
+        if (state)
+        {
+            state->Shutdown();
+        }
     }
 
     JsRuntime& BABYLON_API JsRuntime::CreateForJavaScript(Napi::Env env, DispatchFunctionT dispatchFunction)
@@ -139,7 +151,7 @@ namespace Babylon
                     .Data();
     }
 
-    void JsRuntime::Dispatch(std::function<void BABYLON_API (Napi::Env)> function)
+    void JsRuntime::Dispatch(std::function<void BABYLON_API(Napi::Env)> function)
     {
         m_state->Dispatch(std::move(function));
     }
