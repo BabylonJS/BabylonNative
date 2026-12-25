@@ -21,6 +21,9 @@ def cmakeArguments = [
 if (project.hasProperty("importHostCompilers")) {
     cmakeArguments.add("-DIMPORT_HOST_COMPILERS=${project.property('importHostCompilers')}")
 }
+if (project.hasProperty("napiAndroidV8IntlRoot")) {
+    cmakeArguments.add("-DNAPI_ANDROID_V8_INTL_ROOT=${project.property('napiAndroidV8IntlRoot')}")
+}
 
 android {
     namespace 'com.jsruntimehost.unittests'
