@@ -53,6 +53,9 @@ if(ANDROID)
         log
         EGL
         GLESv3)
+    if(EXISTS "${INSTALL_LIBS_DIR}/${CMAKE_STATIC_LIBRARY_PREFIX}Compression${CMAKE_STATIC_LIBRARY_SUFFIX}")
+        target_link_libraries(TestInstallEmbedding PRIVATE z)
+    endif()
     return()
 endif()
 
