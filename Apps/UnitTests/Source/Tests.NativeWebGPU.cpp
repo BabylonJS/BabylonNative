@@ -191,3 +191,103 @@ TEST(NativeWebGPU, UncapturedGpuErrorsAreCounted)
         }
     )JS");
 }
+
+// HTML Standard (ImageBitmap / HTMLCanvasElement / OffscreenCanvas / HTMLImageElement prototypes,
+// ImageBitmap.close(), createImageBitmap flipY/ImageData, ownerDocument/defaultView, CSSOM matchMedia)
+// WPT html/canvas/element/manual/imagebitmap/ & css/cssom-view/matchMedia.html
+TEST(NativeWebGPU, ExternalImageAndCanvasPrototypesImageBitmapCloseAndWindowHooks)
+{
+    RunWebGPUTest(R"JS(
+        "use strict";
+        // Prototype / instanceof checks required by WebGPU engines (e.g. PlayCanvas WebgpuTexture.isExternalImage).
+        const renderCanvas = document.getElementById("renderCanvas");
+        const createdCanvas = document.createElement("canvas");
+        const offscreen = new OffscreenCanvas(4, 4);
+        const img = new Image();
+
+        if (typeof HTMLCanvasElement !== "function" || !(renderCanvas instanceof HTMLCanvasElement) || !(createdCanvas instanceof HTMLCanvasElement)) {
+            throw new Error("Expected HTML canvases to be instances of HTMLCanvasElement");
+        }
+        if (!(offscreen instanceof OffscreenCanvas) || (offscreen instanceof HTMLCanvasElement)) {
+            throw new Error("Expected OffscreenCanvas instance to inherit from OffscreenCanvas.prototype only");
+        }
+        if (!(img instanceof Image) || !(img instanceof HTMLImageElement)) {
+            throw new Error("Expected new Image() to be instanceof Image and HTMLImageElement");
+        }
+        if (renderCanvas.ownerDocument !== document || createdCanvas.ownerDocument !== document) {
+            throw new Error("Expected canvas.ownerDocument === document");
+        }
+        if (document.defaultView !== globalThis || typeof document.baseURI !== "string" || document.baseURI.length === 0) {
+            throw new Error("Expected document.defaultView === globalThis and non-empty document.baseURI");
+        }
+
+        // CSSOM View matchMedia shim.
+        const mql = matchMedia("(dynamic-range: high)");
+        if (!mql || mql.media !== "(dynamic-range: high)" || mql.matches !== false ||
+            typeof mql.addEventListener !== "function" || typeof mql.removeEventListener !== "function") {
+            throw new Error("Unexpected matchMedia() result");
+        }
+
+        // ImageBitmap constructor is non-constructible directly per HTML §8.8.
+        let threwCtor = false;
+        try {
+            new ImageBitmap();
+        } catch (e) {
+            threwCtor = e instanceof TypeError;
+        }
+        if (!threwCtor) {
+            throw new Error("Expected direct new ImageBitmap() to throw TypeError");
+        }
+
+        // createImageBitmap from ImageData with flipY, upload to WebGPU, then close() releases pixels.
+        const imageData = {
+            width: 1,
+            height: 2,
+            data: new Uint8ClampedArray([
+                255, 0, 0, 255,   // top row: red
+                0, 255, 0, 255,   // bottom row: green
+            ]),
+        };
+        const bmp = await createImageBitmap(imageData, { imageOrientation: "flipY" });
+        if (!(bmp instanceof ImageBitmap) || bmp.width !== 1 || bmp.height !== 2) {
+            throw new Error("Expected createImageBitmap(ImageData) to resolve to an ImageBitmap instance");
+        }
+        const flippedBytes = new Uint8Array(bmp.__pixels);
+        if (flippedBytes[0] !== 0 || flippedBytes[1] !== 255 || flippedBytes[4] !== 255 || flippedBytes[5] !== 0) {
+            throw new Error("Expected imageOrientation: 'flipY' to flip top and bottom rows");
+        }
+
+        const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+        const tex = device.createTexture({
+            size: [1, 2, 1],
+            format: "rgba8unorm",
+            usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+        });
+        device.queue.copyExternalImageToTexture({ source: bmp }, { texture: tex }, [1, 2, 1]);
+
+        // close() must zero dimensions and drop __pixels, and subsequent use must throw InvalidStateError.
+        bmp.close();
+        if (bmp.width !== 0 || bmp.height !== 0 || bmp.__pixels !== null) {
+            throw new Error("Expected ImageBitmap.close() to release __pixels and reset dimensions to 0");
+        }
+        let threwCopyClosed = false;
+        try {
+            device.queue.copyExternalImageToTexture({ source: bmp }, { texture: tex }, [1, 2, 1]);
+        } catch (e) {
+            threwCopyClosed = e && e.name === "InvalidStateError";
+        }
+        if (!threwCopyClosed) {
+            throw new Error("Expected copyExternalImageToTexture with a closed ImageBitmap to throw InvalidStateError");
+        }
+        let threwCreateFromClosed = false;
+        try {
+            await createImageBitmap(bmp);
+        } catch (e) {
+            threwCreateFromClosed = e && e.name === "InvalidStateError";
+        }
+        if (!threwCreateFromClosed) {
+            throw new Error("Expected createImageBitmap(closedBitmap) to reject with InvalidStateError");
+        }
+        tex.destroy();
+    )JS");
+}
