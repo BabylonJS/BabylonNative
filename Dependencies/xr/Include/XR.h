@@ -178,6 +178,21 @@ namespace xr
         Undefined
     };
 
+    // WebXR feature descriptors (https://immersive-web.github.io/webxr/#feature-descriptor) that a backend can report
+    // from System::GetSupportedFeatures.
+    struct FeatureDescriptor
+    {
+        static constexpr auto VIEWER{"viewer"};
+        static constexpr auto UNBOUNDED{"unbounded"};
+        static constexpr auto ANCHORS{"anchors"};
+        static constexpr auto HIT_TEST{"hit-test"};
+        static constexpr auto IMAGE_TRACKING{"image-tracking"};
+        static constexpr auto MESH_DETECTION{"mesh-detection"};
+        static constexpr auto PLANE_DETECTION{"plane-detection"};
+        // Not a WebXR feature: the name Babylon.js gives its feature point cloud (WebXRFeaturePointSystem).
+        static constexpr auto FEATURE_POINTS{"bjsfeature-points"};
+    };
+
     const std::map<xr::SceneObjectType, std::string> SceneObjectTypeNames
     {
         {xr::SceneObjectType::Unknown, "unknown" },
@@ -397,6 +412,11 @@ namespace xr
         bool IsInitialized() const;
         bool TryInitialize();
         static arcana::task<bool, std::exception_ptr> IsSessionSupportedAsync(SessionType);
+
+        // Returns the feature descriptors (see FeatureDescriptor) that a session of the given type can deliver on
+        // this device: what the backend implements, narrowed by the device capabilities it can query up front.
+        // Returns an empty list for session types the backend does not implement.
+        static std::vector<std::string> GetSupportedFeatures(SessionType);
 
         uintptr_t GetNativeXrContext();
         std::string GetNativeXrContextType();
