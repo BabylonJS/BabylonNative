@@ -76,7 +76,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ~/.gradle/caches/modules-2
-          key: gradle-android-${{ runner.os }}-${{ hashFiles('Apps/Playground/Android/**/*.gradle', 'Apps/Playground/Android/**/gradle*.properties', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/**/*.gradle', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/**/gradle*.properties') }}
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('Apps/Playground/Android/**/*.gradle', 'Apps/Playground/Android/**/gradle*.properties', 'Apps/UnitTests/Android/**/*.gradle', 'Apps/UnitTests/Android/**/gradle*.properties', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/**/*.gradle', 'Dependencies/JsRuntimeHost/Tests/UnitTests/Source/Android/**/gradle*.properties') }}
           restore-keys: |
             gradle-android-${{ runner.os }}-
 

@@ -962,8 +962,7 @@ TEST(CanvasReadback, DefaultFontUsesSpec10PxBeforeFontAssignment)
         canvas.Set("height", 64);
         auto ctx = canvas.Get("getContext").As<Napi::Function>().Call(canvas, {Napi::String::New(env, "2d")}).As<Napi::Object>();
         auto measureWidth = [&](const char* text) {
-            return ctx.Get("measureText").As<Napi::Function>().Call(ctx, {Napi::String::New(env, text)}).As<Napi::Object>()
-                .Get("width").As<Napi::Number>().FloatValue();
+            return ctx.Get("measureText").As<Napi::Function>().Call(ctx, {Napi::String::New(env, text)}).As<Napi::Object>().Get("width").As<Napi::Number>().FloatValue();
         };
 
         // Fresh context defaults to 10px even before ctx.font is assigned (not NanoVG's 16px default).
