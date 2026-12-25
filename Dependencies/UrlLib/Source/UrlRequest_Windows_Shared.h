@@ -80,55 +80,88 @@ namespace UrlLib
         gsl::span<const std::byte> ResponseBuffer() const;
 
     private:
+        struct HttpRedirectState
+        {
+            HttpRedirectState(
+                Web::Http::HttpClient client,
+                UrlMethod method,
+                std::string body,
+                std::unordered_map<std::string, std::string> headers)
+                : client{std::move(client)}
+                , method{method}
+                , body{std::move(body)}
+                , headers{std::move(headers)}
+            {
+            }
+
+            Web::Http::HttpClient client;
+            UrlMethod method;
+            std::string body;
+            std::unordered_map<std::string, std::string> headers;
+            bool redirected{false};
+        };
+
         arcana::task<void, std::exception_ptr> LoadHttpAsync()
         {
+            // Bypass reads from the WinINet cache: bodies of cache-served responses are
+            // retained in process memory after the response is released, so repeated
+            // loads of the same URL grow memory without bound.
+            // Disable automatic redirects so Redirected() tracks actual redirect hops
+            // (including A -> B -> A cycles whose final URL equals the original URL).
+            Web::Http::Filters::HttpBaseProtocolFilter filter;
+            filter.CacheControl().ReadBehavior(Web::Http::Filters::HttpCacheReadBehavior::NoCache);
+            filter.AllowAutoRedirect(false);
+
+            auto state = std::make_shared<HttpRedirectState>(
+                Web::Http::HttpClient{filter},
+                m_method,
+                m_requestBody,
+                std::move(m_requestHeaders));
+            m_requestHeaders.clear();
+
+            return SendHttpHopAsync(std::move(state), m_uri, 0);
+        }
+
+        arcana::task<void, std::exception_ptr> SendHttpHopAsync(std::shared_ptr<HttpRedirectState> state, Foundation::Uri uri, int redirectCount)
+        {
             Web::Http::HttpRequestMessage requestMessage;
-            requestMessage.RequestUri(m_uri);
-            requestMessage.Method(ConvertHttpMethod(m_method));
+            requestMessage.RequestUri(uri);
+            requestMessage.Method(ConvertHttpMethod(state->method));
 
             std::string contentType;
-
-            for (auto request : m_requestHeaders)
+            for (const auto& requestHeader : state->headers)
             {
                 // content type needs to be set separately
-                if (request.first == "Content-Type")
+                if (Http::ToLower(requestHeader.first) == "content-type")
                 {
-                    contentType = request.second;
+                    contentType = requestHeader.second;
                 }
                 else
                 {
-                    requestMessage.Headers().Append(winrt::to_hstring(request.first), winrt::to_hstring(request.second));
+                    requestMessage.Headers().Append(winrt::to_hstring(requestHeader.first), winrt::to_hstring(requestHeader.second));
                 }
             }
 
-            m_requestHeaders.clear();
-
             // check the method
-            if (m_method == UrlMethod::Post)
+            if (state->method == UrlMethod::Post)
             {
                 // if post, set the content type
                 requestMessage.Content(Web::Http::HttpStringContent(
-                    winrt::to_hstring(m_requestBody),
+                    winrt::to_hstring(state->body),
                     winrt::Windows::Storage::Streams::UnicodeEncoding::Utf8,
                     winrt::to_hstring(contentType))
                 );
             }
 
-            // Bypass reads from the WinINet cache: bodies of cache-served responses are
-            // retained in process memory after the response is released, so repeated
-            // loads of the same URL grow memory without bound.
-            Web::Http::Filters::HttpBaseProtocolFilter filter;
-            filter.CacheControl().ReadBehavior(Web::Http::Filters::HttpCacheReadBehavior::NoCache);
-            Web::Http::HttpClient client{filter};
-            auto sendOperation = client.SendRequestAsync(requestMessage);
+            auto sendOperation = state->client.SendRequestAsync(requestMessage);
 
             // The continuations below are guarded by m_cancellationSource, but that alone does not stop
             // the in-flight WinRT operation, so Abort() would otherwise wait for the transport's own
             // timeout. Cancelling the operation completes it with AsyncStatus::Canceled, which
             // surfaces as an error. The listener reaches the operation through a holder that is
             // cleared once the send finishes, so a long-lived request does not keep the completed
-            // operation (and the response it buffers) alive. emplace releases the previous send's
-            // listener.
+            // operation (and the response it buffers) alive. emplace releases the previous hop's or
+            // send's listener.
             auto pendingSend = std::make_shared<PendingSend>(sendOperation);
             m_sendCancellationTicket.emplace(m_cancellationSource.add_listener([pendingSend]() {
                 pendingSend->Cancel();
@@ -140,25 +173,131 @@ namespace UrlLib
                     pendingSend->Release();
                     return result;
                 })
-                .then(arcana::inline_scheduler, m_cancellationSource, [this](Web::Http::HttpResponseMessage responseMessage)
+                .then(arcana::inline_scheduler, m_cancellationSource, [this, state, uri, redirectCount](Web::Http::HttpResponseMessage responseMessage) -> arcana::task<void, std::exception_ptr>
                 {
-                    m_statusCode = static_cast<UrlStatusCode>(responseMessage.StatusCode());
-                    m_statusText = winrt::to_string(responseMessage.ReasonPhrase());
-                    if (!responseMessage.IsSuccessStatusCode())
+                    const int statusCode = static_cast<int>(responseMessage.StatusCode());
+                    if (Http::IsRedirectStatus(statusCode))
                     {
-                        return arcana::task_from_result<std::exception_ptr>();
+                        std::optional<std::string> locationValue{};
+                        for (auto&& iter : responseMessage.Headers())
+                        {
+                            if (Http::ToLower(winrt::to_string(iter.Key())) == "location")
+                            {
+                                locationValue = winrt::to_string(iter.Value());
+                                break;
+                            }
+                        }
+
+                        if (locationValue.has_value())
+                        {
+                            if (redirectCount >= Http::MaxRedirects)
+                            {
+                                // Exceeded redirect limit: retain status 0 (network error).
+                                return arcana::task_from_result<std::exception_ptr>();
+                            }
+
+                            const std::string previousUrl = winrt::to_string(uri.RawUri());
+                            const std::string trimmedLocation{Http::TrimOws(*locationValue)};
+                            Foundation::Uri nextUri{nullptr};
+                            if (trimmedLocation.empty())
+                            {
+                                // RFC 9110 section 15.4 / RFC 3986 section 5.2.2: a present-but-empty
+                                // Location header resolves to the current request URL (without fragment),
+                                // e.g. POST -> 303 (Location: ) -> GET.
+                                const std::string_view withoutFragment = Http::WithoutFragment(previousUrl);
+                                nextUri = withoutFragment.size() == previousUrl.size()
+                                    ? uri
+                                    : Foundation::Uri{winrt::to_hstring(std::string{withoutFragment})};
+                            }
+                            else
+                            {
+                                const std::string locationScheme = Http::SchemeOf(trimmedLocation);
+                                if (!locationScheme.empty() && locationScheme != "http" && locationScheme != "https")
+                                {
+                                    // Reject redirects to non-HTTP(S) schemes such as file://.
+                                    return arcana::task_from_result<std::exception_ptr>();
+                                }
+
+                                try
+                                {
+                                    nextUri = locationScheme.empty()
+                                        ? uri.CombineUri(winrt::to_hstring(trimmedLocation))
+                                        : Foundation::Uri{winrt::to_hstring(trimmedLocation)};
+                                }
+                                catch (const winrt::hresult_error&)
+                                {
+                                    return arcana::task_from_result<std::exception_ptr>();
+                                }
+                            }
+
+                            const std::string resolvedScheme = Http::ToLower(winrt::to_string(nextUri.SchemeName()));
+                            if (resolvedScheme != "http" && resolvedScheme != "https")
+                            {
+                                return arcana::task_from_result<std::exception_ptr>();
+                            }
+
+                            const std::string nextUrl = winrt::to_string(nextUri.RawUri());
+                            if (!Http::SameOrigin(previousUrl, nextUrl))
+                            {
+                                Http::StripCrossOriginRequestHeaders(state->headers);
+                            }
+
+                            if ((statusCode == 301 || statusCode == 302) && state->method == UrlMethod::Post)
+                            {
+                                state->method = UrlMethod::Get;
+                                state->body.clear();
+                                Http::EraseHeaderCaseInsensitive(state->headers, "content-type");
+                            }
+                            else if (statusCode == 303 && state->method != UrlMethod::Get)
+                            {
+                                state->method = UrlMethod::Get;
+                                state->body.clear();
+                                Http::EraseHeaderCaseInsensitive(state->headers, "content-type");
+                            }
+
+                            state->redirected = true;
+                            return SendHttpHopAsync(state, nextUri, redirectCount + 1);
+                        }
                     }
 
+                    m_statusCode = static_cast<UrlStatusCode>(statusCode);
+                    m_statusText = winrt::to_string(responseMessage.ReasonPhrase());
+
+                    // An HTTP/1.x status line carries the reason phrase; HTTP/2 and later have none.
+                    switch (responseMessage.Version())
+                    {
+                        case Web::Http::HttpVersion::Http10:
+                        case Web::Http::HttpVersion::Http11:
+                            m_reasonPhrase = Http::ReasonPhrase::OnWire;
+                            break;
+                        case Web::Http::HttpVersion::None:
+                            break;
+                        default:
+                            m_reasonPhrase = Http::ReasonPhrase::None;
+                            break;
+                    }
+
+                    // The URL of the final response of a redirect chain.
                     m_responseUrl = winrt::to_string(responseMessage.RequestMessage().RequestUri().RawUri());
+                    m_redirected = state->redirected;
 
                     for (auto&& iter : responseMessage.Headers())
                     {
-                        m_headers.insert(std::make_pair(winrt::to_string(iter.Key()), winrt::to_string(iter.Value())));
+                        AddResponseHeader(winrt::to_string(iter.Key()), winrt::to_string(iter.Value()));
                     }
-                    // process the content type response header
-                    if (const auto contentType = responseMessage.Content().Headers().ContentType())
+                    // WinRT keeps the content headers (Content-Type, Content-Length, Content-Encoding,
+                    // ...) in a collection of their own, apart from the other response headers.
+                    if (const auto content = responseMessage.Content())
                     {
-                        m_headers.emplace("content-type", winrt::to_string(contentType.ToString()));
+                        for (auto&& iter : content.Headers())
+                        {
+                            AddResponseHeader(winrt::to_string(iter.Key()), winrt::to_string(iter.Value()));
+                        }
+                    }
+
+                    if (!responseMessage.IsSuccessStatusCode())
+                    {
+                        return arcana::task_from_result<std::exception_ptr>();
                     }
 
                     switch (m_responseType)
@@ -169,11 +308,6 @@ namespace UrlLib
                                 .then(arcana::inline_scheduler, m_cancellationSource, [this](winrt::hstring string)
                                 {
                                     m_responseString = winrt::to_string(string);
-                                    // This backend normalizes any successful (2xx) response to Ok once the
-                                    // body has been read. Clear the wire phrase so StatusText() stays
-                                    // consistent with the normalized status code (falls back to "OK").
-                                    m_statusCode = UrlStatusCode::Ok;
-                                    m_statusText.clear();
                                 });
                         }
                         case UrlResponseType::Buffer:
@@ -182,10 +316,6 @@ namespace UrlLib
                                 .then(arcana::inline_scheduler, m_cancellationSource, [this](Storage::Streams::IBuffer buffer)
                                 {
                                     m_responseBuffer = std::move(buffer);
-                                    // See the String case: keep StatusText() consistent with the
-                                    // status code that this backend normalizes to Ok on success.
-                                    m_statusCode = UrlStatusCode::Ok;
-                                    m_statusText.clear();
                                 });
                         }
                         default:

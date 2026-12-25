@@ -18,6 +18,7 @@
 #include <Babylon/Polyfills/File.h>
 #include <Babylon/Polyfills/TextDecoder.h>
 #include <Babylon/Polyfills/TextEncoder.h>
+#include <UrlLib/TestSupport/LoopbackHttpServer.h>
 #include <cstdint>
 #include <future>
 #include <iostream>
@@ -169,6 +170,14 @@ TEST(JavaScript, All)
     // Change this to true to wait for the JavaScript debugger to attach (only applies to V8)
     constexpr const bool waitForDebugger = false;
 
+    // The XMLHttpRequest and fetch tests request their resources from this server instead of a
+    // public host. It is declared first so that it outlives the runtime.
+    UrlLib::TestSupport::LoopbackHttpServer httpServer{};
+    ASSERT_TRUE(httpServer.Valid());
+    const std::string loopbackHttpOrigin{httpServer.Origin()};
+    const std::string loopbackClosedPortOrigin{UrlLib::TestSupport::LoopbackHttpServer::ClosedPortOrigin()};
+    ASSERT_FALSE(loopbackClosedPortOrigin.empty());
+
     std::promise<int32_t> exitCodePromise;
 
     Babylon::AppRuntime::Options options{};
@@ -197,7 +206,7 @@ TEST(JavaScript, All)
     const std::string utf8BomHttpUrl{};
 #endif
 
-    runtime.Dispatch([&exitCodePromise, utf8BomHttpUrl, webSocketTestUrl](Napi::Env env) mutable {
+    runtime.Dispatch([&exitCodePromise, loopbackHttpOrigin, loopbackClosedPortOrigin, utf8BomHttpUrl, webSocketTestUrl](Napi::Env env) mutable {
         Babylon::Polyfills::Console::Initialize(env, [env](const char* message, Babylon::Polyfills::Console::LogLevel logLevel) {
             std::cout << "[" << EnumToString(logLevel) << "] " << message;
             if (logLevel == Babylon::Polyfills::Console::LogLevel::Error)
@@ -239,6 +248,8 @@ TEST(JavaScript, All)
 
         env.Global().Set("hostPlatform", Napi::Value::From(env, JSRUNTIMEHOST_PLATFORM));
         env.Global().Set("hostEngine", Napi::Value::From(env, NAPI_JAVASCRIPT_ENGINE));
+        env.Global().Set("loopbackHttpOrigin", Napi::Value::From(env, loopbackHttpOrigin));
+        env.Global().Set("loopbackClosedPortOrigin", Napi::Value::From(env, loopbackClosedPortOrigin));
         env.Global().Set("utf8BomHttpUrl", Napi::Value::From(env, utf8BomHttpUrl));
         env.Global().Set("webSocketTestUrl", Napi::Value::From(env, webSocketTestUrl));
 
