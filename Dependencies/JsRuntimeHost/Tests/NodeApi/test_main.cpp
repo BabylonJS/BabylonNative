@@ -133,8 +133,6 @@ class NodeApiTestFixture : public TestFixtureBase {
     static constexpr const char* kNoSpawnSync =
         "the in-process Android runner cannot spawn the child process this "
         "test runs";
-    static constexpr const char* kV8WrapAbort =
-        "V8 napi_wrap aborts on objects not created by napi_define_class";
     static constexpr const char* kDefineClassNullProperties =
         "napi_define_class dereferences a NULL properties array (crash)";
     static constexpr const char* kInt64Overflow =
@@ -154,15 +152,7 @@ class NodeApiTestFixture : public TestFixtureBase {
          kEngineIssue},
         {"test_general/test.js",
          kV8,
-         "V8 napi_get_version reports 9, and napi_wrap aborts on objects not "
-         "created by napi_define_class",
-         kEngineIssue},
-        {"test_function/test.js", kV8, kV8WrapAbort, kEngineIssue},
-        {"test_general/testEnvCleanup.js", kV8, kV8WrapAbort, kEngineIssue},
-        {"test_general/testFinalizer.js", kV8, kV8WrapAbort, kEngineIssue},
-        {"test_reference_double_free/test_wrap.js",
-         kV8,
-         kV8WrapAbort,
+         "V8 napi_get_version reports 9",
          kEngineIssue},
         {"test_general/testNapiRun.js",
          kV8,
