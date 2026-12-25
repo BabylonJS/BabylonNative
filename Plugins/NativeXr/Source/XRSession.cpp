@@ -26,6 +26,7 @@
 #include "NativeXrImpl.h"
 #include "XRSession.h"
 #include "XRFrame.h"
+#include "ImageTracking.h"
 
 #include <cstdio>
 #include <exception>
@@ -271,64 +272,39 @@ namespace Babylon
 
         Napi::Promise XRSession::CreateAsync(const Napi::CallbackInfo& info, std::shared_ptr<Plugins::NativeXr::Impl> nativeXr)
         {
-            auto jsSession{ Napi::Persistent(info.Env().Global().Get(JS_CLASS_NAME).As<Napi::Function>().New({info[0]})) };
-            auto& session{ *XRSession::Unwrap(jsSession.Value()) };
-            session.m_xr = std::move(nativeXr);
+            auto deferred{Napi::Promise::Deferred::New(info.Env())};
+            // Every failure before the session starts rejects the returned promise, as requestSession()
+            // does in a browser, including conversion errors that are not Napi::Error on every backend.
+            RejectOnException(deferred, [&]() {
+                auto imageTrackingRequests{CreateImageTrackingRequests(info[1])};
 
-            auto featureObject = info[1].As<Napi::Object>();
-            if (featureObject.Has("trackedImages"))
-            {
-                const auto napiTrackedImages{ featureObject.Get("trackedImages").As<Napi::Array>() };
-                session.m_imageTrackingRequests.resize(napiTrackedImages.Length());
+                auto jsSession{Napi::Persistent(info.Env().Global().Get(JS_CLASS_NAME).As<Napi::Function>().New({info[0]}))};
+                auto& session{*XRSession::Unwrap(jsSession.Value())};
+                session.m_xr = std::move(nativeXr);
+                session.m_imageTrackingRequests = std::move(imageTrackingRequests);
 
-                // Create the tracked image buffer.
-                for (uint32_t idx = 0; idx < napiTrackedImages.Length(); idx++)
+                struct JavaScriptState final
                 {
-                    // Pull out native values from the JS object.
-                    const auto napiImageRequest{ napiTrackedImages.Get(idx).As<Napi::Object>() };
-                    const auto napiImage{ napiImageRequest.Get("image").As<Napi::Object>() };
-                    const auto napiBuffer{ napiImage.Get("data").As<Napi::Uint8Array>() };
-                    const uint32_t bufferSize{ (uint32_t)napiBuffer.ByteLength() };
-                    const uint32_t imageHeight{ napiImage.Get("height").ToNumber().Uint32Value() };
-                    const uint32_t imageWidth{ napiImage.Get("width").ToNumber().Uint32Value() };
-                    const uint32_t imageDepth{ napiImage.Get("depth").ToNumber().Uint32Value() };
-                    const uint32_t stride{ bufferSize / imageHeight };
-                    const float estimatedWidth{ napiImageRequest.Get("widthInMeters").ToNumber().FloatValue() };
-
-                    // Construct the image tracking request object.
-                    session.m_imageTrackingRequests[idx] =
-                    {
-                        napiBuffer.Data(),
-                        imageWidth,
-                        imageHeight,
-                        imageDepth,
-                        stride,
-                        estimatedWidth };
-                }
-            }
-
-            auto deferred{ Napi::Promise::Deferred::New(info.Env()) };
-            struct JavaScriptState final
-            {
-                Napi::Promise::Deferred Deferred;
-                Napi::ObjectReference Session;
-                Napi::Env Env;
-            };
-            auto jsState{std::make_unique<JavaScriptState>(JavaScriptState{deferred, std::move(jsSession), info.Env()})};
-            session.m_xr->BeginSessionAsync()
-                .then(arcana::inline_scheduler, arcana::cancellation::none(),
-                    [runtimeScheduler{session.m_runtimeScheduler}, jsState{std::move(jsState)}](arcana::expected<void, std::exception_ptr> result) mutable {
-                        runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [result{std::move(result)}](JavaScriptState& jsState) mutable {
-                            if (result.has_error())
-                            {
-                                jsState.Deferred.Reject(Napi::Error::New(jsState.Env, result.error()).Value());
-                            }
-                            else
-                            {
-                                jsState.Deferred.Resolve(jsState.Session.Value());
-                            }
+                    Napi::Promise::Deferred Deferred;
+                    Napi::ObjectReference Session;
+                    Napi::Env Env;
+                };
+                auto jsState{std::make_unique<JavaScriptState>(JavaScriptState{deferred, std::move(jsSession), info.Env()})};
+                session.m_xr->BeginSessionAsync()
+                    .then(arcana::inline_scheduler, arcana::cancellation::none(),
+                        [runtimeScheduler{session.m_runtimeScheduler}, jsState{std::move(jsState)}](arcana::expected<void, std::exception_ptr> result) mutable {
+                            runtimeScheduler.DispatchWithJavaScriptState(std::move(jsState), [result{std::move(result)}](JavaScriptState& jsState) mutable {
+                                if (result.has_error())
+                                {
+                                    jsState.Deferred.Reject(Napi::Error::New(jsState.Env, result.error()).Value());
+                                }
+                                else
+                                {
+                                    jsState.Deferred.Resolve(jsState.Session.Value());
+                                }
+                            });
                         });
-                    });
+            });
             return deferred.Promise();
         }
 
@@ -582,7 +558,10 @@ namespace Babylon
         {
             Napi::Function callback{ info[0].As<Napi::Function>() };
 
-            m_xr->ScheduleFrame([this, callbackPtr{ std::make_shared<Napi::FunctionReference>(Napi::Persistent(callback)) }](const std::shared_ptr<const xr::System::Session::Frame>& frame) {
+            m_xr->ScheduleFrame([this,
+                                    callbackPtr{std::make_shared<Napi::FunctionReference>(Napi::Persistent(callback))},
+                                    sessionPtr{std::make_shared<Napi::ObjectReference>(Napi::Persistent(info.This().As<Napi::Object>()))}](const std::shared_ptr<const xr::System::Session::Frame>& frame) {
+                (void)sessionPtr;
                 ProcessEyeInputSource(*frame.get(), Env());
                 ProcessControllerInputSources(*frame.get(), Env());
 
