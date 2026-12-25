@@ -973,11 +973,62 @@ inline ArrayBuffer::operator const jsi::ArrayBuffer&() const & {
 }
 
 inline void* ArrayBuffer::Data() const {
+  if (_arrayBuffer->length(_env->rt) == 0 && IsDetached()) {
+    return nullptr;
+  }
   return const_cast<jsi::ArrayBuffer&>(*_arrayBuffer).data(_env->rt);
 }
 
 inline size_t ArrayBuffer::ByteLength() const {
   return _arrayBuffer->length(_env->rt);
+}
+
+inline bool ArrayBuffer::IsDetached() const
+{
+    if (!_object.has_value())
+    {
+        return false;
+    }
+    if (_env->arraybuffer_detached_getter.has_value())
+    {
+        return _env->arraybuffer_detached_getter
+            ->callWithThis(_env->rt, *_object, static_cast<const jsi::Value*>(nullptr), 0)
+            .getBool();
+    }
+    try
+    {
+        _env->arraybuffer_slice.callWithThis(_env->rt, *_object, static_cast<const jsi::Value*>(nullptr), 0);
+        return false;
+    }
+    catch (const jsi::JSError&)
+    {
+        return true;
+    }
+}
+
+inline void ArrayBuffer::Detach()
+{
+    if (!_object.has_value())
+    {
+        throw Error::New(_env, "An arraybuffer was expected");
+    }
+    if (!_env->arraybuffer_transfer.has_value())
+    {
+        auto error{Error::New(_env, "ArrayBuffer detach is not supported by the underlying JavaScript engine.")};
+        error.Set("code", "ENOTSUP");
+        throw error;
+    }
+    if (IsDetached())
+    {
+        return;
+    }
+    NAPI_TRY()
+    _env->arraybuffer_transfer->callWithThis(_env->rt, *_object, static_cast<const jsi::Value*>(nullptr), 0);
+    NAPI_CATCH()
+    if (!IsDetached())
+    {
+        throw Error::New(_env, "A detachable arraybuffer was expected");
+    }
 }
 
 inline jsi::ArrayBuffer ArrayBuffer::FromExternal(napi_env env, void* externalData, size_t byteLength) {

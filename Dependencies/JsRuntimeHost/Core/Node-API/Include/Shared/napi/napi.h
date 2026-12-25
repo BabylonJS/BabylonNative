@@ -1200,17 +1200,15 @@ class ArrayBuffer : public Object {
   void* Data() const;         ///< Gets a pointer to the data buffer.
   size_t ByteLength() const;  ///< Gets the length of the array buffer in bytes.
 
+  // [BABYLON-NATIVE-ADDITION] ArrayBuffer detach is available independently of NAPI_VERSION.
+  bool IsDetached() const;
+  void Detach();
+
  private:
   mutable void* _data;
   mutable size_t _length;
 
   ArrayBuffer(napi_env env, napi_value value, void* data, size_t length);
-  void EnsureInfo() const;
-
-#if NAPI_VERSION >= 7
-  bool IsDetached() const;
-  void Detach();
-#endif  // NAPI_VERSION >= 7
 };
 
 /// A JavaScript typed-array value with unknown array type.

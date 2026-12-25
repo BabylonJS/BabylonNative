@@ -26,9 +26,9 @@ namespace Napi
         // engines fail Attach loudly).
         JSValue global = JS_GetGlobalObject(context);
         JSValue object = JS_GetPropertyStr(context, global, "Object");
-        JS_FreeValue(context, global);
         if (JS_IsException(object) || !JS_IsObject(object))
         {
+            JS_FreeValue(context, global);
             JS_FreeValue(context, object);
             throw std::runtime_error{"Napi::Attach: failed to resolve the global 'Object' constructor"};
         }
@@ -41,6 +41,7 @@ namespace Napi
         JS_FreeValue(context, object);
         if (JS_IsException(prototype) || !JS_IsObject(prototype))
         {
+            JS_FreeValue(context, global);
             JS_FreeValue(context, prototype);
             throw std::runtime_error{"Napi::Attach: failed to resolve Object.prototype"};
         }
@@ -49,13 +50,55 @@ namespace Napi
         JS_FreeValue(context, prototype);
         if (JS_IsException(hasOwnProperty) || !JS_IsFunction(context, hasOwnProperty))
         {
+            JS_FreeValue(context, global);
             JS_FreeValue(context, hasOwnProperty);
             throw std::runtime_error{"Napi::Attach: failed to resolve Object.prototype.hasOwnProperty"};
         }
 
+        // Cache ArrayBuffer.prototype.detached getter so napi_is_detached_arraybuffer
+        // ignores script patching and distinguishes zero-length live buffers from detached ones.
+        JSValue arrayBuffer = JS_GetPropertyStr(context, global, "ArrayBuffer");
+        JS_FreeValue(context, global);
+        if (JS_IsException(arrayBuffer) || !JS_IsObject(arrayBuffer))
+        {
+            JS_FreeValue(context, arrayBuffer);
+            JS_FreeValue(context, hasOwnProperty);
+            throw std::runtime_error{"Napi::Attach: failed to resolve the global 'ArrayBuffer' constructor"};
+        }
+
+        JSValue arrayBufferPrototype = JS_GetPropertyStr(context, arrayBuffer, "prototype");
+        JS_FreeValue(context, arrayBuffer);
+        if (JS_IsException(arrayBufferPrototype) || !JS_IsObject(arrayBufferPrototype))
+        {
+            JS_FreeValue(context, arrayBufferPrototype);
+            JS_FreeValue(context, hasOwnProperty);
+            throw std::runtime_error{"Napi::Attach: failed to resolve ArrayBuffer.prototype"};
+        }
+
+        JSAtom detachedAtom = JS_NewAtom(context, "detached");
+        JSPropertyDescriptor detachedDesc{};
+        const int hasDetached = JS_GetOwnProperty(context, &detachedDesc, arrayBufferPrototype, detachedAtom);
+        JS_FreeAtom(context, detachedAtom);
+        JS_FreeValue(context, arrayBufferPrototype);
+        if (hasDetached <= 0)
+        {
+            JS_FreeValue(context, hasOwnProperty);
+            throw std::runtime_error{"Napi::Attach: failed to resolve ArrayBuffer.prototype.detached"};
+        }
+        JS_FreeValue(context, detachedDesc.value);
+        JS_FreeValue(context, detachedDesc.setter);
+        if (!JS_IsFunction(context, detachedDesc.getter))
+        {
+            JS_FreeValue(context, detachedDesc.getter);
+            JS_FreeValue(context, hasOwnProperty);
+            throw std::runtime_error{"Napi::Attach: failed to resolve ArrayBuffer.prototype.detached getter"};
+        }
+
         env_ptr->has_own_property_function = hasOwnProperty;
+        env_ptr->arraybuffer_detached_getter = detachedDesc.getter;
         if (napi_shared::CapturePropertyNameIntrinsics(env_ptr.get(), env_ptr->property_name_intrinsics) != napi_ok)
         {
+            JS_FreeValue(context, detachedDesc.getter);
             JS_FreeValue(context, hasOwnProperty);
             throw std::runtime_error{"Napi::Attach: failed to capture property-name intrinsics"};
         }
@@ -112,6 +155,11 @@ namespace Napi
             {
                 JS_FreeValue(env_ptr->context, env_ptr->has_own_property_function);
                 env_ptr->has_own_property_function = JS_UNDEFINED;
+            }
+            if (!JS_IsUndefined(env_ptr->arraybuffer_detached_getter))
+            {
+                JS_FreeValue(env_ptr->context, env_ptr->arraybuffer_detached_getter);
+                env_ptr->arraybuffer_detached_getter = JS_UNDEFINED;
             }
 
             // Free all remaining JSValues in the handle scope stack
