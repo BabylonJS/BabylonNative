@@ -3904,12 +3904,16 @@
         {
             "title": "OpenPBR Fuzz Weight vs Fuzz Roughness - Analytic Lights",
             "playgroundId": "#GRQHVV#112",
-            "referenceImage": "OpenPBR-Fuzz-Weight-vs-Fuzz-Roughness---Analytic-Lights.png"
+            "referenceImage": "OpenPBR-Fuzz-Weight-vs-Fuzz-Roughness---Analytic-Lights.png",
+            "excludedValidationProfiles": ["babylonjs-nightly"],
+            "reason": "Babylon.js nightly after BabylonJS/Babylon.js#19459 changes how OpenPBR renders fuzz; the reference matches Babylon.js 9.40.0. Windows D3D11 with the Babylon.js snapshot differs by 4.027% (allowed 2.5%); the Native render matches the regenerated web reference: https://github.com/BabylonJS/BabylonNative/issues/2314"
         },
         {
             "title": "OpenPBR Fuzz Weight vs Coat Weight with Normal Maps - Analytic Lights",
             "playgroundId": "#GRQHVV#109",
-            "referenceImage": "OpenPBR-Fuzz-Weight-vs-Coat-Weight-with-Normal-Maps---Analytic-Lights.png"
+            "referenceImage": "OpenPBR-Fuzz-Weight-vs-Coat-Weight-with-Normal-Maps---Analytic-Lights.png",
+            "excludedValidationProfiles": ["babylonjs-nightly"],
+            "reason": "Babylon.js nightly after BabylonJS/Babylon.js#19459 changes how OpenPBR renders fuzz; the reference matches Babylon.js 9.40.0. Windows D3D11 with the Babylon.js snapshot differs by 10.287% (allowed 2.5%); the Native render matches the regenerated web reference: https://github.com/BabylonJS/BabylonNative/issues/2314"
         },
         {
             "title": "OpenPBR Fuzz Weight vs Coat Weight with Normal Maps - IBL",
