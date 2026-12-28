@@ -1,4 +1,5 @@
 #include <Babylon/AppRuntime.h>
+#include <Babylon/Polyfills/XMLHttpRequest.h>
 #include <gtest/gtest.h>
 #include <napi/env.h>
 
@@ -61,4 +62,33 @@ TEST(NodeApi, V8AttachRetainsStandaloneFinalizerBehavior)
     const auto result = completed.get();
     EXPECT_EQ(result.first, 0u);
     EXPECT_EQ(result.second, count);
+}
+
+TEST(NodeApi, XMLHttpRequestWithSelfCapturingListenerCanBeCollected)
+{
+    Babylon::AppRuntime runtime{};
+    std::promise<bool> observed;
+    auto completed = observed.get_future();
+    runtime.Dispatch([&](Napi::Env env) {
+        Babylon::Polyfills::XMLHttpRequest::Initialize(env);
+        Napi::ObjectReference request;
+        {
+            Napi::HandleScope scope{env};
+            auto value = Napi::Eval(
+                env,
+                "(() => {"
+                "  const request = new XMLHttpRequest();"
+                "  request.addEventListener('load', () => request);"
+                "  return request;"
+                "})()",
+                "xhr-listener-cycle.js");
+            request = Napi::Persistent(value.As<Napi::Object>());
+            request.Unref();
+        }
+
+        Napi::GetContext(env)->GetIsolate()->LowMemoryNotification();
+        observed.set_value(request.Value().IsEmpty());
+    });
+    ASSERT_EQ(completed.wait_for(std::chrono::seconds{30}), std::future_status::ready);
+    EXPECT_TRUE(completed.get());
 }
