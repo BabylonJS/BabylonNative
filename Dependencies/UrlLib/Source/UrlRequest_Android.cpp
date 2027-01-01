@@ -358,7 +358,14 @@ namespace UrlLib
                 }
                 catch (const Throwable&)
                 {
-                    // Catch Java exceptions, but retain the default status code of 0 to indicate a client side error.
+                    // getInputStream() throws for a 4xx or 5xx status, which is still a completed response. Any
+                    // other Java exception is a client side error, including a connection that drops after the
+                    // status and headers arrived, so discard them to report a status code of 0.
+                    if (static_cast<int>(m_statusCode) < 400)
+                    {
+                        ResetForOpen();
+                        m_responseBuffer.clear();
+                    }
                 }
 
                 if (pendingConnection->DisconnectIfRequested() || m_cancellationSource.cancelled())
