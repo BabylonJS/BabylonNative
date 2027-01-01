@@ -19,6 +19,13 @@ if(NAPI_JAVASCRIPT_ENGINE STREQUAL "V8")
         "Source/V8Platform.cpp")
 endif()
 
+# Engines with a hook for unhandled promise rejections. Chakra, Hermes and JSI don't expose one.
+if(NAPI_JAVASCRIPT_ENGINE MATCHES "^(JavaScriptCore|QuickJS|V8)$")
+    list(APPEND SOURCES
+        "Source/AppRuntime_PromiseRejection.h"
+        "Source/AppRuntime_PromiseRejection.cpp")
+endif()
+
 add_library(AppRuntime ${SOURCES})
 warnings_as_errors(AppRuntime)
 

@@ -17,6 +17,32 @@ creating an `AppRuntime` is the fastest and safest way to create and
 control JavaScript in a way that can be easily consumed by Babylon Native
 components.
 
+## Unhandled Errors
+
+`AppRuntime::Options::UnhandledExceptionHandler` receives every exception that
+script throws out of a dispatched callback. It also receives unhandled promise
+rejections, such as a `fetch()` that fails when nothing awaits it. A rejection
+is reported after the turn that caused it, and only if no handler was attached
+by then. If the promise was rejected with a value that isn't an error, the
+handler gets an error whose message is that value converted to a string.
+
+Tracking rejections needs a hook in the JavaScript engine:
+
+| Engine | Unhandled rejections reported |
+| --- | --- |
+| V8 | Yes |
+| QuickJS | Yes |
+| JavaScriptCore on Linux, macOS 12 and iOS 15 or later | Yes |
+| JavaScriptCore on Android, or on earlier macOS and iOS | No |
+| Chakra | No |
+| Hermes | No |
+| JSI | No |
+
+`AppRuntime::SupportsUnhandledRejectionTracking()` returns whether the current
+engine reports them. Check it at startup if your error reporting depends on
+rejections. On an engine that can't report them, the first `AppRuntime` also
+writes a warning to the program output.
+
 ## AppRuntime Configuration
 
 For the most part, AppRuntime usage should be quite straightforward, and

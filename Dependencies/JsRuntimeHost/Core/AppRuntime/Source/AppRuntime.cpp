@@ -132,6 +132,15 @@ namespace Babylon
         : m_options{std::move(options)}
         , m_impl{std::make_unique<Impl>()}
     {
+        if (!SupportsUnhandledRejectionTracking())
+        {
+            static std::once_flag s_warned{};
+            std::call_once(s_warned, [] {
+                WriteWarning("Unhandled promise rejections are not reported on this JavaScript engine. "
+                             "See AppRuntime::SupportsUnhandledRejectionTracking.");
+            });
+        }
+
         m_impl->m_safeDispatchState->Runtime = this;
         m_impl->m_thread = std::thread{[this] { RunPlatformTier(); }};
 

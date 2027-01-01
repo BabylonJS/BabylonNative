@@ -46,6 +46,12 @@ namespace Babylon
         Napi::Detach(env);
     }
 
+    bool AppRuntime::SupportsUnhandledRejectionTracking()
+    {
+        // V8JSI doesn't expose V8's promise rejection callback.
+        return false;
+    }
+
     void AppRuntime::ShutdownEnvironment(Napi::Env)
     {
     }

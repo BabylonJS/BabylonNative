@@ -16,6 +16,11 @@ namespace Babylon
         Napi::Detach(env);
     }
 
+    bool AppRuntime::SupportsUnhandledRejectionTracking()
+    {
+        return false;
+    }
+
     void AppRuntime::ShutdownEnvironment(Napi::Env)
     {
     }

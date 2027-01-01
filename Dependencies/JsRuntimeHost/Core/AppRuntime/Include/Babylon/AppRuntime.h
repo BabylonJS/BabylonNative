@@ -23,7 +23,8 @@ namespace Babylon
         class Options
         {
         public:
-            // Optional handler for unhandled exceptions.
+            // Optional handler for unhandled exceptions. Also receives unhandled promise rejections
+            // on engines where SupportsUnhandledRejectionTracking returns true.
             std::function<void(const Napi::Error&)> UnhandledExceptionHandler{DefaultUnhandledExceptionHandler};
 
             // Defines whether to enable the debugger. Only implemented for V8 and Chakra.
@@ -54,6 +55,11 @@ namespace Babylon
         // the AppRuntime starts shutting down are dropped without running.
         JsRuntime::DispatchFunctionT CreateSafeDispatchFunction() const;
 
+        // Whether unhandled promise rejections reach UnhandledExceptionHandler on this JavaScript
+        // engine. A host whose error reporting depends on them can check this at startup; where it
+        // returns false, a rejected promise that nothing handles is lost.
+        static bool SupportsUnhandledRejectionTracking();
+
         // Default unhandled exception handler that outputs the error message to the program output.
         static void BABYLON_API DefaultUnhandledExceptionHandler(const Napi::Error& error);
 
@@ -75,6 +81,13 @@ namespace Babylon
         // Engine-specific hook to stop task routing before joining the scheduler
         // and discarding queued work, while the environment is still attached.
         void ShutdownEnvironment(Napi::Env env);
+
+        // Called on the JavaScript thread for each promise that is still rejected without a handler
+        // after the turn that rejected it. Only implemented for engines that can track rejections.
+        void OnUnhandledRejection(Napi::Value promise, Napi::Value reason);
+
+        // Platform-specific output for a warning to the host's developer.
+        static void WriteWarning(const char* message);
 
         // This method is called from Dispatch to allow platform-specific code to add
         // extra logic around the invocation of a dispatched callback.

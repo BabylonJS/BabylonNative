@@ -8,6 +8,11 @@ namespace Babylon
         std::cerr << "[Uncaught Error] " << Napi::GetErrorString(error) << std::endl;
     }
 
+    void AppRuntime::WriteWarning(const char* message)
+    {
+        std::cerr << "[Warning] " << message << std::endl;
+    }
+
     void AppRuntime::RunPlatformTier()
     {
         RunEnvironmentTier();

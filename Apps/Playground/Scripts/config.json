@@ -2485,9 +2485,9 @@
             "title": "Fluid rendering box sphere",
             "playgroundId": "#PCMH7A#2",
             "renderCount": 120,
-            "replace": "this._makeGUI();,",
+            "replace": "this._makeGUI();,,this._initialize();,",
             "excludedGraphicsApis": ["WebGPU"],
-            "reason": "The demo settings panel uses lil-gui, which needs a DOM the native host does not have; it throws before the fluid simulation is attached, so the panel is not built. WebGPU: the fluid depth pass creates a depth32float view of a depth24plus-stencil8 texture, producing uncaptured Dawn validation errors.",
+            "reason": "The demo settings panel uses lil-gui, which needs a DOM the native host does not have; it throws before the fluid simulation is attached, so the panel is not built. The fluid renderer's own panel fails the same way in an async function, which is an unhandled rejection, so it is not built either. WebGPU: the fluid depth pass creates a depth32float view of a depth24plus-stencil8 texture, producing uncaptured Dawn validation errors.",
             "referenceImage": "fluidBoxSphere.png"
         },
         {
