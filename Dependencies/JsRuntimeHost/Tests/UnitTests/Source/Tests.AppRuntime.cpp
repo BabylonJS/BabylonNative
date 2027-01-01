@@ -6,9 +6,11 @@
 #include <cstdlib>
 #include <future>
 #include <memory>
+#include <stdexcept>
 #include <thread>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 TEST(AppRuntime, DestroyDoesNotDeadlock)
@@ -117,6 +119,183 @@ TEST(AppRuntime, DestroyDoesNotDeadlock)
     }
 
     testThread.join();
+}
+
+namespace
+{
+    struct UnhandledError
+    {
+        std::string Message{};
+        std::string Stack{};
+    };
+
+    // Runs a script and returns every error that reached UnhandledExceptionHandler. The script can call
+    // rejectNatively() for a promise that native code rejected, as fetch() does.
+    std::vector<UnhandledError> RunAndCollectUnhandledErrors(const char* script)
+    {
+        std::vector<UnhandledError> errors{};
+
+        Babylon::AppRuntime::Options options{};
+        options.UnhandledExceptionHandler = [&errors](const Napi::Error& error) {
+            errors.push_back({error.Message(), Napi::GetErrorString(error)});
+        };
+
+        {
+            Babylon::AppRuntime runtime{options};
+            runtime.Dispatch([script](Napi::Env env) {
+                env.Global().Set("rejectNatively", Napi::Function::New(env, [](const Napi::CallbackInfo& info) -> Napi::Value {
+                    const auto deferred = Napi::Promise::Deferred::New(info.Env());
+                    deferred.Reject(Napi::Error::New(info.Env(), "native").Value());
+
+                    // Keep using the engine after the rejection, as a real native function would.
+                    Napi::Object::New(info.Env()).Set("key", "value");
+                    return deferred.Promise();
+                }));
+                Napi::Eval(env, script, "rejection.js");
+            });
+
+            // Rejections are reported from a dispatch queued during the turn that rejected them. The
+            // first wait ends after that turn, so the second one ends after its report.
+            for (int i = 0; i < 2; ++i)
+            {
+                std::promise<void> done;
+                runtime.Dispatch([&done](Napi::Env) { done.set_value(); });
+                done.get_future().wait();
+            }
+        }
+
+        return errors;
+    }
+}
+
+#define SKIP_WITHOUT_REJECTION_TRACKING()                           \
+    if (!Babylon::AppRuntime::SupportsUnhandledRejectionTracking()) \
+    GTEST_SKIP() << "this JavaScript engine does not track promise rejections"
+
+TEST(AppRuntime, SupportsUnhandledRejectionTracking)
+{
+    // The other rejection tests skip themselves where tracking is unsupported. Name the engines that
+    // support it, so that losing it on one of them fails instead of skipping.
+    constexpr std::string_view engine{NAPI_JAVASCRIPT_ENGINE};
+#if defined(__ANDROID__)
+    constexpr bool expected{engine == "V8" || engine == "QuickJS"};
+#else
+    constexpr bool expected{engine == "V8" || engine == "QuickJS" || engine == "JavaScriptCore"};
+#endif
+    EXPECT_EQ(Babylon::AppRuntime::SupportsUnhandledRejectionTracking(), expected);
+}
+
+TEST(AppRuntime, UnhandledRejectionsReachHandler)
+{
+    SKIP_WITHOUT_REJECTION_TRACKING();
+
+    const std::pair<const char*, const char*> cases[]{
+        {"Promise.reject(new Error('direct'));", "direct"},
+        {"(async function() { throw new Error('async function'); })();", "async function"},
+        {"Promise.resolve().then(() => { throw new Error('then callback'); });", "then callback"},
+        {"Promise.reject(new Error('rethrown')).catch(error => { throw error; });", "rethrown"},
+        {"Promise.reject(new Error('finally')).finally(() => {});", "finally"},
+        {"rejectNatively();", "native"},
+    };
+
+    for (const auto& [script, message] : cases)
+    {
+        SCOPED_TRACE(script);
+        const auto errors = RunAndCollectUnhandledErrors(script);
+        ASSERT_EQ(errors.size(), 1u);
+        EXPECT_EQ(errors[0].Message, message);
+    }
+}
+
+TEST(AppRuntime, UnhandledRejectionKeepsTheStackOfItsReason)
+{
+    SKIP_WITHOUT_REJECTION_TRACKING();
+
+    const auto errors = RunAndCollectUnhandledErrors(
+        "async function loadScene() { throw new Error('missing mesh'); }\n"
+        "loadScene();");
+    ASSERT_EQ(errors.size(), 1u);
+    EXPECT_NE(errors[0].Stack.find("loadScene"), std::string::npos) << errors[0].Stack;
+}
+
+TEST(AppRuntime, HandledRejectionsDoNotReachHandler)
+{
+    SKIP_WITHOUT_REJECTION_TRACKING();
+
+    for (const char* script : {
+             "Promise.reject(new Error()).catch(() => {});",
+             "const p = Promise.reject(new Error()); p.catch(() => {});",
+             "const p = Promise.reject(new Error()); Promise.resolve().then(() => p.catch(() => {}));",
+             "(async () => { try { await Promise.reject(new Error()); } catch {} })();",
+             "rejectNatively().catch(() => {});",
+             "(async () => { try { await rejectNatively(); } catch {} })();",
+             "Promise.allSettled([Promise.reject(new Error())]);",
+             "Promise.race([Promise.resolve(), Promise.reject(new Error())]);",
+             "new Promise((resolve, reject) => { resolve(); reject(new Error()); });"})
+    {
+        SCOPED_TRACE(script);
+        EXPECT_TRUE(RunAndCollectUnhandledErrors(script).empty());
+    }
+}
+
+TEST(AppRuntime, EachUnhandledRejectionIsReportedOnce)
+{
+    SKIP_WITHOUT_REJECTION_TRACKING();
+
+    const auto errors = RunAndCollectUnhandledErrors(
+        "Promise.reject(new Error('first'));\n"
+        "const handled = Promise.reject(new Error('handled'));\n"
+        "Promise.reject(new Error('second'));\n"
+        "handled.catch(() => {});");
+    ASSERT_EQ(errors.size(), 2u);
+    EXPECT_EQ(errors[0].Message, "first");
+    EXPECT_EQ(errors[1].Message, "second");
+}
+
+TEST(AppRuntime, UnhandledRejectionWithoutAnErrorStillHasAMessage)
+{
+    SKIP_WITHOUT_REJECTION_TRACKING();
+
+    const std::pair<const char*, const char*> cases[]{
+        {"Promise.reject('a string');", "a string"},
+        {"Promise.reject(42);", "42"},
+        {"Promise.reject();", "undefined"},
+        {"Promise.reject({ message: 'error-like' });", "error-like"},
+        {"Promise.reject({ code: 42 });", "[object Object]"},
+        {"Promise.reject({ toString() { throw new Error(); } });", "Promise rejected with a value that can't be converted to a string"},
+        {"Promise.reject(Symbol());", "Promise rejected with a value that can't be converted to a string"},
+    };
+
+    for (const auto& [script, message] : cases)
+    {
+        SCOPED_TRACE(script);
+        const auto errors = RunAndCollectUnhandledErrors(script);
+        ASSERT_EQ(errors.size(), 1u);
+        EXPECT_EQ(errors[0].Message, message);
+    }
+}
+
+TEST(AppRuntime, ThrowingHandlerDoesNotStopRejectionReports)
+{
+    SKIP_WITHOUT_REJECTION_TRACKING();
+
+    std::promise<void> reportedTwice;
+    int reportCount{};
+
+    Babylon::AppRuntime::Options options{};
+    options.UnhandledExceptionHandler = [&](const Napi::Error&) {
+        if (++reportCount == 2)
+        {
+            reportedTwice.set_value();
+        }
+        throw std::runtime_error{"handler failed"};
+    };
+
+    Babylon::AppRuntime runtime{options};
+    runtime.Dispatch([](Napi::Env env) {
+        Napi::Eval(env, "Promise.reject(new Error('first')); Promise.reject(new Error('second'));", "rejection.js");
+    });
+    EXPECT_EQ(reportedTwice.get_future().wait_for(std::chrono::seconds(30)), std::future_status::ready);
 }
 
 #if defined(__linux__) && !defined(__ANDROID__)

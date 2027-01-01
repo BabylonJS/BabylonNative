@@ -1,5 +1,14 @@
 #include "AppRuntime.h"
+#include "AppRuntime_PromiseRejection.h"
 #include <napi/env.h>
+
+#include <optional>
+#include <utility>
+
+// Calls `function` with (promise, reason) for each promise that is still unhandled once the microtask
+// queue is empty. Only declared in a private header (JSContextRefPrivate.h), and missing before macOS
+// 10.15.4 and iOS 13.4. The declaration is weak so that it is null where it's missing.
+extern "C" __attribute__((weak)) void JSGlobalContextSetUnhandledRejectionCallback(JSGlobalContextRef context, JSObjectRef function, JSValueRef* exception);
 
 #if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
@@ -47,6 +56,61 @@ namespace
 
 namespace Babylon
 {
+    namespace
+    {
+        // In the JavaScriptCore Node-API implementation, a napi_value is a JSValueRef.
+        JSValueRef ToJSValue(napi_value value)
+        {
+            return reinterpret_cast<JSValueRef>(value);
+        }
+
+        class JavaScriptCoreRejection final
+        {
+        public:
+            JavaScriptCoreRejection(JSContextRef context, napi_value promise, napi_value reason)
+                : m_context{context}
+                , m_promise{promise}
+                , m_reason{reason}
+            {
+                JSValueProtect(m_context, ToJSValue(m_promise));
+                JSValueProtect(m_context, ToJSValue(m_reason));
+            }
+
+            JavaScriptCoreRejection(JavaScriptCoreRejection&& other) noexcept
+                : m_context{std::exchange(other.m_context, nullptr)}
+                , m_promise{other.m_promise}
+                , m_reason{other.m_reason}
+            {
+            }
+
+            JavaScriptCoreRejection& operator=(JavaScriptCoreRejection&&) = delete;
+
+            ~JavaScriptCoreRejection()
+            {
+                if (m_context != nullptr)
+                {
+                    JSValueUnprotect(m_context, ToJSValue(m_promise));
+                    JSValueUnprotect(m_context, ToJSValue(m_reason));
+                }
+            }
+
+            napi_value Promise() const
+            {
+                return m_promise;
+            }
+
+            napi_value Reason() const
+            {
+                return m_reason;
+            }
+
+        private:
+            JSContextRef m_context;
+            napi_value m_promise;
+            napi_value m_reason;
+        };
+    }
+
     void AppRuntime::RunEnvironmentTier(const char*)
     {
 #ifdef JSRUNTIMEHOST_JAVASCRIPTCORE_GLIB
@@ -69,7 +133,27 @@ namespace Babylon
 
         Napi::Env env = Napi::Attach(globalContext);
 
+        // JavaScriptCore has no way to remove the callback, so it checks whether the tracker is still there.
+        std::optional<Internal::PromiseRejectionTracker<JavaScriptCoreRejection>> rejectionTracker{};
+        if (SupportsUnhandledRejectionTracking())
+        {
+            rejectionTracker.emplace(*this, [this](Napi::Value promise, Napi::Value reason) {
+                OnUnhandledRejection(promise, reason);
+            });
+
+            const napi_value callback{Napi::Function::New(env, [globalContext, &rejectionTracker](const Napi::CallbackInfo& info) {
+                if (rejectionTracker.has_value())
+                {
+                    rejectionTracker->Add({globalContext, info[0], info[1]});
+                }
+            })};
+            JSGlobalContextSetUnhandledRejectionCallback(
+                globalContext, const_cast<JSObjectRef>(ToJSValue(callback)), nullptr);
+        }
+
         Run(env);
+
+        rejectionTracker.reset();
 
         JSGlobalContextRelease(globalContext);
 
@@ -79,6 +163,26 @@ namespace Babylon
 #ifdef JSRUNTIMEHOST_JAVASCRIPTCORE_GLIB
         g_main_context_pop_thread_default(mainContext);
         g_main_context_unref(mainContext);
+#endif
+    }
+
+    bool AppRuntime::SupportsUnhandledRejectionTracking()
+    {
+        // Before the version in macOS 12 and iOS 15, JavaScriptCore empties the microtask queue whenever
+        // a native function that a script called uses the JavaScriptCore API. If that function returns a
+        // rejected promise, the callback runs before the script can handle it, so handled rejections
+        // would be reported. The version used on Android is older than that too. Nothing in the engine's
+        // API tells these versions apart, so this has to check the platform.
+#if defined(__ANDROID__)
+        return false;
+#else
+#if defined(__APPLE__)
+        if (__builtin_available(macOS 12.0, iOS 15.0, *))
+#endif
+        {
+            return JSGlobalContextSetUnhandledRejectionCallback != nullptr;
+        }
+        return false;
 #endif
     }
 

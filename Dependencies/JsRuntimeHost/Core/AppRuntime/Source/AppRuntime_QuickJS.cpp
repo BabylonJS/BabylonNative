@@ -1,4 +1,5 @@
 #include "AppRuntime.h"
+#include "AppRuntime_PromiseRejection.h"
 #include <napi/env.h>
 
 #ifdef _WIN32
@@ -18,8 +19,81 @@
 #pragma warning(pop)
 #endif
 
+#include <utility>
+
 namespace Babylon
 {
+    namespace
+    {
+        class QuickJSRejection final
+        {
+        public:
+            QuickJSRejection(JSContext* context, JSValueConst promise, JSValueConst reason)
+                : m_context{context}
+                , m_promise{JS_DupValue(context, promise)}
+                , m_reason{JS_DupValue(context, reason)}
+            {
+            }
+
+            QuickJSRejection(QuickJSRejection&& other) noexcept
+                : m_context{other.m_context}
+                , m_promise{std::exchange(other.m_promise, JS_UNDEFINED)}
+                , m_reason{std::exchange(other.m_reason, JS_UNDEFINED)}
+            {
+            }
+
+            QuickJSRejection& operator=(QuickJSRejection&& other) noexcept
+            {
+                std::swap(m_context, other.m_context);
+                std::swap(m_promise, other.m_promise);
+                std::swap(m_reason, other.m_reason);
+                return *this;
+            }
+
+            ~QuickJSRejection()
+            {
+                JS_FreeValue(m_context, m_promise);
+                JS_FreeValue(m_context, m_reason);
+            }
+
+            // In the QuickJS Node-API implementation, a napi_value points to a JSValue.
+            napi_value Promise() const
+            {
+                return reinterpret_cast<napi_value>(const_cast<JSValue*>(&m_promise));
+            }
+
+            napi_value Reason() const
+            {
+                return reinterpret_cast<napi_value>(const_cast<JSValue*>(&m_reason));
+            }
+
+            bool IsPromise(JSValueConst promise) const
+            {
+                return JS_VALUE_GET_PTR(m_promise) == JS_VALUE_GET_PTR(promise);
+            }
+
+        private:
+            JSContext* m_context;
+            JSValue m_promise;
+            JSValue m_reason;
+        };
+
+        using QuickJSRejectionTracker = Internal::PromiseRejectionTracker<QuickJSRejection>;
+
+        void OnPromiseRejection(JSContext* context, JSValueConst promise, JSValueConst reason, bool isHandled, void* opaque)
+        {
+            auto& tracker = *static_cast<QuickJSRejectionTracker*>(opaque);
+            if (isHandled)
+            {
+                tracker.Remove([promise](const QuickJSRejection& rejection) { return rejection.IsPromise(promise); });
+            }
+            else
+            {
+                tracker.Add({context, promise, reason});
+            }
+        }
+    }
+
     void AppRuntime::RunEnvironmentTier(const char* /*executablePath*/)
     {
         // Create the runtime.
@@ -41,7 +115,17 @@ namespace Babylon
         {
             Napi::Env env = Napi::Attach(context);
 
-            Run(env);
+            {
+                const auto report = [this](Napi::Value promise, Napi::Value reason) {
+                    OnUnhandledRejection(promise, reason);
+                };
+                QuickJSRejectionTracker rejectionTracker{*this, report};
+                JS_SetHostPromiseRejectionTracker(runtime, OnPromiseRejection, &rejectionTracker);
+
+                Run(env);
+
+                JS_SetHostPromiseRejectionTracker(runtime, nullptr, nullptr);
+            }
 
             Napi::Detach(env);
         }
@@ -49,6 +133,11 @@ namespace Babylon
         // Destroy the context and runtime.
         JS_FreeContext(context);
         JS_FreeRuntime(runtime);
+    }
+
+    bool AppRuntime::SupportsUnhandledRejectionTracking()
+    {
+        return true;
     }
 
     void AppRuntime::ShutdownEnvironment(Napi::Env)

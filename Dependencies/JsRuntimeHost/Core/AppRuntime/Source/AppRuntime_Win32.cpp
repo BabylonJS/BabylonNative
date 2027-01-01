@@ -14,6 +14,13 @@ namespace Babylon
         OutputDebugStringA(ss.str().data());
     }
 
+    void AppRuntime::WriteWarning(const char* message)
+    {
+        std::ostringstream ss{};
+        ss << "[Warning] " << message << std::endl;
+        OutputDebugStringA(ss.str().data());
+    }
+
     void AppRuntime::RunPlatformTier()
     {
         HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);

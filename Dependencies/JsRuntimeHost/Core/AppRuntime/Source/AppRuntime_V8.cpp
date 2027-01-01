@@ -1,4 +1,5 @@
 #include "AppRuntime.h"
+#include "AppRuntime_PromiseRejection.h"
 #include "V8Platform.h"
 #include <napi/env.h>
 #include "js_native_api_v8.h"
@@ -110,6 +111,66 @@ namespace Babylon
         };
 
         std::unique_ptr<Module> Module::s_module;
+
+        class V8Rejection final
+        {
+        public:
+            V8Rejection(v8::Isolate* isolate, v8::Local<v8::Promise> promise, v8::Local<v8::Value> reason)
+                : m_isolate{isolate}
+                , m_promise{isolate, promise}
+                , m_reason{isolate, reason}
+            {
+            }
+
+            napi_value Promise() const
+            {
+                return v8impl::JsValueFromV8LocalValue(m_promise.Get(m_isolate));
+            }
+
+            napi_value Reason() const
+            {
+                return v8impl::JsValueFromV8LocalValue(m_reason.Get(m_isolate));
+            }
+
+        private:
+            v8::Isolate* m_isolate;
+            v8::Global<v8::Promise> m_promise;
+            v8::Global<v8::Value> m_reason;
+        };
+
+        using V8RejectionTracker = Internal::PromiseRejectionTracker<V8Rejection>;
+
+        // V8's callback has no user data. Each AppRuntime runs its isolate on its own thread, and V8
+        // calls back on that thread.
+        thread_local V8RejectionTracker* t_rejectionTracker{};
+
+        void OnPromiseReject(v8::PromiseRejectMessage message)
+        {
+            v8::Isolate* isolate{v8::Isolate::GetCurrent()};
+            v8::HandleScope scope{isolate};
+            const v8::Local<v8::Promise> promise{message.GetPromise()};
+
+            switch (message.GetEvent())
+            {
+                case v8::kPromiseRejectWithNoHandler:
+                {
+                    t_rejectionTracker->Add({isolate, promise, message.GetValue()});
+                    break;
+                }
+                case v8::kPromiseHandlerAddedAfterReject:
+                {
+                    t_rejectionTracker->Remove([promise](const V8Rejection& rejection) {
+                        return v8impl::V8LocalValueFromJsValue(rejection.Promise()) == promise;
+                    });
+                    break;
+                }
+                default:
+                {
+                    // Settling an already settled promise again doesn't make it unhandled.
+                    break;
+                }
+            }
+        }
     }
 
     void AppRuntime::RunEnvironmentTier(const char* executablePath)
@@ -131,6 +192,13 @@ namespace Babylon
             v8::Context::Scope context_scope{context};
 
             Napi::Env env{new RuntimeNapiEnv{context, *this}};
+
+            std::optional<V8RejectionTracker> rejectionTracker{};
+            rejectionTracker.emplace(*this, [this](Napi::Value promise, Napi::Value reason) {
+                OnUnhandledRejection(promise, reason);
+            });
+            t_rejectionTracker = &rejectionTracker.value();
+            isolate->SetPromiseRejectCallback(OnPromiseReject);
 
 #ifdef ENABLE_V8_INSPECTOR
             std::optional<V8InspectorAgent> agent;
@@ -155,12 +223,21 @@ namespace Babylon
             }
 #endif
 
+            isolate->SetPromiseRejectCallback(nullptr);
+            t_rejectionTracker = nullptr;
+            rejectionTracker.reset();
+
             Napi::Detach(env);
         }
 
         // todo : GetArrayBufferAllocator not available?
         // delete isolate->GetArrayBufferAllocator();
         isolate->Dispose();
+    }
+
+    bool AppRuntime::SupportsUnhandledRejectionTracking()
+    {
+        return true;
     }
 
     void AppRuntime::ShutdownEnvironment(Napi::Env)

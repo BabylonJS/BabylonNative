@@ -8,6 +8,11 @@ namespace Babylon
         NSLog(@"[Uncaught Error] %s", Napi::GetErrorString(error).data());
     }
 
+    void AppRuntime::WriteWarning(const char* message)
+    {
+        NSLog(@"[Warning] %s", message);
+    }
+
     void AppRuntime::RunPlatformTier()
     {
         RunEnvironmentTier();

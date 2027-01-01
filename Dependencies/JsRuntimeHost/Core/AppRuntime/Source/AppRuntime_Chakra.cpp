@@ -72,6 +72,12 @@ namespace Babylon
         Napi::Detach(env);
     }
 
+    bool AppRuntime::SupportsUnhandledRejectionTracking()
+    {
+        // JsSetHostPromiseRejectionTracker is only in ChakraCore, not in the Chakra that ships with Windows.
+        return false;
+    }
+
     void AppRuntime::ShutdownEnvironment(Napi::Env)
     {
     }

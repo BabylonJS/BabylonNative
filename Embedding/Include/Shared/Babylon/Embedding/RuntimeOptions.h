@@ -32,6 +32,9 @@ namespace Babylon::Embedding
         //   - `Babylon::DebugTrace` output    → LogLevel::Verbose (when
         //                                       enableDebugTrace is true)
         //   - Uncaught JS exceptions          → LogLevel::Fatal
+        //   - Unhandled promise rejections    → LogLevel::Fatal (on engines
+        //                                       where AppRuntime can track
+        //                                       them)
         //
         // For Error and Fatal messages, a JS callstack is appended to the
         // message body when the underlying JS engine can produce one. This
