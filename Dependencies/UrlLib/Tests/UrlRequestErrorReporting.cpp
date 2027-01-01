@@ -740,6 +740,51 @@ TEST(UrlRequestErrorReporting, SuccessfulResponseWithoutContentType)
     EXPECT_FALSE(request.GetResponseHeader("content-type").has_value());
 }
 
+// A connection that drops partway through the body is a network error, not a short success: the
+// status line and headers have already arrived by then, so a backend has to discard them.
+TEST(UrlRequestErrorReporting, TruncatedResponseReportsError)
+{
+#if defined(_WIN32)
+    GTEST_SKIP() << "Windows.Web.Http doesn't report a body that is shorter than its Content-Length";
+#else
+    for (const auto responseType : {UrlLib::UrlResponseType::String, UrlLib::UrlResponseType::Buffer})
+    {
+        SCOPED_TRACE(responseType == UrlLib::UrlResponseType::String ? "String" : "Buffer");
+
+        RespondingServer server{
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1000\r\nConnection: close\r\n\r\npartial"};
+        ASSERT_TRUE(server.Valid());
+
+        UrlLib::UrlRequest request{};
+        request.Open(UrlLib::UrlMethod::Get, server.Url());
+        request.ResponseType(responseType);
+        ASSERT_TRUE(SendAndWait(request));
+
+        EXPECT_EQ(request.StatusCode(), UrlLib::UrlStatusCode::None);
+    }
+#endif
+}
+
+// An HTTP error status is a completed response, so it keeps its status and headers.
+TEST(UrlRequestErrorReporting, HttpErrorStatusIsNotATransportError)
+{
+    RespondingServer server{
+        "HTTP/1.1 404 Not Found\r\nx-test: kept\r\nContent-Length: 7\r\nConnection: close\r\n\r\nmissing"};
+    ASSERT_TRUE(server.Valid());
+
+    UrlLib::UrlRequest request{};
+    request.Open(UrlLib::UrlMethod::Get, server.Url());
+    request.ResponseType(UrlLib::UrlResponseType::String);
+    ASSERT_TRUE(SendAndWait(request));
+
+    EXPECT_EQ(static_cast<int>(request.StatusCode()), 404);
+    EXPECT_TRUE(request.ErrorString().empty()) << request.ErrorString();
+#if !defined(_WIN32)
+    // The Windows backend returns before reading the headers of a non-2xx response.
+    EXPECT_EQ(request.GetResponseHeader("x-test"), "kept");
+#endif
+}
+
 TEST(UrlRequestErrorReporting, MissingLocalFileReportsError)
 {
     const TempFile missing{"missing", nullptr};
